@@ -145,6 +145,8 @@ package nonisolated enum AWCore {
         case localRequestDNSMode
         case localRequestDNSUDPServer
         case mitmEnabled
+        case mitmGatewayEnabled
+        case mitmHostEnabled
         case moduleRuleSetAssignments
         case onboardingCompleted
         case preventDNSLeak
@@ -800,6 +802,22 @@ package nonisolated enum AWCore {
 
     package static func setMITMEnabled(_ value: Bool) {
         store.set(value, forKey: .mitmEnabled)
+    }
+
+    package static func getMITMHostEnabled() -> Bool {
+        store.object(forKey: .mitmHostEnabled) as? Bool ?? true
+    }
+
+    package static func setMITMHostEnabled(_ value: Bool) {
+        store.set(value, forKey: .mitmHostEnabled)
+    }
+
+    package static func getMITMGatewayEnabled() -> Bool {
+        store.object(forKey: .mitmGatewayEnabled) as? Bool ?? true
+    }
+
+    package static func setMITMGatewayEnabled(_ value: Bool) {
+        store.set(value, forKey: .mitmGatewayEnabled)
     }
 
     // MARK: - Snapshot

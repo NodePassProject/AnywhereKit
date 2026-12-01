@@ -432,14 +432,14 @@ package actor TunnelStack {
     }
 
     package var hostPolicy: SourcePolicy {
-        makePolicy(proxyMode: proxyMode, allowsMITM: true)
+        makePolicy(proxyMode: proxyMode, allowsMITM: settings.mitmHostEnabled)
     }
 
     private var devicePolicies: [AnywhereIP.IPAddress: SourcePolicy] {
         var policies: [AnywhereIP.IPAddress: SourcePolicy] = [:]
         for device in gatewayDeviceSettings {
             guard let address = SourcePolicy.ipv4Address(device.address) else { continue }
-            policies[address] = makePolicy(proxyMode: device.proxyMode ?? proxyMode, allowsMITM: device.mitmEnabled)
+            policies[address] = makePolicy(proxyMode: device.proxyMode ?? proxyMode, allowsMITM: settings.mitmGatewayEnabled && device.mitmEnabled)
         }
         return policies
     }
@@ -454,7 +454,10 @@ package actor TunnelStack {
     }
 
     private var mitmMayApply: Bool {
-        proxyMode.appliesMITMAndPurify || gatewayDeviceSettings.contains {
+        if settings.mitmHostEnabled && proxyMode.appliesMITMAndPurify {
+            return true
+        }
+        return settings.mitmGatewayEnabled && gatewayDeviceSettings.contains {
             $0.mitmEnabled && ($0.proxyMode ?? proxyMode).appliesMITMAndPurify
         }
     }

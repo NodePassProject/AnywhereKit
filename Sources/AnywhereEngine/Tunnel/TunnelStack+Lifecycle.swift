@@ -323,10 +323,20 @@ extension TunnelStack {
         let new = TunnelSettings.load()
         guard new != old else { return }
         settings = new
-        
+
+        let mitmScopeChanged = new.mitmHostEnabled != old.mitmHostEnabled
+            || new.mitmGatewayEnabled != old.mitmGatewayEnabled
+        if mitmScopeChanged {
+            loadMITMSetting()
+        }
+
         publishUDPConfig()
 
-        if new.quicPolicy != old.quicPolicy {
+        if mitmScopeChanged {
+            connectionRouter.clearRejectMarks()
+        }
+
+        if new.quicPolicy != old.quicPolicy || mitmScopeChanged {
             submitPlaneCommand(.revalidateQUIC)
         }
         if new.preventDNSLeak != old.preventDNSLeak {

@@ -22,6 +22,8 @@ package nonisolated struct TunnelSettings: Equatable {
     package var gatewayEnabled = false
     package var gatewayDeviceSettings: [GatewayDeviceSettings] = []
     package var gatewayMITMProfileServerEnabled = false
+    package var mitmHostEnabled = true
+    package var mitmGatewayEnabled = true
     package var tunnelIncludedRoutes: [String] = []
     package var tunnelExcludedRoutes: [String] = []
     package var syntheticAddressExcludedDomainSuffixes: [String] = []
@@ -42,6 +44,8 @@ package nonisolated struct TunnelSettings: Equatable {
             gatewayEnabled: AWCore.getGatewayModeEnabled(),
             gatewayDeviceSettings: AWCore.getGatewayDeviceSettings(),
             gatewayMITMProfileServerEnabled: AWCore.getGatewayMITMProfileServerEnabled(),
+            mitmHostEnabled: AWCore.getMITMHostEnabled(),
+            mitmGatewayEnabled: AWCore.getMITMGatewayEnabled(),
             tunnelIncludedRoutes: AWCore.getTunnelIncludedRoutes(),
             tunnelExcludedRoutes: AWCore.getTunnelExcludedRoutes(),
             syntheticAddressExcludedDomainSuffixes: AWCore.getSyntheticAddressExcludedDomainSuffixes(),
