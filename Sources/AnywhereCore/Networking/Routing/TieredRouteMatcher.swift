@@ -342,14 +342,17 @@ package nonisolated struct TieredRouteMatcher<Payload: Hashable> {
         return lowered.withUTF8 { matchDomain(bytes: $0) }
     }
 
-    package func matchDomain(bytes: UnsafeBufferPointer<UInt8>) -> Payload? {
+    package func matchDomain(
+        bytes: UnsafeBufferPointer<UInt8>,
+        skipping isSkipped: (Payload) -> Bool = { _ in false }
+    ) -> Payload? {
         for i in tiers.indices {
-            if let payload = tiers[i].lookupDomain(bytes) { return payload }
+            if let payload = tiers[i].lookupDomain(bytes), !isSkipped(payload) { return payload }
         }
         return nil
     }
 
-    package func matchIP(_ ip: String) -> Payload? {
+    package func matchIP(_ ip: String, skipping isSkipped: (Payload) -> Bool = { _ in false }) -> Payload? {
         guard !ip.isEmpty else { return nil }
 
         if ip.contains(":") {
@@ -359,13 +362,13 @@ package nonisolated struct TieredRouteMatcher<Payload: Hashable> {
                 CIDRv6Trie.pack16(raw.bindMemory(to: UInt8.self))
             }
             for i in tiers.indices {
-                if let payload = tiers[i].lookupIPv6(hi: hi, lo: lo) { return payload }
+                if let payload = tiers[i].lookupIPv6(hi: hi, lo: lo), !isSkipped(payload) { return payload }
             }
             return nil
         } else {
             guard let ipv4Address = RouteMatching.parseIPv4(ip) else { return nil }
             for i in tiers.indices {
-                if let payload = tiers[i].lookupIPv4(ipv4Address) { return payload }
+                if let payload = tiers[i].lookupIPv4(ipv4Address), !isSkipped(payload) { return payload }
             }
             return nil
         }

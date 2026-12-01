@@ -310,7 +310,7 @@ package actor UDPPlane {
         }
 
         var routeIsPinned = false
-        if let process = source.resolvedProcess, let action = stack.connectionRouter.action(forProcess: process, scope: policy.ruleScope) {
+        if let process = source.resolvedProcess, let action = stack.connectionRouter.action(forProcess: process, host: dstHost, policy: policy) {
             switch action {
             case .route(let target, let configuration, let matchedRuleSet):
                 routeTarget = target
@@ -342,7 +342,7 @@ package actor UDPPlane {
         }
 
         if let sniffedServerName,
-           let action = stack.connectionRouter.action(forSniffedHost: sniffedServerName, scope: policy.ruleScope) {
+           let action = stack.connectionRouter.action(forSniffedHost: sniffedServerName, policy: policy) {
             switch action {
             case .route(let target, let configuration, let matchedRuleSet):
                 if !routeIsPinned {
@@ -748,7 +748,8 @@ package actor UDPPlane {
         }
 
         let (verdict, rulesVersion) = stack.connectionRouter.dnsVerdict(forDomain: domain)
-        if let ruleMatch = verdict?.honored(in: policy.ruleScope), case .reject = ruleMatch.action {
+        if let ruleMatch = verdict?.honored(in: policy.ruleScope), case .reject = ruleMatch.action,
+           !stack.connectionRouter.ignoresReject(for: domain, policy: policy) {
             if stack.connectionRouter.shouldLogDNSReject(domain: domain) {
                 stack.requestLog.record(
                     source: stack.requestSource(for: TunnelStack.UDPFlowKey(datagram).origin),

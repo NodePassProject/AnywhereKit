@@ -484,6 +484,7 @@ package actor TunnelStack {
         let hostPolicy = hostPolicy
         OutboundConnector.setRoutingContext(OutboundConnector.RoutingContext(
             domainRouter: domainRouter,
+            mitmPolicy: mitmPolicy,
             requestLog: requestLog,
             ruleScope: hostPolicy.ruleScope,
             defaultRouteTarget: hostPolicy.defaultRouteTarget,
@@ -556,7 +557,7 @@ package actor TunnelStack {
         let domainRouter = DomainRouter()
         self.syntheticAddressPool = syntheticAddressPool
         self.domainRouter = domainRouter
-        self.connectionRouter = ConnectionRouter(syntheticAddressPool: syntheticAddressPool, domainRouter: domainRouter)
+        self.connectionRouter = ConnectionRouter(syntheticAddressPool: syntheticAddressPool, domainRouter: domainRouter, mitmPolicy: mitmPolicy)
         let processResolver = SourceProcessResolver()
         self.processResolver = processResolver
         let remoteDevices = RemoteDeviceRegistry()

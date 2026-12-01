@@ -166,7 +166,7 @@ extension TunnelStack {
         let dstHost = decision.host
 
         var routeIsPinned = false
-        if let process = source.resolvedProcess, let action = connectionRouter.action(forProcess: process, scope: policy.ruleScope) {
+        if let process = source.resolvedProcess, let action = connectionRouter.action(forProcess: process, host: dstHost, policy: policy) {
             switch action {
             case .route(let target, let configuration, let matchedRuleSet):
                 routeTarget = target

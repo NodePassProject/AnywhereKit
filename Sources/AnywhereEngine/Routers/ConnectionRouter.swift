@@ -26,6 +26,7 @@ package nonisolated struct RouteDecision {
 package nonisolated final class ConnectionRouter: Sendable {
     package let syntheticAddressPool: SyntheticAddressPool
     package let domainRouter: DomainRouter
+    private let mitmPolicy: MITMRewritePolicy
 
     private struct RejectedIPs {
         var v4: Set<UInt32> = []
@@ -38,9 +39,14 @@ package nonisolated final class ConnectionRouter: Sendable {
     private let dnsRejectLogged = Mutex(Set<String>())
     private static let dnsRejectLoggedCap = 4096
 
-    package init(syntheticAddressPool: SyntheticAddressPool, domainRouter: DomainRouter) {
+    package init(syntheticAddressPool: SyntheticAddressPool, domainRouter: DomainRouter, mitmPolicy: MITMRewritePolicy) {
         self.syntheticAddressPool = syntheticAddressPool
         self.domainRouter = domainRouter
+        self.mitmPolicy = mitmPolicy
+    }
+
+    package func ignoresReject(for host: String, policy: SourcePolicy) -> Bool {
+        policy.mitmEnabled && mitmPolicy.matches(host)
     }
 
     package func decision(forIP ip: String, policy: SourcePolicy) -> RouteDecision {
@@ -73,7 +79,11 @@ package nonisolated final class ConnectionRouter: Sendable {
             syntheticAddressPool.cacheVerdict(domain: domain, match: verdict, version: versioned.version)
         }
 
-        if let match = verdict?.honored(in: scope) {
+        var match = verdict?.honored(in: scope)
+        if match?.action == .reject, ignoresReject(for: domain, policy: policy) {
+            match = domainRouter.matchDomain(domain, scope: scope, ignoringRejectIf: true)
+        }
+        if let match {
             return RouteDecision(
                 host: domain,
                 hostIsResolvedDomain: true,
@@ -83,7 +93,7 @@ package nonisolated final class ConnectionRouter: Sendable {
 
         if !policy.preventDNSLeak, scope != nil {
             if let resolvedIP = DNSResolver.localRequests.cachedIPs(for: domain)?.first {
-                if let match = domainRouter.matchIP(resolvedIP, scope: scope) {
+                if let match = domainRouter.matchIP(resolvedIP, scope: scope, ignoringRejectIf: ignoresReject(for: domain, policy: policy)) {
                     return RouteDecision(
                         host: domain,
                         hostIsResolvedDomain: true,
@@ -107,7 +117,7 @@ package nonisolated final class ConnectionRouter: Sendable {
     private func markingIfRejected(
         _ action: RouteDecision.Action, domain: String
     ) -> RouteDecision.Action {
-        if case .reject = action {
+        if case .reject = action, !mitmPolicy.matches(domain) {
             syntheticAddressPool.markRejected(domain: domain)
         }
         return action
@@ -184,15 +194,25 @@ package nonisolated final class ConnectionRouter: Sendable {
 
     // MARK: - Sniffed host
 
-    package func action(forSniffedHost host: String, scope: DomainRouter.Scope?) -> RouteDecision.Action? {
-        guard let match = domainRouter.matchDomain(host, scope: scope) else { return nil }
+    package func action(forSniffedHost host: String, policy: SourcePolicy) -> RouteDecision.Action? {
+        let match = domainRouter.matchDomain(
+            host,
+            scope: policy.ruleScope,
+            ignoringRejectIf: ignoresReject(for: host, policy: policy)
+        )
+        guard let match else { return nil }
         return action(for: match)
     }
 
     // MARK: - Source process
 
-    package func action(forProcess process: TunnelRequestProcess, scope: DomainRouter.Scope?) -> RouteDecision.Action? {
-        guard let match = domainRouter.matchProcess(process, scope: scope) else { return nil }
+    package func action(forProcess process: TunnelRequestProcess, host: String, policy: SourcePolicy) -> RouteDecision.Action? {
+        let match = domainRouter.matchProcess(
+            process,
+            scope: policy.ruleScope,
+            ignoringRejectIf: ignoresReject(for: host, policy: policy)
+        )
+        guard let match else { return nil }
         return action(for: match)
     }
 

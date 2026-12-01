@@ -19,6 +19,7 @@ package nonisolated enum OutboundConnector {
 
     package struct RoutingContext {
         package let domainRouter: DomainRouter
+        package let mitmPolicy: MITMRewritePolicy
         package let requestLog: RequestLog
         package let ruleScope: DomainRouter.Scope?
         package let defaultRouteTarget: RouteTarget
@@ -48,14 +49,16 @@ package nonisolated enum OutboundConnector {
 
         let isLiteral = isIPLiteral(host)
         let scope = context.ruleScope
-        let matched = isLiteral ? router.matchIP(host, scope: scope) : router.matchDomain(host, scope: scope)
+        let matched = isLiteral
+            ? router.matchIP(host, scope: scope)
+            : router.matchDomain(host, scope: scope, ignoringRejectIf: context.mitmPolicy.matches(host))
         if let matched { return (matched.action, matched.ruleSetName) }
 
         if isLoopbackOrPrivate(host) { return (.direct, nil) }
 
         if !isLiteral, !context.preventDNSLeak,
            let ip = await DNSResolver.localRequests.resolveHost(host),
-           let ruleMatch = router.matchIP(ip, scope: scope) {
+           let ruleMatch = router.matchIP(ip, scope: scope, ignoringRejectIf: context.mitmPolicy.matches(host)) {
             return (ruleMatch.action, ruleMatch.ruleSetName)
         }
 

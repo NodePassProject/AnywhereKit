@@ -278,7 +278,8 @@ package actor TCPConnection: MITMSessionHost {
         guard hostIsResolvedDomain, !ruleMatched, !routeIsPinned, phase != .closed,
               let stack, let policy, !policy.preventDNSLeak,
               let ip = await DNSResolver.localRequests.resolveHost(dstHost),
-              phase != .closed, let match = stack.domainRouter.matchIP(ip, scope: policy.ruleScope)
+              phase != .closed,
+              let match = stack.domainRouter.matchIP(ip, scope: policy.ruleScope, ignoringRejectIf: ignoresReject(for: mitmSNI ?? dstHost))
         else { return }
 
         let router = stack.domainRouter
@@ -312,6 +313,11 @@ package actor TCPConnection: MITMSessionHost {
 
     private var mitmCanInterceptPlaintext: Bool {
         policy?.mitmEnabled == true
+    }
+
+    private func ignoresReject(for host: String) -> Bool {
+        guard let stack, let policy else { return false }
+        return stack.connectionRouter.ignoresReject(for: host, policy: policy)
     }
 
     // MARK: - Protocol sniff
@@ -1162,7 +1168,8 @@ package actor TCPConnection: MITMSessionHost {
 
     private func resolveUpstreamRoute(forDialHost host: String) async -> (route: UpstreamRoute, ruleSetName: String?) {
         let scope = policy?.ruleScope
-        if let router = stack?.domainRouter, let match = router.matchDomain(host, scope: scope),
+        if let router = stack?.domainRouter,
+           let match = router.matchDomain(host, scope: scope, ignoringRejectIf: ignoresReject(for: host)),
            !routeIsPinned || match.action == .reject,
            let applied = upstreamRoute(applying: match, dialHost: host) {
             return applied
@@ -1173,7 +1180,7 @@ package actor TCPConnection: MITMSessionHost {
         }
         if let router = stack?.domainRouter,
            let ip = await ipRuleCandidate(forDialHost: host),
-           let match = router.matchIP(ip, scope: scope),
+           let match = router.matchIP(ip, scope: scope, ignoringRejectIf: ignoresReject(for: host)),
            let applied = upstreamRoute(applying: match, dialHost: host) {
             return applied
         }

@@ -110,12 +110,13 @@ package nonisolated final class DomainRouter: Sendable {
             }
         }
 
-        func matchProcess(_ process: TunnelRequestProcess) -> RulePayload? {
+        func matchProcess(_ process: TunnelRequestProcess, skippingReject: Bool = false) -> RulePayload? {
             let executableName = process.executableName.lowercased()
             let applicationName = process.applicationName?.lowercased()
+            let isSkipped = { (payload: RulePayload) in skippingReject && payload.action == .reject }
             for rules in processRules where !rules.isEmpty {
-                if let payload = rules[executableName] { return payload }
-                if let applicationName, let payload = rules[applicationName] { return payload }
+                if let payload = rules[executableName], !isSkipped(payload) { return payload }
+                if let applicationName, let payload = rules[applicationName], !isSkipped(payload) { return payload }
             }
             return nil
         }
@@ -381,9 +382,19 @@ package nonisolated final class DomainRouter: Sendable {
         routingState.withLock { $0.matcher.hasRules }
     }
 
-    package func matchDomain(_ domain: String, scope: Scope?) -> Match? {
+    package func matchDomain(
+        _ domain: String,
+        scope: Scope?,
+        ignoringRejectIf isRejectIgnored: @autoclosure () -> Bool = false
+    ) -> Match? {
         guard scope != nil else { return nil }
-        return matchDomainVersioned(domain).match?.honored(in: scope)
+        let match = matchDomainVersioned(domain).match?.honored(in: scope)
+        guard match?.action == .reject, isRejectIgnored() else { return match }
+        var lowered = RouteMatching.asciiLowercasedIfNeeded(domain)
+        return routingState.withLock { state in
+            let payload = lowered.withUTF8 { state.matcher.matchDomain(bytes: $0, skipping: { $0.action == .reject }) }
+            return state.match(resolving: payload)
+        }?.honored(in: scope)
     }
 
     package func matchDomainVersioned(_ domain: String) -> (match: Match?, version: UInt64) {
@@ -395,26 +406,41 @@ package nonisolated final class DomainRouter: Sendable {
         }
     }
 
-    package func matchIP(_ ip: String, scope: Scope?) -> Match? {
+    package func matchIP(
+        _ ip: String,
+        scope: Scope?,
+        ignoringRejectIf isRejectIgnored: @autoclosure () -> Bool = false
+    ) -> Match? {
         guard scope != nil else { return nil }
         let match = routingState.withLock { state in
             let payload = state.matcher.matchIP(ip)
             return state.match(resolving: payload)
-        }
-        return match?.honored(in: scope)
+        }?.honored(in: scope)
+        guard match?.action == .reject, isRejectIgnored() else { return match }
+        return routingState.withLock { state in
+            let payload = state.matcher.matchIP(ip, skipping: { $0.action == .reject })
+            return state.match(resolving: payload)
+        }?.honored(in: scope)
     }
 
     package var hasProcessRules: Bool {
         routingState.withLock { $0.hasProcessRules }
     }
 
-    package func matchProcess(_ process: TunnelRequestProcess, scope: Scope?) -> Match? {
+    package func matchProcess(
+        _ process: TunnelRequestProcess,
+        scope: Scope?,
+        ignoringRejectIf isRejectIgnored: @autoclosure () -> Bool = false
+    ) -> Match? {
         guard scope != nil else { return nil }
-        let match: Match? = routingState.withLock { state in
+        let match = routingState.withLock { state -> Match? in
             guard state.hasProcessRules else { return nil }
             return state.match(resolving: state.matchProcess(process))
-        }
-        return match?.honored(in: scope)
+        }?.honored(in: scope)
+        guard match?.action == .reject, isRejectIgnored() else { return match }
+        return routingState.withLock { state in
+            state.match(resolving: state.matchProcess(process, skippingReject: true))
+        }?.honored(in: scope)
     }
 
     package func resolveConfiguration(action: RouteTarget) -> ProxyConfiguration? {

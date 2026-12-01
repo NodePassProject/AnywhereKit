@@ -368,6 +368,7 @@ extension TunnelStack {
         guard phase == .running else { return }
         loadMITMSetting()
         publishUDPConfig()
+        connectionRouter.clearRejectMarks()
         submitPlaneCommand(.revalidateQUIC)
     }
 }
