@@ -38,8 +38,15 @@ package nonisolated final class PathLedger: Sendable {
     }
 
     private let enrollments = Mutex<[ObjectIdentifier: Enrollment]>([:])
+    private let pathEpoch = Atomic<UInt64>(0)
 
     private init() {}
+
+    package var epoch: UInt64 { pathEpoch.load(ordering: .relaxed) }
+
+    package func notePathChange() {
+        pathEpoch.wrappingAdd(1, ordering: .relaxed)
+    }
 
     package func enroll(
         descriptor: Int32,

@@ -39,6 +39,7 @@ package nonisolated final class PathMonitorConcurrencyBridge: Sendable {
                     return true
                 }
                 guard changed else { return }
+                PathLedger.shared.notePathChange()
                 continuation.yield(.path(path))
             }
 #if os(macOS)
