@@ -66,6 +66,14 @@ extension TunnelStack {
         }?.resume()
     }
 
+    package nonisolated func enqueueOutbound(_ packets: [OutboundPacket]) {
+        outputBuffer.withLock { buffer -> CheckedContinuation<Void, Never>? in
+            guard buffer.writer != nil, !packets.isEmpty else { return nil }
+            buffer.packets.append(contentsOf: packets)
+            return buffer.takeWaiter()
+        }?.resume()
+    }
+
     package nonisolated func enqueueTCPOutput(_ packets: [OutboundPacket], generation: UInt64) {
         outputBuffer.withLock { buffer -> CheckedContinuation<Void, Never>? in
             guard buffer.generation == generation, buffer.writer != nil, !packets.isEmpty else { return nil }

@@ -32,6 +32,15 @@ package nonisolated protocol UDPMultiplexerPool: Sendable {
 package nonisolated protocol UDPMultiplexerStream: Sendable {
     nonisolated var closed: Bool { get }
     func send(data: Data) async throws
+    func send(datagrams: [Data]) async throws
     func receive() async throws -> Data?
     nonisolated func close()
+}
+
+nonisolated extension UDPMultiplexerStream {
+    package func send(datagrams: [Data]) async throws {
+        for datagram in datagrams {
+            try await send(data: datagram)
+        }
+    }
 }

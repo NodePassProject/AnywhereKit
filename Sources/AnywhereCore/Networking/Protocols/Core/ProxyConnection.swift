@@ -13,6 +13,7 @@ package nonisolated protocol ProxyConnection: AnyObject, Sendable {
     nonisolated var isConnected: Bool { get }
     
     func send(_ data: Data) async throws
+    func send(datagrams: [Data]) async throws
     func receive() async throws -> Data?
     
     func sendRaw(_ data: Data) async throws
@@ -33,6 +34,12 @@ nonisolated extension ProxyConnection {
     
     package func send(_ data: Data) async throws {
         try await sendRaw(data)
+    }
+
+    package func send(datagrams: [Data]) async throws {
+        for datagram in datagrams {
+            try await send(datagram)
+        }
     }
 
     package func receive() async throws -> Data? {

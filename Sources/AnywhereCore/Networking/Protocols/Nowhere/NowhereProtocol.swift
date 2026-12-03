@@ -298,6 +298,15 @@ package nonisolated enum NowhereProtocol {
         return output
     }
 
+    package static func encodeUDPStreamPackets(_ payloads: [Data]) -> Data {
+        var output = Data(capacity: payloads.reduce(0) { $0 + 2 + $1.count })
+        for payload in payloads where payload.count <= maxUDPPacketSize {
+            output.appendUInt16(UInt16(payload.count))
+            output.append(payload)
+        }
+        return output
+    }
+
     package static func decodeUDPStreamPacket(_ data: Data, offset: Int = 0) -> (payload: Data, consumed: Int)? {
         guard offset >= 0, offset <= data.count, data.count - offset >= 2 else { return nil }
         let length = Int(data.uint16(at: offset))

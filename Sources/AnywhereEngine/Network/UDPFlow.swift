@@ -332,29 +332,51 @@ package actor UDPFlow {
         }
     }
 
+    private func dequeueBatch() -> [Data] {
+        var batch: [Data] = []
+        var bytes = 0
+        while batch.count < TunnelConstants.udpSendBatchMaxDatagrams,
+              bytes < TunnelConstants.udpSendBatchMaxBytes,
+              let payload = dequeue() {
+            batch.append(payload)
+            bytes += payload.count
+        }
+        return batch
+    }
+
     private func runSendLoop() async {
         for await _ in self.wakeups {
-            while phase == .established, let payload = dequeue() {
-                await runSend(payload)
+            while phase == .established {
+                let batch = dequeueBatch()
+                guard !batch.isEmpty else { break }
+                await runSend(batch)
             }
         }
     }
 
-    private func runSend(_ payload: Data) async {
+    private func runSend(_ batch: [Data]) async {
         guard phase != .closed, let outbound else { return }
         switch outbound {
         case .direct(let transport):
-            do { try await transport.send(payload) } catch { handleDirectFailure("Send", error: error) }
+            for payload in batch {
+                do { try await transport.send(payload) } catch { handleDirectFailure("Send", error: error) }
+            }
         case .shadowsocks(let session, let token):
-            do {
-                try await session.send(token: token, dstHost: dstHost, dstPort: dstPort, payload: payload)
-            } catch {
-                noteTransientFailure("Send", error: error)
+            for payload in batch {
+                do {
+                    try await session.send(token: token, dstHost: dstHost, dstPort: dstPort, payload: payload)
+                } catch {
+                    noteTransientFailure("Send", error: error)
+                }
             }
         case .multiplexer(let stream):
-            do { try await stream.send(data: payload) } catch { noteTransientFailure("Send", error: error) }
+            do { try await stream.send(datagrams: batch) } catch { noteTransientFailure("Send", error: error) }
         case .proxy(let connection):
-            do { try await connection.send(payload) } catch { await handleProxySendError(error, connection: connection) }
+            do {
+                try await connection.send(datagrams: batch)
+            } catch {
+                await handleProxySendError(error, connection: connection)
+            }
         }
     }
 
@@ -429,7 +451,7 @@ package actor UDPFlow {
 
         while true {
             do {
-                handleProxyData(try await transport.receive())
+                handleProxyData(try await transport.receive(limit: TunnelConstants.udpReceiveBatchLimit))
             } catch {
                 guard transport.hasLiveSocket, Self.unreachableReason(of: error) != nil else {
                     await receiveClosed(operation: "Receive", error: error, direct: true)
@@ -573,6 +595,20 @@ package actor UDPFlow {
         requestRecord.addBytesIn(data.count)
 
         stack?.writeOutboundUDP(data, from: flowKey.destination, to: flowKey.source)
+    }
+
+    private func handleProxyData(_ datagrams: [Data]) {
+        guard phase != .closed, !datagrams.isEmpty else { return }
+        activity.withLock {
+            $0.lastActivity = MonotonicClock.now
+            $0.replyCount += datagrams.count
+        }
+
+        let byteCount = datagrams.reduce(0) { $0 + $1.count }
+        trafficMeter.addBytesIn(byteCount)
+        requestRecord.addBytesIn(byteCount)
+
+        stack?.writeOutboundUDP(datagrams, from: flowKey.destination, to: flowKey.source)
     }
 
     private func receiveClosed(operation: String, error: Error?, direct: Bool = false) async {

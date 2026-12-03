@@ -42,6 +42,16 @@ package nonisolated final class TrojanUDPConnection: ProxyConnection {
         try await inner.sendRaw(header.map { $0 + packet } ?? packet)
     }
 
+    package func send(datagrams: [Data]) async throws {
+        let fitting = datagrams.filter { $0.count <= TrojanProtocol.maxUDPPayloadLength }
+        guard !fitting.isEmpty else { throw AnywhereError.proxy(.trojan, .packetTooLarge) }
+        var packets = consumeHeader() ?? Data()
+        for datagram in fitting {
+            packets.append(TrojanProtocol.encodeUDPPacket(host: destinationHost, port: destinationPort, payload: datagram))
+        }
+        try await inner.sendRaw(packets)
+    }
+
     private func consumeHeader() -> Data? {
         pendingHeader.withLock { header in
             defer { header = nil }

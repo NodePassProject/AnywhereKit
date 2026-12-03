@@ -32,6 +32,13 @@ package nonisolated final class VLESSUDPConnection: ProxyConnection, UDPFramingC
         try await sendChain.run { try await inner.sendRaw(frame) }
     }
 
+    package func send(datagrams: [Data]) async throws {
+        let frames = frameUDPPackets(datagrams)
+        guard !frames.isEmpty else { throw AnywhereError.proxy(.vless, .packetTooLarge) }
+        let inner = self.inner
+        try await sendChain.run { try await inner.sendRaw(frames) }
+    }
+
     // MARK: - Receive
 
     package func receiveRaw() async throws -> Data? {

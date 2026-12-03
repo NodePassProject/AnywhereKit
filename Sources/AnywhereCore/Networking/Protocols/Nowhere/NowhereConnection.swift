@@ -267,6 +267,12 @@ package nonisolated final class NowhereTCPUDPConnection: ProxyConnection {
         try await inner.sendRaw(frame)
     }
 
+    package func send(datagrams: [Data]) async throws {
+        let frames = NowhereProtocol.encodeUDPStreamPackets(datagrams)
+        guard !frames.isEmpty else { return }
+        try await inner.sendRaw(frames)
+    }
+
     private enum PacketStep {
         case deliver(Data)
         case needMore
@@ -283,12 +289,18 @@ package nonisolated final class NowhereTCPUDPConnection: ProxyConnection {
             return .needMore
         }
         state.bufferOffset += consumed
-        if state.bufferOffset > 8192 {
+        return .deliver(payload)
+    }
+
+    private func refill(_ state: inout UDPFramingState, with data: Data) {
+        if state.bufferOffset == state.buffer.count {
+            state.buffer = data
+        } else {
             let end = state.buffer.index(state.buffer.startIndex, offsetBy: state.bufferOffset)
             state.buffer.removeSubrange(state.buffer.startIndex..<end)
-            state.bufferOffset = 0
+            state.buffer.append(data)
         }
-        return .deliver(payload)
+        state.bufferOffset = 0
     }
 
     package func receiveRaw() async throws -> Data? {
@@ -334,7 +346,7 @@ package nonisolated final class NowhereTCPUDPConnection: ProxyConnection {
                 }
                 if data.isEmpty { continue }
                 state.withLock {
-                    if !$0.closed { $0.framing.buffer.append(data) }
+                    if !$0.closed { refill(&$0.framing, with: data) }
                 }
             }
         }

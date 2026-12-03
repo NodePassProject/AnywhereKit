@@ -151,6 +151,23 @@ package nonisolated final class SudokuUDPProxyConnection: ProxyConnection, Senda
         try await stream.send(frame)
     }
 
+    package func send(datagrams: [Data]) async throws {
+        if phase.withLock({ $0 == .closed }) { throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil)) }
+        let address = try SudokuAddress.encode(host: destinationHost, port: destinationPort)
+        guard address.count <= UInt16.max else { throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "UoT address too large")) }
+        var frames = Data(capacity: datagrams.reduce(0) { $0 + 4 + address.count + $1.count })
+        for datagram in datagrams where datagram.count <= UInt16.max {
+            frames.append(contentsOf: [
+                UInt8(address.count >> 8), UInt8(address.count & 0xff),
+                UInt8(datagram.count >> 8), UInt8(datagram.count & 0xff)
+            ])
+            frames.append(address)
+            frames.append(datagram)
+        }
+        guard !frames.isEmpty else { throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "UoT payload too large")) }
+        try await stream.send(frames)
+    }
+
     package func receiveRaw() async throws -> Data? {
         if phase.withLock({ $0 == .closed }) { return nil }
         do {

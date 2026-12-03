@@ -29,6 +29,12 @@ package nonisolated final class AnyTLSUDPConnection: ProxyConnection, UDPFraming
         try await inner.sendRaw(frame)
     }
 
+    package func send(datagrams: [Data]) async throws {
+        let frames = frameUDPPackets(datagrams)
+        guard !frames.isEmpty else { throw AnywhereError.proxy(.anyTLS, .packetTooLarge) }
+        try await inner.sendRaw(frames)
+    }
+
     // MARK: - Receive
 
     package func receiveRaw() async throws -> Data? {

@@ -62,6 +62,10 @@ package actor VLESSVisionUDPStream {
     // MARK: - Send
 
     package func send(data: Data) async throws {
+        try await send(datagrams: [data])
+    }
+
+    package func send(datagrams: [Data]) async throws {
         guard !closed else {
             throw AnywhereError.proxy(.vless, .connectionClosed(detail: "Mux stream closed"))
         }
@@ -70,33 +74,38 @@ package actor VLESSVisionUDPStream {
         }
         try await sendChain.run { [weak self] in
             guard let self else { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "Mux stream closed")) }
-            try await self.buildAndSend(data: data, multiplexer: multiplexer)
+            try await self.buildAndSend(datagrams, multiplexer: multiplexer)
         }
     }
 
-    private func buildAndSend(data: Data, multiplexer: VLESSVisionUDPMultiplexer) async throws {
-        let isFirstFrame = !firstFrameSent
-        if isFirstFrame {
+    private func buildAndSend(_ datagrams: [Data], multiplexer: VLESSVisionUDPMultiplexer) async throws {
+        guard !datagrams.isEmpty else { return }
+        let opensSession = !firstFrameSent
+        if opensSession {
             firstFrameSent = true
         }
 
-        var metadata = VLESSVisionUDPFrameMetadata(
-            sessionID: sessionID,
-            status: isFirstFrame ? .new : .keep,
-            option: .data,
-            globalID: (isFirstFrame && network == .udp) ? globalID : nil
-        )
-        if network == .udp {
-            metadata.network = network
-            metadata.targetHost = targetHost
-            metadata.targetPort = targetPort
+        var frames = Data()
+        for (index, datagram) in datagrams.enumerated() {
+            let isFirstFrame = opensSession && index == 0
+            var metadata = VLESSVisionUDPFrameMetadata(
+                sessionID: sessionID,
+                status: isFirstFrame ? .new : .keep,
+                option: .data,
+                globalID: (isFirstFrame && network == .udp) ? globalID : nil
+            )
+            if network == .udp {
+                metadata.network = network
+                metadata.targetHost = targetHost
+                metadata.targetPort = targetPort
+            }
+            frames.append(VLESSVisionUDPFrame.encode(metadata: metadata, payload: datagram))
         }
 
-        let frame = VLESSVisionUDPFrame.encode(metadata: metadata, payload: data)
         do {
-            try await multiplexer.writeFrame(frame)
+            try await multiplexer.writeFrame(frames)
         } catch {
-            if isFirstFrame {
+            if opensSession {
                 firstFrameSent = false
             }
             throw error

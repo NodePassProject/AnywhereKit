@@ -27,6 +27,17 @@ nonisolated extension UDPFramingCapable {
         return framedData
     }
     
+    package func frameUDPPackets(_ datagrams: [Data]) -> Data {
+        var framedData = Data(capacity: datagrams.reduce(0) { $0 + 2 + $1.count })
+        for datagram in datagrams {
+            guard let length = UInt16(exactly: datagram.count) else { continue }
+            framedData.append(UInt8(length >> 8))
+            framedData.append(UInt8(length & 0xFF))
+            framedData.append(datagram)
+        }
+        return framedData
+    }
+
     package func extractUDPPacket(from state: inout UDPFramingState) -> Data? {
         let available = state.buffer.count - state.bufferOffset
         guard available >= 2 else { return nil }

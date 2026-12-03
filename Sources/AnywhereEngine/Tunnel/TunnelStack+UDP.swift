@@ -29,4 +29,8 @@ extension TunnelStack {
         guard let packet = OutboundPacket(datagram: payload, from: source, to: destination) else { return }
         enqueueOutbound(packet)
     }
+
+    package nonisolated func writeOutboundUDP(_ payloads: [Data], from source: IPEndpoint, to destination: IPEndpoint) {
+        enqueueOutbound(payloads.compactMap { OutboundPacket(datagram: $0, from: source, to: destination) })
+    }
 }
