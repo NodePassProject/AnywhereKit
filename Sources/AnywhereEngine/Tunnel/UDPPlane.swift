@@ -132,6 +132,9 @@ package actor UDPPlane {
 
     private func openFlow(for datagram: InboundDatagram, udpConfig: TunnelStack.UDPConfig) -> UDPFlow? {
         let destination = datagram.destination
+        if TunnelStack.ThroughputTest.serves(destination.address) {
+            return flows[TunnelStack.UDPFlowKey(datagram)].flatMap { $0.isClosed ? nil : $0 }
+        }
         let policy = udpConfig.devicePolicies.isEmpty
             ? udpConfig.hostPolicy
             : stack.policy(for: datagram.source.address, in: udpConfig)
@@ -240,6 +243,11 @@ package actor UDPPlane {
         let flowKey = TunnelStack.UDPFlowKey(datagram)
         let source = source ?? stack.requestSource(for: flowKey.origin)
         let policy = udpConfig.policy(for: datagram.source.address, isRemote: source.isRemote)
+
+        if TunnelStack.ThroughputTest.serves(dstAddress) {
+            await handleThroughputTest(datagram, flowKey: flowKey, source: source, configuration: udpConfig.configuration)
+            return
+        }
 
         if dstPort == 53 {
             if let destination = TunnelStack.dnsDestination(
@@ -407,6 +415,40 @@ package actor UDPPlane {
             configuration: flowConfiguration,
             routeTarget: routeTarget,
             ruleSetName: ruleSetName
+        )
+        insert(flow)
+        await flow.handleReceivedData([datagram])
+    }
+
+    // MARK: - Throughput test
+
+    private func handleThroughputTest(
+        _ datagram: InboundDatagram,
+        flowKey: TunnelStack.UDPFlowKey,
+        source: RequestSource,
+        configuration: ProxyConfiguration?
+    ) async {
+        if let flow = flows[flowKey] {
+            if !flow.isClosed {
+                await flow.handleReceivedData([datagram])
+                return
+            }
+            flows.removeValue(forKey: flowKey)
+        }
+        guard stack.admitsThroughputTest(from: source), let configuration, makeRoomForNewFlow() else {
+            stack.sendICMPUnreachable(.port, rejecting: datagram)
+            return
+        }
+        let flow = UDPFlow(
+            stack: stack,
+            plane: self,
+            ledger: bufferLedger,
+            flowKey: flowKey,
+            source: source,
+            dstHost: TunnelStack.ThroughputTest.host,
+            configuration: configuration,
+            routeTarget: .direct,
+            ruleSetName: nil
         )
         insert(flow)
         await flow.handleReceivedData([datagram])

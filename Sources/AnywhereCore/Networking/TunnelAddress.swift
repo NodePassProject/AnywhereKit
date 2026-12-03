@@ -12,6 +12,7 @@ package nonisolated enum TunnelAddress {
     package static let subnetMask = "255.255.255.0"
     package static let reflection = "10.7.0.1"
     package static let gatewayDNS = "198.19.0.1"
+    package static let throughputTest = "198.19.16.1"
 
     private static let mask = value(of: subnetMask) ?? .max
     private static let network = (value(of: ipv4) ?? 0) & mask

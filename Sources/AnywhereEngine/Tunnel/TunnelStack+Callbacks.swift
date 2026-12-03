@@ -133,6 +133,24 @@ extension TunnelStack {
             Task { await server.serve(stream) }
             return nil
         }
+        if ThroughputTest.serves(pending.destination.address) {
+            guard admitsThroughputTest(from: source) else {
+                pending.reject(); return nil
+            }
+            guard let nativeConnection = pending.accept() else { return nil }
+            let delegate = TCPConnection(
+                stack: self,
+                connection: nativeConnection,
+                source: source,
+                dstHost: ThroughputTest.host,
+                dstPort: pending.destination.port,
+                configuration: defaultConfiguration,
+                routeTarget: .direct,
+                routeIsPinned: true
+            )
+            tcpConnections.withLock { $0.insert(delegate) }
+            return delegate
+        }
         let policy = policy(for: source)
         let dstIPString = pending.destination.address.description
         let dstPort = pending.destination.port

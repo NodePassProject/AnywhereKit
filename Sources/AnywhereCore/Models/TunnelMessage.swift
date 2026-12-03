@@ -15,6 +15,8 @@ package nonisolated enum TunnelMessage: Codable, Sendable {
     case fetchRequests
     case fetchRemoteDevices
     case removeRemoteDevice(String)
+    case beginThroughputTest(TimeInterval)
+    case endThroughputTest
 }
 
 // MARK: - Active Configuration
@@ -127,6 +129,14 @@ package nonisolated struct RemoteDevicesResponse: Codable, Sendable {
 
     package init(devices: [TunnelRemoteDevice]) {
         self.devices = devices
+    }
+}
+
+package nonisolated struct ThroughputTestResponse: Codable, Sendable {
+    package var mtu: Int
+
+    package init(mtu: Int) {
+        self.mtu = mtu
     }
 }
 

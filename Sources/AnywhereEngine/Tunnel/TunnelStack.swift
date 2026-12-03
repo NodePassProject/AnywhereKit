@@ -272,6 +272,8 @@ package actor TunnelStack {
 
     package nonisolated let asleep = Atomic<Bool>(false)
 
+    package nonisolated let throughputTestDeadline = Atomic<TimeInterval>(-.infinity)
+
     package nonisolated let udpCleanupSource = Mutex<UDPCleanupSource?>(nil)
 
     package nonisolated let tcpIdleSweepRegistration = Mutex<DeadlineRegistration?>(nil)

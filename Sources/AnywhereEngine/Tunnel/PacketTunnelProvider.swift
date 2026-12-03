@@ -336,7 +336,19 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
         case .removeRemoteDevice(let address):
             tunnelStack.remoteDevices.remove(address)
             return encodeReply(RemoteDevicesResponse(devices: tunnelStack.remoteDevices.snapshot()))
+
+        case .beginThroughputTest(let duration):
+            tunnelStack.armThroughputTest(for: duration)
+            return encodeReply(throughputTestResponse())
+
+        case .endThroughputTest:
+            tunnelStack.disarmThroughputTest()
+            return encodeReply(throughputTestResponse())
         }
+    }
+
+    private func throughputTestResponse() -> ThroughputTestResponse {
+        ThroughputTestResponse(mtu: discoveredMTU.withLock { $0 } ?? TunnelConstants.fallbackMTU)
     }
 
     private func encodeReply(_ reply: some Encodable) -> Data? {

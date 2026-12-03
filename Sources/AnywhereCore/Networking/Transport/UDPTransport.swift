@@ -181,7 +181,7 @@ package nonisolated final class UDPTransportEngine: Sendable {
         state.withLock { state in
             for candidate in candidates {
                 let descriptor: Int32
-                if let sourcePort, let shared = Self.dialShared(candidate, sourcePort: sourcePort) {
+                if let sourcePort, !candidate.isLoopback, let shared = Self.dialShared(candidate, sourcePort: sourcePort) {
                     descriptor = shared
                 } else {
                     descriptor = candidate.makeSocket(type: SOCK_DGRAM)
