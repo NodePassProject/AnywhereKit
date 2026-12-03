@@ -179,34 +179,50 @@ package actor TunnelStack {
         package var generation: UInt64 = 0
         package var writer: PacketFlowWriter?
         package var packets: [OutboundPacket] = []
+        package var downlinkBytes = 0
         package var waiter: CheckedContinuation<Void, Never>?
+        package var downlinkWaiters: [CheckedContinuation<Void, Never>] = []
 
         package var hasWritable: Bool { writer != nil && !packets.isEmpty }
+        package var hasDownlinkRoom: Bool { downlinkBytes < TunnelConstants.udpDownlinkQueueMaxBytes }
 
         package mutating func takeWaiter() -> CheckedContinuation<Void, Never>? {
             defer { waiter = nil }
             return waiter
         }
 
+        package mutating func takeDownlinkWaiters() -> [CheckedContinuation<Void, Never>] {
+            defer { downlinkWaiters = [] }
+            return downlinkWaiters
+        }
+
         package mutating func take(_ packets: inout [OutboundPacket]) -> PacketFlowWriter? {
             guard let writer, !self.packets.isEmpty else { return nil }
             swap(&packets, &self.packets)
+            downlinkBytes = 0
             return writer
         }
     }
     package let outputBuffer = Mutex(OutputBufferState())
     
     package func purgeOutputBuffer() {
-        outputBuffer.withLock { buffer in
+        let waiters = outputBuffer.withLock { buffer in
             buffer.generation = dataPlaneGeneration.load(ordering: .acquiring)
             buffer.packets.removeAll(keepingCapacity: true)
+            buffer.downlinkBytes = 0
+            return buffer.takeDownlinkWaiters()
         }
+        for waiter in waiters { waiter.resume() }
     }
 
     package func attachPacketFlow(_ packetFlow: NEPacketTunnelFlow?) {
         self.packetFlow = packetFlow
         let writer = packetFlow.map(PacketFlowWriter.init)
-        outputBuffer.withLock { $0.writer = writer }
+        let waiters = outputBuffer.withLock { buffer in
+            buffer.writer = writer
+            return buffer.takeDownlinkWaiters()
+        }
+        for waiter in waiters { waiter.resume() }
     }
 
     package var settings = TunnelSettings()

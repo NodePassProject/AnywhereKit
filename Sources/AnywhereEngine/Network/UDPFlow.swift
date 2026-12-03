@@ -119,6 +119,7 @@ package actor UDPFlow {
     private var uplink = UDPUplinkQueue()
     private let ledger: UDPBufferLedger
     private var didWarnBufferDrop = false
+    private var didWarnDownlinkDrop = false
     private var didWarnTransientFailure = false
 
     private var lastDatagram: InboundDatagram?
@@ -451,7 +452,8 @@ package actor UDPFlow {
 
         while true {
             do {
-                handleProxyData(try await transport.receive(limit: TunnelConstants.udpReceiveBatchLimit))
+                let datagrams = try await transport.receive(limit: TunnelConstants.udpReceiveBatchLimit)
+                if handleProxyData(datagrams) != .accepted { await stack?.downlinkRoom() }
             } catch {
                 guard transport.hasLiveSocket, Self.unreachableReason(of: error) != nil else {
                     await receiveClosed(operation: "Receive", error: error, direct: true)
@@ -585,30 +587,36 @@ package actor UDPFlow {
     // MARK: - Downlink
 
     private func handleProxyData(_ data: Data) {
-        guard phase != .closed else { return }
-        activity.withLock {
-            $0.lastActivity = MonotonicClock.now
-            $0.replyCount += 1
-        }
-
-        trafficMeter.addBytesIn(data.count)
-        requestRecord.addBytesIn(data.count)
-
-        stack?.writeOutboundUDP(data, from: flowKey.destination, to: flowKey.source)
+        guard phase != .closed, let stack else { return }
+        let admission = stack.writeDownlinkUDP(data, from: flowKey.destination, to: flowKey.source)
+        noteDownlink(admission, count: 1, byteCount: data.count)
     }
 
-    private func handleProxyData(_ datagrams: [Data]) {
-        guard phase != .closed, !datagrams.isEmpty else { return }
+    private func handleProxyData(_ datagrams: [Data]) -> DownlinkAdmission {
+        guard phase != .closed, !datagrams.isEmpty, let stack else { return .accepted }
+        let byteCount = datagrams.reduce(0) { $0 + $1.count }
+        let admission = stack.writeDownlinkUDP(datagrams, byteCount: byteCount, from: flowKey.destination, to: flowKey.source)
+        noteDownlink(admission, count: datagrams.count, byteCount: byteCount)
+        return admission
+    }
+
+    private func noteDownlink(_ admission: DownlinkAdmission, count: Int, byteCount: Int) {
         activity.withLock {
             $0.lastActivity = MonotonicClock.now
-            $0.replyCount += datagrams.count
+            $0.replyCount += count
         }
-
-        let byteCount = datagrams.reduce(0) { $0 + $1.count }
+        guard admission != .dropped else {
+            noteDownlinkDrop()
+            return
+        }
         trafficMeter.addBytesIn(byteCount)
         requestRecord.addBytesIn(byteCount)
+    }
 
-        stack?.writeOutboundUDP(datagrams, from: flowKey.destination, to: flowKey.source)
+    private func noteDownlinkDrop() {
+        guard !didWarnDownlinkDrop else { return }
+        didWarnDownlinkDrop = true
+        logger.warning(.udp, "Downlink buffer full", subject: "\(flowKey)", request: requestRecord.id)
     }
 
     private func receiveClosed(operation: String, error: Error?, direct: Bool = false) async {

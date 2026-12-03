@@ -19,7 +19,12 @@ extension TunnelStack {
     package nonisolated func runOutputWriter() async {
         var packets: [OutboundPacket] = []
         while !Task.isCancelled {
-            guard let writer = outputBuffer.withLock({ $0.take(&packets) }) else {
+            let (writer, waiters) = outputBuffer.withLock { buffer in
+                let writer = buffer.take(&packets)
+                return (writer, writer == nil ? [] : buffer.takeDownlinkWaiters())
+            }
+            for waiter in waiters { waiter.resume() }
+            guard let writer else {
                 await parkOutputWriter()
                 continue
             }
@@ -72,6 +77,33 @@ extension TunnelStack {
             buffer.packets.append(contentsOf: packets)
             return buffer.takeWaiter()
         }?.resume()
+    }
+
+    package nonisolated func enqueueDownlink(byteCount: Int, _ append: (inout [OutboundPacket]) -> Void) -> DownlinkAdmission {
+        let (admission, waiter): (DownlinkAdmission, CheckedContinuation<Void, Never>?) = outputBuffer.withLock { buffer in
+            guard buffer.writer != nil else { return (.accepted, nil) }
+            guard buffer.hasDownlinkRoom else { return (.dropped, nil) }
+            append(&buffer.packets)
+            buffer.downlinkBytes += byteCount
+            return (buffer.hasDownlinkRoom ? .accepted : .saturated, buffer.takeWaiter())
+        }
+        waiter?.resume()
+        return admission
+    }
+
+    package nonisolated func downlinkRoom() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let ready: Bool = outputBuffer.withLock { buffer in
+                    if buffer.hasDownlinkRoom || buffer.writer == nil || Task.isCancelled { return true }
+                    buffer.downlinkWaiters.append(continuation)
+                    return false
+                }
+                if ready { continuation.resume() }
+            }
+        } onCancel: {
+            for waiter in outputBuffer.withLock({ $0.takeDownlinkWaiters() }) { waiter.resume() }
+        }
     }
 
     package nonisolated func enqueueTCPOutput(_ packets: [OutboundPacket], generation: UInt64) {

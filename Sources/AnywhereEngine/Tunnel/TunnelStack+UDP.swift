@@ -9,6 +9,12 @@ import Foundation
 import AnywhereIP
 import AnywhereCore
 
+package nonisolated enum DownlinkAdmission: Sendable {
+    case accepted
+    case saturated
+    case dropped
+}
+
 extension TunnelStack {
     package static func isSTUNMessage(_ payload: Data) -> Bool {
         guard payload.count >= 20 else { return false }
@@ -30,7 +36,14 @@ extension TunnelStack {
         enqueueOutbound(packet)
     }
 
-    package nonisolated func writeOutboundUDP(_ payloads: [Data], from source: IPEndpoint, to destination: IPEndpoint) {
-        enqueueOutbound(payloads.compactMap { OutboundPacket(datagram: $0, from: source, to: destination) })
+    package nonisolated func writeDownlinkUDP(_ payload: Data, from source: IPEndpoint, to destination: IPEndpoint) -> DownlinkAdmission {
+        guard let packet = OutboundPacket(datagram: payload, from: source, to: destination) else { return .accepted }
+        return enqueueDownlink(byteCount: payload.count) { $0.append(packet) }
+    }
+
+    package nonisolated func writeDownlinkUDP(_ payloads: [Data], byteCount: Int, from source: IPEndpoint, to destination: IPEndpoint) -> DownlinkAdmission {
+        let packets = payloads.compactMap { OutboundPacket(datagram: $0, from: source, to: destination) }
+        guard !packets.isEmpty else { return .accepted }
+        return enqueueDownlink(byteCount: byteCount) { $0.append(contentsOf: packets) }
     }
 }
