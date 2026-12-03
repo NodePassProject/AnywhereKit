@@ -14,6 +14,7 @@ package nonisolated enum TunnelLimits {
     package static let udpMaxPendingResolutions = 256
     package static let udpMaxPendingSniffs = 256
     package static let udpMaxQUICBlocks = 1024
+    package static let udpMaxUnreachableHolds = 1024
     package static let udpMaxQUICVerdicts = 1024
     package static let memoryLimit: UInt64 = 1024 * 1024 * 1024
     #else
@@ -22,6 +23,7 @@ package nonisolated enum TunnelLimits {
     package static let udpMaxPendingResolutions = 64
     package static let udpMaxPendingSniffs = 64
     package static let udpMaxQUICBlocks = 256
+    package static let udpMaxUnreachableHolds = 256
     package static let udpMaxQUICVerdicts = 256
     package static let memoryLimit: UInt64 = 50 * 1024 * 1024
     #endif

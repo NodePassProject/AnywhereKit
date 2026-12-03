@@ -20,8 +20,8 @@ extension TunnelStack {
         return messageLength & 0x3 == 0 && messageLength + 20 == payload.count
     }
     
-    package nonisolated func sendICMPPortUnreachable(rejecting datagram: InboundDatagram) {
-        guard let packet = OutboundPacket(portUnreachable: datagram) else { return }
+    package nonisolated func sendICMPUnreachable(_ reason: OutboundPacket.UnreachableReason, rejecting datagram: InboundDatagram) {
+        guard let packet = OutboundPacket(unreachable: reason, rejecting: datagram) else { return }
         enqueueOutbound(packet)
     }
 

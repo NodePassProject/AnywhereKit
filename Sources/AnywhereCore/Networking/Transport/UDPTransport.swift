@@ -68,6 +68,10 @@ package nonisolated final class UDPTransport: DatagramTransport, Sendable {
         state.withLock { $0.phase == .ready }
     }
 
+    package var hasLiveSocket: Bool {
+        state.withLock { $0.failure == nil && $0.engine?.isConnected == true }
+    }
+
     // MARK: - Connect
 
     package func connect() async throws {
@@ -217,6 +221,10 @@ package nonisolated final class UDPTransportEngine: Sendable {
         var scratch: UInt8 = 0
         while Darwin.recv(descriptor, &scratch, 1, 0) >= 0 {}
         return descriptor
+    }
+
+    package var isConnected: Bool {
+        state.withLock { if case .connected = $0.phase { true } else { false } }
     }
 
     package func cancel() {

@@ -72,6 +72,10 @@ package nonisolated enum TunnelConstants {
     package static let udpIdleTimeoutUnreplied: TimeInterval = 30
     package static let udpIdleTimeoutStream: TimeInterval = 120
     package static let udpQUICBlockIdleTimeout: TimeInterval = 30
+    package static let udpUnreachableReplyInterval: TimeInterval = 0.1
+    package static let udpUnreachableEvidenceWindow: TimeInterval = 2
+    package static let udpUnreachableHoldMin: TimeInterval = 1
+    package static let udpUnreachableHoldMax: TimeInterval = 8
     package static let udpStreamMinReplies = 4
     package static let udpIntakeBacklog = 256
 

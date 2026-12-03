@@ -119,7 +119,10 @@ package actor UDPFlow {
     private var uplink = UDPUplinkQueue()
     private let ledger: UDPBufferLedger
     private var didWarnBufferDrop = false
-    private var didWarnSendFailure = false
+    private var didWarnTransientFailure = false
+
+    private var lastDatagram: InboundDatagram?
+    private var lastUnreachableReply: TimeInterval = -.infinity
 
     private let wakeups: AsyncStream<Void>
     private nonisolated let wakeContinuation: AsyncStream<Void>.Continuation
@@ -165,19 +168,57 @@ package actor UDPFlow {
         failureReporter.report(operation: operation, endpoint: "\(flowKey)", error: error)
     }
 
-    private func noteTransientSendFailure(_ error: Error) {
-        guard phase != .closed, !didWarnSendFailure, AnywhereError.logLevel(of: error) != nil else { return }
-        didWarnSendFailure = true
-        logger.report(.udp, "Send failed", subject: "\(flowKey)", error: error, atMost: .warning, request: requestRecord.id)
+    private func noteTransientFailure(_ operation: String, error: Error) {
+        guard phase != .closed, !didWarnTransientFailure, AnywhereError.logLevel(of: error) != nil else { return }
+        didWarnTransientFailure = true
+        logger.report(.udp, "\(operation) failed", subject: "\(flowKey)", error: error, atMost: .warning, request: requestRecord.id)
+    }
+
+    nonisolated private static func unreachableReason(of error: Error) -> OutboundPacket.UnreachableReason? {
+        switch AnywhereError.root(of: error)?.posixErrno {
+        case ECONNREFUSED: .port
+        case EHOSTUNREACH, EHOSTDOWN: .host
+        case ENETUNREACH, ENETDOWN, EADDRNOTAVAIL: .network
+        default: nil
+        }
+    }
+
+    nonisolated private static func proxyFailureReason(_ error: Error) -> OutboundPacket.UnreachableReason {
+        let dialFailed = NowhereProtocol.FlowRejectCode.dialFailed.rawValue
+        if case .proxy(.nowhere, .flowRejected(code: dialFailed))? = AnywhereError.root(of: error) {
+            return .host
+        }
+        return .network
+    }
+
+    private var failedUnanswered: Bool {
+        let now = MonotonicClock.now
+        return activity.withLock {
+            $0.replyCount == 0 && now - $0.lastActivity <= TunnelConstants.udpUnreachableEvidenceWindow
+        }
+    }
+
+    private func replyUnreachable(_ reason: OutboundPacket.UnreachableReason) {
+        guard let lastDatagram else { return }
+        let now = MonotonicClock.now
+        guard now - lastUnreachableReply >= TunnelConstants.udpUnreachableReplyInterval else { return }
+        lastUnreachableReply = now
+        stack?.sendICMPUnreachable(reason, rejecting: lastDatagram)
+    }
+
+    private func handleDirectFailure(_ operation: String, error: Error) {
+        guard phase != .closed else { return }
+        noteTransientFailure(operation, error: error)
+        if let reason = Self.unreachableReason(of: error) { replyUnreachable(reason) }
     }
 
     private func handleProxySendError(_ error: Error, connection: ProxyConnection) async {
         guard phase != .closed else { return }
         if Self.isTerminalProxySendError(error, connection: connection) {
             reportFailure("Send", error: error)
-            await closeAndRemove()
+            await closeAndRemove(unreachable: failedUnanswered ? Self.proxyFailureReason(error) : nil)
         } else {
-            noteTransientSendFailure(error)
+            noteTransientFailure("Send", error: error)
         }
     }
 
@@ -217,12 +258,14 @@ package actor UDPFlow {
 
     // MARK: - Uplink
 
-    package func handleReceivedData(_ payloads: [Data]) {
-        guard phase != .closed, !payloads.isEmpty else { return }
+    package func handleReceivedData(_ datagrams: [InboundDatagram]) {
+        guard phase != .closed, let last = datagrams.last else { return }
         let now = MonotonicClock.now
         activity.withLock { $0.lastActivity = now }
+        lastDatagram = last
 
-        for payload in payloads {
+        for datagram in datagrams {
+            let payload = datagram.payload
             trafficMeter.addBytesOut(payload.count)
             requestRecord.addBytesOut(payload.count)
             enqueue(payload, now: now)
@@ -301,15 +344,15 @@ package actor UDPFlow {
         guard phase != .closed, let outbound else { return }
         switch outbound {
         case .direct(let transport):
-            do { try await transport.send(payload) } catch { noteTransientSendFailure(error) }
+            do { try await transport.send(payload) } catch { handleDirectFailure("Send", error: error) }
         case .shadowsocks(let session, let token):
             do {
                 try await session.send(token: token, dstHost: dstHost, dstPort: dstPort, payload: payload)
             } catch {
-                noteTransientSendFailure(error)
+                noteTransientFailure("Send", error: error)
             }
         case .multiplexer(let stream):
-            do { try await stream.send(data: payload) } catch { noteTransientSendFailure(error) }
+            do { try await stream.send(data: payload) } catch { noteTransientFailure("Send", error: error) }
         case .proxy(let connection):
             do { try await connection.send(payload) } catch { await handleProxySendError(error, connection: connection) }
         }
@@ -375,7 +418,7 @@ package actor UDPFlow {
 
         if let connectError {
             reportFailure("Connect", error: connectError)
-            await closeAndRemove()
+            await closeAndRemove(unreachable: Self.unreachableReason(of: connectError) ?? .host)
             return
         }
 
@@ -384,13 +427,16 @@ package actor UDPFlow {
             return
         }
 
-        do {
-            while true {
-                let datagram = try await transport.receive()
-                handleProxyData(datagram)
+        while true {
+            do {
+                handleProxyData(try await transport.receive())
+            } catch {
+                guard transport.hasLiveSocket, Self.unreachableReason(of: error) != nil else {
+                    await receiveClosed(operation: "Receive", error: error, direct: true)
+                    return
+                }
+                handleDirectFailure("Receive", error: error)
             }
-        } catch {
-            await receiveClosed(operation: "Receive", error: error)
         }
     }
 
@@ -412,7 +458,7 @@ package actor UDPFlow {
         switch result {
         case .success(let stream):
             guard !stream.closed else {
-                await closeAndRemove()
+                await closeAndRemove(unreachable: .network)
                 return
             }
             guard establish(.multiplexer(stream)) else {
@@ -431,7 +477,7 @@ package actor UDPFlow {
 
         case .failure(let error):
             reportFailure("Connect", error: error)
-            await closeAndRemove()
+            await closeAndRemove(unreachable: Self.proxyFailureReason(error))
         }
     }
 
@@ -451,7 +497,7 @@ package actor UDPFlow {
             session = s
         case .failure(let error):
             reportFailure("SS session", error: error)
-            await closeAndRemove()
+            await closeAndRemove(unreachable: .network)
             return
         }
 
@@ -510,7 +556,7 @@ package actor UDPFlow {
 
         case .failure(let error):
             reportFailure("Connect", error: error)
-            await closeAndRemove()
+            await closeAndRemove(unreachable: Self.proxyFailureReason(error))
         }
     }
 
@@ -529,19 +575,22 @@ package actor UDPFlow {
         stack?.writeOutboundUDP(data, from: flowKey.destination, to: flowKey.source)
     }
 
-    private func receiveClosed(operation: String, error: Error?) async {
+    private func receiveClosed(operation: String, error: Error?, direct: Bool = false) async {
         guard phase != .closed else { return }
+        var reason = OutboundPacket.UnreachableReason.port
         if let error, !AnywhereError.isPeerClose(error) {
             reportFailure(operation, error: error)
+            reason = direct ? Self.unreachableReason(of: error) ?? .host : Self.proxyFailureReason(error)
         }
-        await closeAndRemove()
+        await closeAndRemove(unreachable: failedUnanswered ? reason : nil)
     }
 
     // MARK: - Close / teardown
 
-    private func closeAndRemove() async {
+    private func closeAndRemove(unreachable reason: OutboundPacket.UnreachableReason? = nil) async {
+        if let reason { replyUnreachable(reason) }
         close()
-        await plane?.remove(self)
+        await plane?.remove(self, unreachable: reason)
     }
 
     package func close() {
@@ -563,6 +612,7 @@ package actor UDPFlow {
         proxyClient = nil
         uplink.removeAll()
         ledger.releaseAll(flow: flowID)
+        lastDatagram = nil
 
         switch doomed {
         case .direct(let transport):

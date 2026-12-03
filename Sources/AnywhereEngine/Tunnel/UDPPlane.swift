@@ -65,6 +65,15 @@ package actor UDPPlane {
     }
     private var quicBlocks: [TunnelStack.UDPFlowKey: QUICBlock] = [:]
 
+    private struct UnreachableHold {
+        let reason: OutboundPacket.UnreachableReason
+        var duration: TimeInterval
+        var blockedUntil: TimeInterval
+        var expiry: TimeInterval
+        var lastReply: TimeInterval = -.infinity
+    }
+    private var unreachableHolds: [TunnelStack.UDPFlowKey: UnreachableHold] = [:]
+
     private enum SniffStage {
         case pending
         case done(serverName: String?)
@@ -99,7 +108,7 @@ package actor UDPPlane {
 
     private struct FlowBatch {
         let flow: UDPFlow
-        var payloads: [Data]
+        var datagrams: [InboundDatagram]
     }
 
     package func feed(_ datagrams: [InboundDatagram]) async {
@@ -109,9 +118,9 @@ package actor UDPPlane {
             guard stack.publishedPhase.load(ordering: .relaxed) == .running else { break }
             if let flow = openFlow(for: datagram, udpConfig: udpConfig) {
                 if let index = batches.firstIndex(where: { $0.flow === flow }) {
-                    batches[index].payloads.append(datagram.payload)
+                    batches[index].datagrams.append(datagram)
                 } else {
-                    batches.append(FlowBatch(flow: flow, payloads: [datagram.payload]))
+                    batches.append(FlowBatch(flow: flow, datagrams: [datagram]))
                 }
                 continue
             }
@@ -135,7 +144,7 @@ package actor UDPPlane {
 
     private func deliver(_ batches: inout [FlowBatch]) async {
         for batch in batches {
-            await batch.flow.handleReceivedData(batch.payloads)
+            await batch.flow.handleReceivedData(batch.datagrams)
         }
         batches.removeAll(keepingCapacity: true)
     }
@@ -245,7 +254,7 @@ package actor UDPPlane {
         }
 
         if policy.blockUDP && dstPort != 53 {
-            stack.sendICMPPortUnreachable(rejecting: datagram)
+            stack.sendICMPUnreachable(.port, rejecting: datagram)
             return
         }
 
@@ -258,19 +267,23 @@ package actor UDPPlane {
         }
 
         if policy.blockWebRTC && TunnelStack.isSTUNMessage(payload) {
-            stack.sendICMPPortUnreachable(rejecting: datagram)
+            stack.sendICMPUnreachable(.port, rejecting: datagram)
             return
         }
 
         if let flow = flows[flowKey] {
             if !flow.isClosed {
-                await flow.handleReceivedData([payload])
+                await flow.handleReceivedData([datagram])
                 return
             }
             flows.removeValue(forKey: flowKey)
         }
 
         if replyToBlockedQUIC(datagram, flowKey: flowKey) {
+            return
+        }
+
+        if replyToUnreachable(datagram, flowKey: flowKey) {
             return
         }
 
@@ -305,7 +318,7 @@ package actor UDPPlane {
             stack.requestLog.record(source: source, protocol: .udp, host: dstHost, port: dstPort, routeTarget: .reject, ruleSetName: matchedRuleSet)
             return
         case .unreachable:
-            stack.sendICMPPortUnreachable(rejecting: datagram)
+            stack.sendICMPUnreachable(.port, rejecting: datagram)
             return
         }
 
@@ -355,7 +368,7 @@ package actor UDPPlane {
                 stack.requestLog.record(source: source, protocol: .udp, host: sniffedServerName, port: dstPort, routeTarget: .reject, ruleSetName: matchedRuleSet)
                 return
             case .unreachable:
-                stack.sendICMPPortUnreachable(rejecting: datagram)
+                stack.sendICMPUnreachable(.port, rejecting: datagram)
                 return
             }
         }
@@ -396,7 +409,7 @@ package actor UDPPlane {
             ruleSetName: ruleSetName
         )
         insert(flow)
-        await flow.handleReceivedData([payload])
+        await flow.handleReceivedData([datagram])
     }
 
     // MARK: - QUIC policy
@@ -463,7 +476,7 @@ package actor UDPPlane {
 
     private func blockQUIC(_ datagram: InboundDatagram, flowKey: TunnelStack.UDPFlowKey, cause: QUICBlock.Cause) {
         recordQUICBlock(flowKey, cause: cause)
-        stack.sendICMPPortUnreachable(rejecting: datagram)
+        stack.sendICMPUnreachable(.port, rejecting: datagram)
     }
 
     private func recordQUICBlock(_ flowKey: TunnelStack.UDPFlowKey, cause: QUICBlock.Cause) {
@@ -492,7 +505,39 @@ package actor UDPPlane {
         block.deadline = now + TunnelConstants.udpQUICBlockIdleTimeout
         quicBlocks[flowKey] = block
         if case .rejected = block.cause { return true }
-        stack.sendICMPPortUnreachable(rejecting: datagram)
+        stack.sendICMPUnreachable(.port, rejecting: datagram)
+        return true
+    }
+
+    // MARK: - Unreachable holds
+
+    private func holdUnreachable(_ flowKey: TunnelStack.UDPFlowKey, reason: OutboundPacket.UnreachableReason) {
+        let now = MonotonicClock.now
+        var duration = TunnelConstants.udpUnreachableHoldMin
+        if let previous = unreachableHolds[flowKey] {
+            duration = min(previous.duration * 2, TunnelConstants.udpUnreachableHoldMax)
+        } else if unreachableHolds.count >= TunnelLimits.udpMaxUnreachableHolds,
+                  let oldest = unreachableHolds.min(by: { $0.value.expiry < $1.value.expiry })?.key {
+            unreachableHolds.removeValue(forKey: oldest)
+        }
+        let expiry = now + duration + TunnelConstants.udpUnreachableHoldMax
+        unreachableHolds[flowKey] = UnreachableHold(
+            reason: reason, duration: duration, blockedUntil: now + duration, expiry: expiry
+        )
+        if cleanupDeadline.map({ expiry < $0 }) ?? true {
+            stack.scheduleUDPCleanup(at: expiry)
+        }
+    }
+
+    private func replyToUnreachable(_ datagram: InboundDatagram, flowKey: TunnelStack.UDPFlowKey) -> Bool {
+        guard var hold = unreachableHolds[flowKey] else { return false }
+        let now = MonotonicClock.now
+        guard now < hold.blockedUntil else { return false }
+        if now - hold.lastReply >= TunnelConstants.udpUnreachableReplyInterval {
+            hold.lastReply = now
+            unreachableHolds[flowKey] = hold
+            stack.sendICMPUnreachable(hold.reason, rejecting: datagram)
+        }
         return true
     }
 
@@ -602,9 +647,12 @@ package actor UDPPlane {
         }
     }
 
-    package func remove(_ flow: UDPFlow) {
+    package func remove(_ flow: UDPFlow, unreachable reason: OutboundPacket.UnreachableReason? = nil) {
         if flows[flow.flowKey] === flow {
             flows.removeValue(forKey: flow.flowKey)
+        }
+        if let reason {
+            holdUnreachable(flow.flowKey, reason: reason)
         }
     }
     
@@ -653,6 +701,13 @@ package actor UDPPlane {
                 quicBlocks.removeValue(forKey: key)
             } else if next.map({ block.deadline < $0 }) ?? true {
                 next = block.deadline
+            }
+        }
+        for (key, hold) in unreachableHolds {
+            if now > hold.expiry {
+                unreachableHolds.removeValue(forKey: key)
+            } else if next.map({ hold.expiry < $0 }) ?? true {
+                next = hold.expiry
             }
         }
         cleanupDeadline = next
@@ -812,13 +867,12 @@ package actor UDPPlane {
         let upstream = DNSUpstream.forwardingServers(
             preferring: AWCore.getFallbackDNSUpstream(), includeIPv6: false
         ).first ?? DNSUpstream.defaultUDPServer
-        let payload = datagram.payload
         let dstPort = datagram.destination.port
 
         let flowKey = TunnelStack.UDPFlowKey(datagram)
         if let existing = flows[flowKey] {
             if !existing.isClosed {
-                await existing.handleReceivedData([payload])
+                await existing.handleReceivedData([datagram])
                 return true
             }
             flows.removeValue(forKey: flowKey)
@@ -861,7 +915,7 @@ package actor UDPPlane {
             ruleSetName: ruleSetName
         )
         insert(flow)
-        await flow.handleReceivedData([payload])
+        await flow.handleReceivedData([datagram])
         return true
     }
 
@@ -930,6 +984,7 @@ package actor UDPPlane {
         pendingSniffs.removeAll()
         pendingSniffCapWarned = false
         quicBlocks.removeAll()
+        unreachableHolds.removeAll()
         let all = Array(flows.values)
         flows.removeAll()
         for flow in all {
