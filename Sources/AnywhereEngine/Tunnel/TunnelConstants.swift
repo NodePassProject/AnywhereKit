@@ -64,6 +64,10 @@ package nonisolated enum TunnelConstants {
     #else
     package static let udpGlobalBufferBudget = 16 * 1024 * 1024
     #endif
+    package static let udpFlowQueueMaxBytes = 1024 * 1024
+    package static let udpFlowQueueMaxDatagrams = 1024
+    package static let udpFlowQueueMaxAge: TimeInterval = 0.2
+    package static let udpDialingQueueMaxBytes = 64 * 1024
     package static let udpPendingResolutionMaxBytes = 32 * 1024
     package static let udpIdleTimeoutUnreplied: TimeInterval = 30
     package static let udpIdleTimeoutStream: TimeInterval = 120

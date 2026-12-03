@@ -116,17 +116,13 @@ package actor UDPFlow {
         return false
     }
 
-    private var pendingData: [Data] = []
+    private var uplink = UDPUplinkQueue()
     private let ledger: UDPBufferLedger
     private var didWarnBufferDrop = false
     private var didWarnSendFailure = false
 
-    private enum Job: Sendable {
-        case send(Data)
-        case drain([Data])
-    }
-    private let jobs: AsyncStream<Job>
-    private nonisolated let jobContinuation: AsyncStream<Job>.Continuation
+    private let wakeups: AsyncStream<Void>
+    private nonisolated let wakeContinuation: AsyncStream<Void>.Continuation
 
     private let failureReporter: ConnectionFailureReporter
 
@@ -162,7 +158,7 @@ package actor UDPFlow {
         )
         self.failureReporter = ConnectionFailureReporter(scope: .udp, logger: logger, record: requestRecord)
         self.trafficMeter = stack.openTrafficMeter(target: routeTarget, policy: stack.policy(for: source))
-        (self.jobs, self.jobContinuation) = AsyncStream.makeStream(of: Job.self)
+        (self.wakeups, self.wakeContinuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
     }
 
     private func reportFailure(_ operation: String, error: Error) {
@@ -223,74 +219,65 @@ package actor UDPFlow {
 
     package func handleReceivedData(_ payloads: [Data]) {
         guard phase != .closed, !payloads.isEmpty else { return }
-        activity.withLock { $0.lastActivity = MonotonicClock.now }
+        let now = MonotonicClock.now
+        activity.withLock { $0.lastActivity = now }
 
-        var admitted: [Data] = []
         for payload in payloads {
             trafficMeter.addBytesOut(payload.count)
             requestRecord.addBytesOut(payload.count)
+            enqueue(payload, now: now)
+        }
 
-            switch phase {
-            case .idle:
-                bufferPayload(data: payload, payloadLength: payload.count)
-                guard phase != .closed else { return }
-                transition(to: .dialing)
-                rootTask = Task { await self.run() }
-            case .dialing:
-                bufferPayload(data: payload, payloadLength: payload.count)
-            case .established:
-                if admit(bytes: payload.count) { admitted.append(payload) }
-            case .closed:
-                return
+        switch phase {
+        case .idle:
+            transition(to: .dialing)
+            rootTask = Task { await self.run() }
+        case .established:
+            wakeContinuation.yield()
+        case .dialing, .closed:
+            break
+        }
+    }
+
+    private func enqueue(_ payload: Data, now: TimeInterval) {
+        let size = payload.count
+        if phase == .established {
+            let freed = uplink.discardExpired(before: now - TunnelConstants.udpFlowQueueMaxAge)
+                + uplink.discardOldest(
+                    toFit: size,
+                    maxBytes: TunnelConstants.udpFlowQueueMaxBytes,
+                    maxCount: TunnelConstants.udpFlowQueueMaxDatagrams
+                )
+            if freed > 0 {
+                ledger.release(flow: flowID, bytes: freed)
+                noteUplinkDrop()
             }
+        } else if uplink.bytes + size > TunnelConstants.udpDialingQueueMaxBytes {
+            noteUplinkDrop()
+            return
         }
-        enqueueSend(admitted)
-    }
 
-    private func enqueueSend(_ payloads: [Data]) {
-        switch payloads.count {
-        case 0: return
-        case 1: jobContinuation.yield(.send(payloads[0]))
-        default: jobContinuation.yield(.drain(payloads))
+        guard ledger.reserve(flow: flowID, handle: flowKey, bytes: size) else {
+            noteUplinkDrop()
+            return
         }
+        uplink.append(payload, at: now)
     }
 
-    private func bufferPayload(data: Data, payloadLength: Int) {
-        guard admit(bytes: payloadLength) else { return }
-        pendingData.append(data.prefix(payloadLength))
-    }
-    
-    private func admit(bytes: Int) -> Bool {
-        switch ledger.reserve(flow: flowID, handle: flowKey, bytes: bytes) {
-        case .admitted(let victims):
-            evictOthers(victims)
-            return true
-        case .selfEvicted(let victims):
-            evictOthers(victims)
-            logger.warning(.udp, "Uplink buffer full", subject: "\(flowKey)", request: requestRecord.id)
-            requestRecord.setCloseReason(.pressure)
-            close()
-            Task { [plane] in await plane?.remove(self) }
-            return false
-        case .dropped:
-            if !didWarnBufferDrop {
-                didWarnBufferDrop = true
-                logger.warning(.udp, "Uplink buffer full", subject: "\(flowKey)", request: requestRecord.id)
-            }
-            return false
+    private func dequeue() -> Data? {
+        let cutoff = MonotonicClock.now - TunnelConstants.udpFlowQueueMaxAge
+        while let entry = uplink.popFirst() {
+            ledger.release(flow: flowID, bytes: entry.payload.count)
+            if entry.enqueuedAt >= cutoff { return entry.payload }
+            noteUplinkDrop()
         }
+        return nil
     }
 
-    private func evictOthers(_ victims: [UDPBufferLedger.Victim]) {
-        guard !victims.isEmpty else { return }
-        Task { [plane] in await plane?.evictForBufferPressure(victims) }
-    }
-
-    private func flushBuffered() {
-        guard !pendingData.isEmpty else { return }
-        let buffered = pendingData
-        pendingData.removeAll()
-        jobContinuation.yield(.drain(buffered))
+    private func noteUplinkDrop() {
+        guard !didWarnBufferDrop else { return }
+        didWarnBufferDrop = true
+        logger.warning(.udp, "Uplink buffer full", subject: "\(flowKey)", request: requestRecord.id)
     }
 
     // MARK: - Root task / nursery
@@ -303,16 +290,9 @@ package actor UDPFlow {
     }
 
     private func runSendLoop() async {
-        for await job in self.jobs {
-            switch job {
-            case .send(let payload):
+        for await _ in self.wakeups {
+            while phase == .established, let payload = dequeue() {
                 await runSend(payload)
-                ledger.release(flow: flowID, bytes: payload.count)
-            case .drain(let payloads):
-                for payload in payloads {
-                    await runSend(payload)
-                    ledger.release(flow: flowID, bytes: payload.count)
-                }
             }
         }
     }
@@ -364,7 +344,8 @@ package actor UDPFlow {
     private func establish(_ newOutbound: Outbound) -> Bool {
         guard transition(to: .established) else { return false }
         outbound = newOutbound
-        flushBuffered()
+        uplink.restamp(MonotonicClock.now)
+        wakeContinuation.yield()
         return true
     }
 
@@ -574,13 +555,13 @@ package actor UDPFlow {
     }
 
     private func teardown() {
-        jobContinuation.finish()
+        wakeContinuation.finish()
 
         let doomed = outbound
         outbound = nil
         let client = proxyClient
         proxyClient = nil
-        pendingData.removeAll()
+        uplink.removeAll()
         ledger.releaseAll(flow: flowID)
 
         switch doomed {

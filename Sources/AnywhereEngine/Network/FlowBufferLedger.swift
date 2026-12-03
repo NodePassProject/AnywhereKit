@@ -18,12 +18,6 @@ package nonisolated final class FlowBufferLedger<Handle: Sendable>: Sendable {
         package let handle: Handle
     }
 
-    package enum Admission {
-        case admitted(evicting: [Victim])
-        case selfEvicted(alsoEvicting: [Victim])
-        case dropped
-    }
-
     private struct Entry {
         let handle: Handle
         var bytes: Int
@@ -73,22 +67,13 @@ package nonisolated final class FlowBufferLedger<Handle: Sendable>: Sendable {
         flow id: ObjectIdentifier,
         handle: Handle,
         bytes: Int
-    ) -> Admission {
+    ) -> Bool {
         state.withLock { state in
-            guard !state.evicted.contains(id), bytes <= budget else { return .dropped }
-            
-            var victims: [Victim] = []
-            while state.total + bytes > budget {
-                guard let victim = evictLargest(&state) else { break }
-                if victim.id == id {
-                    return .selfEvicted(alsoEvicting: victims)
-                }
-                victims.append(victim)
-            }
-            
+            guard state.total + bytes <= budget else { return false }
+
             state.entries[id, default: Entry(handle: handle, bytes: 0)].bytes += bytes
             state.total += bytes
-            return .admitted(evicting: victims)
+            return true
         }
     }
     

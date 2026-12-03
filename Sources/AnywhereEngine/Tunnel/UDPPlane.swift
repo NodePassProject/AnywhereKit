@@ -608,15 +608,6 @@ package actor UDPPlane {
         }
     }
     
-    package func evictForBufferPressure(_ victims: [UDPBufferLedger.Victim]) {
-        for victim in victims {
-            guard let flow = flows[victim.handle], ObjectIdentifier(flow) == victim.id else { continue }
-            flows.removeValue(forKey: victim.handle)
-            logger.warning(.udp, "Uplink buffer full")
-            Task { await flow.evict() }
-        }
-    }
-    
     private func makeRoomForNewFlow() -> Bool {
         guard flows.count >= TunnelLimits.udpMaxFlows else { return true }
         let now = MonotonicClock.now
