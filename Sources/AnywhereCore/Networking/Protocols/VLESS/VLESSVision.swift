@@ -312,19 +312,6 @@ private nonisolated func visionFilterTLS(data: Data, state: inout VisionTrafficS
     }
 }
 
-private nonisolated func visionDetectClientHello(data: Data, state: inout VisionTrafficState) {
-    guard data.count >= 6 else { return }
-
-    let startIdx = data.startIndex
-    let byte0 = data[startIdx]
-    let byte1 = data[data.index(startIdx, offsetBy: 1)]
-    let byte5 = data[data.index(startIdx, offsetBy: 5)]
-
-    if byte0 == 0x16 && byte1 == 0x03 && byte5 == tlsHandshakeTypeClientHello {
-        state.isTLS = true
-    }
-}
-
 private nonisolated func isCompleteTLSRecord(data: Data) -> Bool {
     let totalLen = data.count
 
@@ -409,8 +396,8 @@ package nonisolated final class VLESSVisionConnection: ProxyConnection {
     }
 
     private func processSendData(_ data: Data, state: inout VisionTrafficState) -> Data {
-        if !state.isTLS {
-            visionDetectClientHello(data: data, state: &state)
+        if state.numberOfPacketsToFilter > 0 {
+            visionFilterTLS(data: data, state: &state)
         }
 
         guard state.writerPhase == .padding else {
