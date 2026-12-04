@@ -8,7 +8,7 @@
 import Foundation
 import Synchronization
 
-package nonisolated final class TCPTransport: ByteTransport, Sendable {
+package nonisolated final class TCPTransport: VectoredByteTransport, Sendable {
 
     // MARK: Constants
 
@@ -116,6 +116,40 @@ package nonisolated final class TCPTransport: ByteTransport, Sendable {
         }
     }
 
+    package func send(_ regions: ByteRegions) async throws {
+        let engine = try activeEngine()
+        do {
+            try await engine.send(regions)
+        } catch {
+            throw latchedFailure() ?? AnywhereError.networkFailure(error, operation: .send)
+        }
+    }
+
+    package func readable() async throws -> Int {
+        if state.withLock({ $0.eofLatched }) { return 0 }
+        let engine = try activeEngine()
+        let available: Int
+        do {
+            available = try await engine.readable()
+        } catch {
+            throw latchedFailure() ?? AnywhereError.networkFailure(error, operation: .receive)
+        }
+        if available == 0 { state.withLock { $0.eofLatched = true } }
+        return available
+    }
+
+    package func read(into vectors: UnsafeMutableBufferPointer<iovec>) throws -> Int {
+        let engine = try activeEngine()
+        let count: Int
+        do {
+            count = try engine.read(into: vectors)
+        } catch {
+            throw latchedFailure() ?? AnywhereError.networkFailure(error, operation: .receive)
+        }
+        if count > 0 { dialAttempt?.noteServerResponse() }
+        return count
+    }
+
     package func receive() async throws -> TransportChunk {
         while true {
             if state.withLock({ $0.eofLatched }) { return .end }
@@ -172,10 +206,22 @@ package nonisolated final class TCPTransport: ByteTransport, Sendable {
 // MARK: - Engine
 
 package nonisolated final class TCPTransportEngine: Sendable {
-    private typealias Received = (content: Data, endOfStream: Bool)
+    private typealias Received = (content: Data, available: Int, endOfStream: Bool)
+
+    private enum Payload {
+        case data(Data)
+        case regions(ByteRegions)
+
+        var isEmpty: Bool {
+            switch self {
+            case .data(let data): data.isEmpty
+            case .regions(let regions): regions.byteCount == 0
+            }
+        }
+    }
 
     private struct PendingWrite {
-        let data: Data
+        let payload: Payload
         var offset: Int
         let continuation: CheckedContinuation<Void, any Error>
     }
@@ -199,7 +245,7 @@ package nonisolated final class TCPTransportEngine: Sendable {
     }
 
     private enum ReadOutcome {
-        case content(Data, endOfStream: Bool)
+        case content(Data, available: Int, endOfStream: Bool)
         case wouldBlock
         case failed(Int32)
     }
@@ -255,6 +301,7 @@ package nonisolated final class TCPTransportEngine: Sendable {
     private static let productiveStreak = 2
     private static let minimumPenalty: UInt64 = 4_000_000
     private static let maximumPenalty: UInt64 = 1_000_000_000
+    private static let writeVectorLimit = 128
 
     private let state: Mutex<State>
     private let queue = DispatchQueue(label: "com.argsment.Anywhere.TCPTransport", qos: .userInitiated)
@@ -289,9 +336,17 @@ package nonisolated final class TCPTransportEngine: Sendable {
     }
 
     package func send(_ data: Data) async throws {
+        try await send(.data(data))
+    }
+
+    package func send(_ regions: ByteRegions) async throws {
+        try await send(.regions(regions))
+    }
+
+    private func send(_ payload: Payload) async throws {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if let immediate = submit(data, continuation) {
+                if let immediate = submit(payload, continuation) {
                     continuation.resume(with: immediate)
                 }
             }
@@ -301,6 +356,41 @@ package nonisolated final class TCPTransportEngine: Sendable {
     }
 
     package func receive(atMost maxLength: Int) async throws -> (content: Data, endOfStream: Bool) {
+        let received = try await poll(max(1, maxLength))
+        return (received.content, received.endOfStream)
+    }
+
+    package func readable() async throws -> Int {
+        let received = try await poll(0)
+        return received.endOfStream ? 0 : received.available
+    }
+
+    package func read(into vectors: UnsafeMutableBufferPointer<iovec>) throws -> Int {
+        let (result, resumptions): (Result<Int, any Error>, Resumptions?) = state.withLock { state in
+            switch state.phase {
+            case .closed:
+                return (.failure(CancellationError()), nil)
+            case .failed(let code):
+                return (.failure(AnywhereError.socketFailure(code, operation: .receive)), nil)
+            case .connecting:
+                return (.success(0), nil)
+            case .connected(let socket):
+                while true {
+                    let count = readv(socket.descriptor, vectors.baseAddress, Int32(vectors.count))
+                    if count >= 0 { return (.success(count), nil) }
+                    let code = errno
+                    if code == EINTR { continue }
+                    if code == EAGAIN { return (.success(0), nil) }
+                    let failure = AnywhereError.socketFailure(code, operation: .receive)
+                    return (.failure(failure), fail(&state, code: code, operation: .receive))
+                }
+            }
+        }
+        resumptions?.resume()
+        return try result.get()
+    }
+
+    private func poll(_ maxLength: Int) async throws -> Received {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Received, any Error>) in
                 if let immediate = submit(maxLength, continuation) {
@@ -315,7 +405,7 @@ package nonisolated final class TCPTransportEngine: Sendable {
     // MARK: Submission
 
     private func submit(
-        _ data: Data,
+        _ payload: Payload,
         _ continuation: CheckedContinuation<Void, any Error>
     ) -> Result<Void, any Error>? {
         let (result, resumptions): (Result<Void, any Error>?, Resumptions?) = state.withLock { state in
@@ -325,14 +415,14 @@ package nonisolated final class TCPTransportEngine: Sendable {
             case .failed(let code):
                 return (.failure(AnywhereError.socketFailure(code, operation: .send)), nil)
             case .connecting:
-                guard !data.isEmpty else { return (.success(()), nil) }
-                state.pendingWrites.append(PendingWrite(data: data, offset: 0, continuation: continuation))
+                guard !payload.isEmpty else { return (.success(()), nil) }
+                state.pendingWrites.append(PendingWrite(payload: payload, offset: 0, continuation: continuation))
                 return (nil, nil)
             case .connected(let socket):
-                guard !data.isEmpty else { return (.success(()), nil) }
+                guard !payload.isEmpty else { return (.success(()), nil) }
                 var offset = 0
                 if state.pendingWrites.isEmpty {
-                    switch Self.write(data, from: &offset, to: socket.descriptor) {
+                    switch Self.write(payload, from: &offset, to: socket.descriptor) {
                     case .done:
                         return (.success(()), nil)
                     case .wouldBlock:
@@ -342,7 +432,7 @@ package nonisolated final class TCPTransportEngine: Sendable {
                         return (.failure(failure), fail(&state, code: code, operation: .send))
                     }
                 }
-                state.pendingWrites.append(PendingWrite(data: data, offset: offset, continuation: continuation))
+                state.pendingWrites.append(PendingWrite(payload: payload, offset: offset, continuation: continuation))
                 socket.setWriteInterest(true)
                 return (nil, nil)
             }
@@ -367,9 +457,9 @@ package nonisolated final class TCPTransportEngine: Sendable {
             case .connected(let socket):
                 if state.pendingRead == nil {
                     switch Self.read(atMost: maxLength, from: socket.descriptor, onlyIfAvailable: true) {
-                    case .content(let data, let endOfStream):
-                        noteRead(data.count, &state)
-                        return (.success((data, endOfStream)), nil)
+                    case .content(let data, let available, let endOfStream):
+                        noteRead(available, &state)
+                        return (.success((data, available, endOfStream)), nil)
                     case .wouldBlock:
                         break
                     case .failed(let code):
@@ -531,12 +621,12 @@ package nonisolated final class TCPTransportEngine: Sendable {
                 return nil
             }
             switch Self.read(atMost: pending.maxLength, from: socket.descriptor, onlyIfAvailable: false) {
-            case .content(let data, let endOfStream):
+            case .content(let data, let available, let endOfStream):
                 state.pendingRead = nil
-                noteRead(data.count, &state)
+                noteRead(available, &state)
                 socket.setReadInterest(false)
                 var resumptions = Resumptions()
-                resumptions.read = (pending.continuation, (data, endOfStream))
+                resumptions.read = (pending.continuation, (data, available, endOfStream))
                 return resumptions
             case .wouldBlock:
                 return nil
@@ -593,20 +683,20 @@ package nonisolated final class TCPTransportEngine: Sendable {
             state.coalescing.armed = false
             guard case .connected(let socket) = state.phase, let pending = state.pendingRead else { return nil }
             switch Self.read(atMost: pending.maxLength, from: socket.descriptor, onlyIfAvailable: true) {
-            case .content(let data, let endOfStream):
+            case .content(let data, let available, let endOfStream):
                 state.pendingRead = nil
-                noteRead(data.count, &state)
-                if data.count >= 2 * Self.bulkRead {
+                noteRead(available, &state)
+                if available >= 2 * Self.bulkRead {
                     state.coalescing.hits += 1
                     if state.coalescing.hits >= Self.productiveStreak { state.coalescing.penalty = 0 }
                 }
-                if data.count >= Self.denseRead {
+                if available >= Self.denseRead {
                     state.coalescing.interval /= 2
-                } else if data.count < Self.sparseRead {
+                } else if available < Self.sparseRead {
                     state.coalescing.interval *= 2
                 }
                 var resumptions = Resumptions()
-                resumptions.read = (pending.continuation, (data, endOfStream))
+                resumptions.read = (pending.continuation, (data, available, endOfStream))
                 return resumptions
             case .wouldBlock:
                 if state.coalescing.hits < Self.productiveStreak {
@@ -631,7 +721,7 @@ package nonisolated final class TCPTransportEngine: Sendable {
         var resumptions = Resumptions()
         while !state.pendingWrites.isEmpty {
             var offset = state.pendingWrites[0].offset
-            switch Self.write(state.pendingWrites[0].data, from: &offset, to: socket.descriptor) {
+            switch Self.write(state.pendingWrites[0].payload, from: &offset, to: socket.descriptor) {
             case .done:
                 resumptions.writes.append(state.pendingWrites.removeFirst().continuation)
                 continue
@@ -673,6 +763,47 @@ package nonisolated final class TCPTransportEngine: Sendable {
 
     // MARK: Syscalls
 
+    private static func write(_ payload: Payload, from offset: inout Int, to descriptor: Int32) -> WriteOutcome {
+        switch payload {
+        case .data(let data): write(data, from: &offset, to: descriptor)
+        case .regions(let regions): write(regions.vectors, from: &offset, to: descriptor)
+        }
+    }
+
+    private static func write(_ vectors: [iovec], from offset: inout Int, to descriptor: Int32) -> WriteOutcome {
+        var index = 0
+        var skip = offset
+        while index < vectors.count, skip >= vectors[index].iov_len {
+            skip -= vectors[index].iov_len
+            index += 1
+        }
+        guard index < vectors.count else { return .done }
+        return withUnsafeTemporaryAllocation(of: iovec.self, capacity: min(vectors.count - index, writeVectorLimit)) { scratch in
+            while index < vectors.count {
+                let count = min(vectors.count - index, scratch.count)
+                for position in 0..<count {
+                    scratch.initializeElement(at: position, to: vectors[index + position])
+                }
+                scratch[0].iov_base += skip
+                scratch[0].iov_len -= skip
+                let written = writev(descriptor, scratch.baseAddress, Int32(count))
+                if written < 0 {
+                    let code = errno
+                    if code == EINTR { continue }
+                    if code == EAGAIN { return .wouldBlock }
+                    return .failed(code)
+                }
+                offset += written
+                skip += written
+                while index < vectors.count, skip >= vectors[index].iov_len {
+                    skip -= vectors[index].iov_len
+                    index += 1
+                }
+            }
+            return .done
+        }
+    }
+
     private static func write(_ data: Data, from offset: inout Int, to descriptor: Int32) -> WriteOutcome {
         data.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return .done }
@@ -691,20 +822,35 @@ package nonisolated final class TCPTransportEngine: Sendable {
         }
     }
 
+    private static func probe(_ descriptor: Int32, available: Int) -> ReadOutcome {
+        if available > 0 { return .content(Data(), available: available, endOfStream: false) }
+        var byte: UInt8 = 0
+        while true {
+            let count = recv(descriptor, &byte, 1, MSG_PEEK)
+            if count > 0 { return .content(Data(), available: count, endOfStream: false) }
+            if count == 0 { return .content(Data(), available: 0, endOfStream: true) }
+            let code = errno
+            if code == EINTR { continue }
+            if code == EAGAIN { return .wouldBlock }
+            return .failed(code)
+        }
+    }
+
     private static func read(atMost maxLength: Int, from descriptor: Int32, onlyIfAvailable: Bool) -> ReadOutcome {
         let available = Int(SocketAddress.option(descriptor, SOL_SOCKET, SO_NREAD))
         if available == 0, onlyIfAvailable { return .wouldBlock }
+        if maxLength == 0 { return probe(descriptor, available: available) }
         let capacity = max(1, min(available, maxLength))
         guard let buffer = malloc(capacity) else { return .failed(ENOMEM) }
         while true {
             let count = Darwin.read(descriptor, buffer, capacity)
             if count > 0 {
-                return .content(Data(bytesNoCopy: buffer, count: count, deallocator: .free), endOfStream: false)
+                return .content(Data(bytesNoCopy: buffer, count: count, deallocator: .free), available: count, endOfStream: false)
             }
             if count < 0, errno == EINTR { continue }
             let code = errno
             free(buffer)
-            if count == 0 { return .content(Data(), endOfStream: true) }
+            if count == 0 { return .content(Data(), available: 0, endOfStream: true) }
             if code == EAGAIN { return .wouldBlock }
             return .failed(code)
         }

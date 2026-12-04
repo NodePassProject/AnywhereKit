@@ -11,6 +11,7 @@ package nonisolated protocol ProxyConnection: AnyObject, Sendable {
     nonisolated var outerTLSVersion: TLSVersion? { get }
     nonisolated var deliversDatagrams: Bool { get }
     nonisolated var isConnected: Bool { get }
+    nonisolated var vectoredTransport: (any VectoredByteTransport)? { get }
     
     func send(_ data: Data) async throws
     func send(datagrams: [Data]) async throws
@@ -31,6 +32,8 @@ nonisolated extension ProxyConnection {
     package var outerTLSVersion: TLSVersion? { nil }
 
     package var deliversDatagrams: Bool { false }
+
+    package var vectoredTransport: (any VectoredByteTransport)? { nil }
     
     package func send(_ data: Data) async throws {
         try await sendRaw(data)

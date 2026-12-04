@@ -10,9 +10,11 @@ import Foundation
 package nonisolated final class DirectProxyConnection: ProxyConnection, Sendable {
 
     private let transport: any ByteTransport
+    package let vectoredTransport: (any VectoredByteTransport)?
 
     package init(transport: any ByteTransport) {
         self.transport = transport
+        vectoredTransport = transport as? any VectoredByteTransport
     }
 
     package var isConnected: Bool { transport.isReady }

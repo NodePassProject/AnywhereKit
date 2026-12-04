@@ -123,13 +123,18 @@ extension TunnelStack {
         datagramIntake.withLock { $0 = intake }
         let queue = InboundQueue(limit: TunnelConstants.inboundQueueLimit)
         let reader = PacketReader(flow: packetFlow) { batch in queue.push(batch) }
+        let disposer = InboundDisposer(limit: TunnelConstants.inboundDisposalLimit)
         await withDiscardingTaskGroup { group in
+            group.addTask { await disposer.run() }
             group.addTask {
                 while let batches = try? await intake.nextBatch() {
                     await udpPlane.feed(batches.count == 1 ? batches[0] : Array(batches.joined()))
                 }
             }
-            group.addTask { await self.runInboundProcessing(queue: queue, reader: reader) }
+            group.addTask {
+                await self.runInboundProcessing(queue: queue, reader: reader, disposer: disposer)
+                disposer.finish()
+            }
             await reader.run()
             queue.finish()
             datagramIntake.withLock { if $0 === intake { $0 = nil } }
@@ -138,10 +143,23 @@ extension TunnelStack {
     }
 
     @concurrent
-    private nonisolated func runInboundProcessing(queue: InboundQueue, reader: PacketReader) async {
-        var packets: [UnsafeRawBufferPointer] = []
+    private nonisolated func runInboundProcessing(queue: InboundQueue, reader: PacketReader, disposer: InboundDisposer) async {
+        var packets: [InboundPacket] = []
         packets.reserveCapacity(Self.inboundMergeLimit)
-        while let batches = await queue.next() {
+        var spent: [[InboundBatch]] = []
+        var spentBytes = 0
+        while true {
+            var polled = spentBytes < TunnelConstants.inboundDisposalBatchBytes ? queue.poll() : nil
+            if polled == nil {
+                if spentBytes >= TunnelConstants.inboundDisposalMinimumBytes, disposer.dispose(spent, byteCount: spentBytes) {
+                    spent = []
+                } else {
+                    spent.removeAll(keepingCapacity: true)
+                }
+                spentBytes = 0
+                polled = await queue.next()
+            }
+            guard let batches = polled else { return }
             var index = 0
             while index < batches.count {
                 packets.removeAll(keepingCapacity: true)
@@ -152,16 +170,18 @@ extension TunnelStack {
                 processInbound(packets)
             }
             if queue.didConsume(batches) { reader.resume() }
+            for batch in batches { spentBytes += batch.byteCount }
+            spent.append(batches)
         }
     }
 
-    private nonisolated func processInbound(_ packets: [UnsafeRawBufferPointer]) {
+    private nonisolated func processInbound(_ packets: [InboundPacket]) {
         var batch = packets
         if reflectionEnabled {
             batch = []
             batch.reserveCapacity(packets.count)
             for packet in packets {
-                if let reflected = Reflector.reflect(packet) {
+                if let reflected = Reflector.reflect(packet.bytes) {
                     enqueueOutbound(reflected)
                     continue
                 }

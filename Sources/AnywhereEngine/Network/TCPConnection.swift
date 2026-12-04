@@ -115,7 +115,7 @@ package actor TCPConnection: MITMSessionHost {
     // MARK: Relay
 
     private var stream: AnywhereIP.Stream?
-    private nonisolated let uploadInbox = AsyncInbox<Data>()
+    private nonisolated let uploadInbox = AsyncInbox<ReceivedChunk>()
     private nonisolated let pressurePhase = Atomic<UInt8>(0)
 
     // MARK: - Idle timer
@@ -520,7 +520,7 @@ package actor TCPConnection: MITMSessionHost {
     }
 
     private func installStream(seed: Data) -> AnywhereIP.Stream {
-        if !seed.isEmpty { uploadInbox.yield(seed) }
+        if !seed.isEmpty { uploadInbox.yield(ReceivedChunk(seed)) }
         stream = connection
         transition(to: .relaying)
         startIdleTimer()
@@ -634,45 +634,82 @@ package actor TCPConnection: MITMSessionHost {
     
     private static let uploadCoalescingLimit = 256 * 1024
     private static let downloadPrefetchDepth = 1
+    private static let downloadFillLimit = 128 * 1024
 
     @concurrent
     private nonisolated func runUploadRelay(_ connection: ProxyConnection, _ stream: AnywhereIP.Stream, context: RelayContext) async {
+        let vectored = connection.vectoredTransport
         while let batch = try? await uploadInbox.nextBatch() {
             var index = 0
             while index < batch.count {
                 var end = index + 1
-                var byteCount = batch[index].count
-                while end < batch.count, byteCount + batch[end].count <= Self.uploadCoalescingLimit {
-                    byteCount += batch[end].count
+                var byteCount = batch[index].byteCount
+                while end < batch.count, byteCount + batch[end].byteCount <= Self.uploadCoalescingLimit {
+                    byteCount += batch[end].byteCount
                     end += 1
                 }
-                let payload = Self.coalesce(batch[index..<end], byteCount: byteCount)
+                let chunks = batch[index..<end]
                 do {
-                    try await connection.send(payload)
+                    if let vectored {
+                        var vectors: [iovec] = []
+                        for chunk in chunks { chunk.appendVectors(to: &vectors) }
+                        try await vectored.send(ByteRegions(vectors: vectors, owner: chunks))
+                    } else {
+                        try await connection.send(ReceivedChunk.join(chunks))
+                    }
                 } catch {
                     await relayFailed("Send", error: error)
                     return
                 }
                 markActivity()
-                context.meter?.addBytesOut(payload.count)
-                requestRecord.addBytesOut(payload.count)
-                stream.didConsume(payload.count)
+                context.meter?.addBytesOut(byteCount)
+                requestRecord.addBytesOut(byteCount)
+                stream.didConsume(byteCount)
                 index = end
             }
         }
     }
 
-    private nonisolated static func coalesce(_ chunks: ArraySlice<Data>, byteCount: Int) -> Data {
-        if chunks.count == 1 { return chunks[chunks.startIndex] }
-        var joined = Data(capacity: byteCount)
-        for chunk in chunks { joined.append(chunk) }
-        return joined
-    }
-
     @concurrent
     private nonisolated func runDownloadRelay(_ connection: ProxyConnection, _ stream: AnywhereIP.Stream, context: RelayContext) async {
+        let ended: Bool
+        if let vectored = connection.vectoredTransport {
+            ended = await fillDownload(from: vectored, into: stream, context: context)
+        } else {
+            ended = await copyDownload(from: connection, into: stream, context: context)
+        }
+        guard ended else { return }
+        await boundDownlinkDrain()
+        try? await stream.waitUntilAcknowledged()
+    }
+
+    private nonisolated func fillDownload(from transport: any VectoredByteTransport, into stream: AnywhereIP.Stream, context: RelayContext) async -> Bool {
+        while true {
+            let available: Int
+            do {
+                available = try await transport.readable()
+            } catch {
+                await relayFailed("Receive", error: error)
+                return false
+            }
+            guard available > 0 else { return true }
+            let count: Int
+            do {
+                count = try await stream.send(upTo: min(available, Self.downloadFillLimit)) { try transport.read(into: $0) }
+            } catch {
+                await relayFailed(error is AnywhereIP.ConnectionError ? "Write" : "Receive", error: error)
+                return false
+            }
+            guard count > 0 else { continue }
+            markActivity()
+            context.meter?.addBytesIn(count)
+            requestRecord.addBytesIn(count)
+        }
+    }
+
+    private nonisolated func copyDownload(from connection: ProxyConnection, into stream: AnywhereIP.Stream, context: RelayContext) async -> Bool {
         let handoff = BoundedAsyncQueue<Data>(capacity: Self.downloadPrefetchDepth)
-        let ended = await withTaskGroup(of: Void.self, returning: Bool.self) { group in
+        return await withTaskGroup(of: Void.self, returning: Bool.self) { group in
             group.addTask {
                 while true {
                     let data: Data?
@@ -710,9 +747,6 @@ package actor TCPConnection: MITMSessionHost {
                 requestRecord.addBytesIn(data.count)
             }
         }
-        guard ended else { return }
-        await boundDownlinkDrain()
-        try? await stream.waitUntilAcknowledged()
     }
 
     private func boundDownlinkDrain() {
@@ -763,10 +797,10 @@ package actor TCPConnection: MITMSessionHost {
     
     @concurrent
     private nonisolated func runUploadIntake() async throws {
-        while let data = try await connection.receive() {
-            guard !data.isEmpty else { continue }
+        while let chunk = try await connection.receiveChunk() {
+            guard chunk.byteCount > 0 else { continue }
             markActivity()
-            uploadInbox.yield(data)
+            uploadInbox.yield(chunk)
         }
         uploadInbox.finish()
     }
@@ -790,7 +824,7 @@ package actor TCPConnection: MITMSessionHost {
         if let mitmSession {
             mitmSession.assumeIsolated { $0.feedClientBytes(data) }
         } else if stream != nil {
-            uploadInbox.yield(data)
+            uploadInbox.yield(ReceivedChunk(data))
         } else {
             pendingData.append(data)
             establishInbox.yield(())

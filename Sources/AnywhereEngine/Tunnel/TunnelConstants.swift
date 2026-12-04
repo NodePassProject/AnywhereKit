@@ -36,6 +36,9 @@ package nonisolated enum TunnelConstants {
     // MARK: - Inbound Queue
 
     package static let inboundQueueLimit = 2 * 1024 * 1024
+    package static let inboundDisposalMinimumBytes = 64 * 1024
+    package static let inboundDisposalBatchBytes = 512 * 1024
+    package static let inboundDisposalLimit = 2 * 1024 * 1024
 
     // MARK: - Output Writes
 

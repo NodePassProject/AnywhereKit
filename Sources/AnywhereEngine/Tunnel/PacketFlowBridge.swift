@@ -44,24 +44,92 @@ package nonisolated final class PacketFlowWriter: @unchecked Sendable {
 
 package nonisolated final class InboundBatch: @unchecked Sendable {
     private let storage: NSArray
-    package let packets: [UnsafeRawBufferPointer]
+    package let packets: [InboundPacket]
     package let byteCount: Int
 
     package init(_ storage: NSArray) {
         self.storage = storage
         let array = storage as CFArray
         let count = CFArrayGetCount(array)
-        var packets: [UnsafeRawBufferPointer] = []
+        var packets: [InboundPacket] = []
         packets.reserveCapacity(count)
         var byteCount = 0
         for index in 0..<count {
-            let packet = Unmanaged<CFData>.fromOpaque(CFArrayGetValueAtIndex(array, index)).takeUnretainedValue()
-            let length = CFDataGetLength(packet)
-            packets.append(UnsafeRawBufferPointer(start: CFDataGetBytePtr(packet), count: length))
-            byteCount += length
+            let packet = InboundPacket(Unmanaged<CFData>.fromOpaque(CFArrayGetValueAtIndex(array, index)))
+            packets.append(packet)
+            byteCount += packet.bytes.count
         }
         self.packets = packets
         self.byteCount = byteCount
+    }
+}
+
+package nonisolated final class InboundDisposer: Sendable {
+    private struct State {
+        var pending: [[InboundBatch]] = []
+        var pendingBytes = 0
+        var finished = false
+        var waiter: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = Mutex(State())
+    private let limit: Int
+
+    package init(limit: Int) {
+        self.limit = limit
+    }
+
+    package func dispose(_ batches: [[InboundBatch]], byteCount: Int) -> Bool {
+        let (accepted, waiter): (Bool, CheckedContinuation<Void, Never>?) = state.withLock { s in
+            guard !s.finished, s.pendingBytes + byteCount <= limit else { return (false, nil) }
+            s.pending.append(contentsOf: batches)
+            s.pendingBytes += byteCount
+            defer { s.waiter = nil }
+            return (true, s.waiter)
+        }
+        waiter?.resume()
+        return accepted
+    }
+
+    package func run() async {
+        while true {
+            var batches: [[InboundBatch]] = []
+            let finished: Bool = state.withLock { s in
+                swap(&batches, &s.pending)
+                return s.finished
+            }
+            if batches.isEmpty {
+                if finished { return }
+                await park()
+                continue
+            }
+            var byteCount = 0
+            for group in batches {
+                for batch in group { byteCount += batch.byteCount }
+            }
+            batches.removeAll()
+            state.withLock { $0.pendingBytes -= byteCount }
+        }
+    }
+
+    package func finish() {
+        let waiter: CheckedContinuation<Void, Never>? = state.withLock { s in
+            s.finished = true
+            defer { s.waiter = nil }
+            return s.waiter
+        }
+        waiter?.resume()
+    }
+
+    private func park() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let ready: Bool = state.withLock { s in
+                if !s.pending.isEmpty || s.finished { return true }
+                s.waiter = continuation
+                return false
+            }
+            if ready { continuation.resume() }
+        }
     }
 }
 
@@ -98,15 +166,18 @@ package nonisolated final class InboundQueue: Sendable {
         return keepReading
     }
 
+    package func poll() -> [InboundBatch]? {
+        state.withLock { s in
+            guard !s.pending.isEmpty else { return nil }
+            let batches = s.pending
+            s.pending.removeAll(keepingCapacity: true)
+            return batches
+        }
+    }
+
     package func next() async -> [InboundBatch]? {
         while true {
-            let batches: [InboundBatch]? = state.withLock { s in
-                guard !s.pending.isEmpty else { return nil }
-                let batches = s.pending
-                s.pending.removeAll(keepingCapacity: true)
-                return batches
-            }
-            if let batches { return batches }
+            if let batches = poll() { return batches }
             guard await park() else { return nil }
         }
     }
