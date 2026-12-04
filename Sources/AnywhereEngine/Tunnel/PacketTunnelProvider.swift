@@ -55,6 +55,15 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
     // MARK: - Tunnel Lifecycle
 
     open override func startTunnel(options: [String : NSObject]? = nil) async throws {
+        switch AWCore.getPowerMode() {
+        case .blaze:
+            try await startSession()
+        case .breeze:
+            try await Task.withoutVoucher { try await self.startSession() }.value
+        }
+    }
+
+    private func startSession() async throws {
         enum Claim { case proceed(UInt64), alreadyUp, superseded }
         let claim: Claim = providerState.withLock { state in
             switch state.phase {

@@ -84,6 +84,7 @@ package nonisolated enum AWCore {
             .fallbackDNSServer: DNSUpstream.defaultUDPServer,
             .localRequestDNSDoHURL: DNSUpstream.defaultDoHURL,
             .localRequestDNSUDPServer: DNSUpstream.defaultUDPServer,
+            .powerMode: PowerMode.blaze.rawValue,
             .proxyDNSDoHURL: DNSUpstream.defaultDoHURL,
             .proxyDNSUDPServer: DNSUpstream.defaultUDPServer,
             .proxyMode: ProxyMode.routed.rawValue,
@@ -149,6 +150,7 @@ package nonisolated enum AWCore {
         case mitmHostEnabled
         case moduleRuleSetAssignments
         case onboardingCompleted
+        case powerMode
         case preventDNSLeak
         case proxiesPageProxyType
         case proxyDNSDoHURL
@@ -326,12 +328,12 @@ package nonisolated enum AWCore {
     }
 
     // Settings
-    package static func getProxyMode() -> ProxyMode {
-        ProxyMode(rawValue: store.string(forKey: .proxyMode)!) ?? .routed
+    package static func getPowerMode() -> PowerMode {
+        store.string(forKey: .powerMode).flatMap(PowerMode.init(rawValue:)) ?? .blaze
     }
-    
-    package static func setProxyMode(_ proxyMode: ProxyMode) {
-        store.set(proxyMode.rawValue, forKey: .proxyMode)
+
+    package static func setPowerMode(_ value: PowerMode) {
+        store.set(value.rawValue, forKey: .powerMode)
     }
     
     package static func getAlwaysOnEnabled() -> Bool {
@@ -340,6 +342,14 @@ package nonisolated enum AWCore {
 
     package static func setAlwaysOnEnabled(_ value: Bool) {
         store.set(value, forKey: .alwaysOnEnabled)
+    }
+    
+    package static func getProxyMode() -> ProxyMode {
+        ProxyMode(rawValue: store.string(forKey: .proxyMode)!) ?? .routed
+    }
+    
+    package static func setProxyMode(_ proxyMode: ProxyMode) {
+        store.set(proxyMode.rawValue, forKey: .proxyMode)
     }
     
     package static func getTunnelIncludeAllNetworks() -> Bool {
