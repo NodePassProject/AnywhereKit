@@ -136,10 +136,22 @@ package nonisolated final class ProxyClient: Sendable {
     }
     
     package func dial(_ request: ProxyRequest) async throws -> ProxyConnection {
+        try await dial(network: request.network) {
+            try await self.connectWithOutbound(request)
+        }
+    }
+
+    package func connectNowhereUDP() async throws -> ProxyConnection {
+        try await dial(network: .udp) {
+            try await self.openNowhere(tcpTarget: nil)
+        }
+    }
+
+    private func dial(network: ProxyNetwork, open: () async throws -> ProxyConnection) async throws -> ProxyConnection {
         do {
             return try await withOutboundMetrics {
                 try await self.deliver {
-                    try await self.connectThroughChainIfNeeded(request)
+                    try await self.connectThroughChainIfNeeded(network: network, open: open)
                 }
             }
         } catch {
@@ -147,18 +159,18 @@ package nonisolated final class ProxyClient: Sendable {
         }
     }
 
-    private func connectThroughChainIfNeeded(_ request: ProxyRequest) async throws -> ProxyConnection {
+    private func connectThroughChainIfNeeded(network: ProxyNetwork, open: () async throws -> ProxyConnection) async throws -> ProxyConnection {
         guard let chain = configuration.chain, !chain.isEmpty, tunnel == nil else {
-            return try await connectWithOutbound(request)
+            return try await open()
         }
         
         if configuration.dialsOwnChain {
-            return try await connectWithOutbound(request)
+            return try await open()
         }
 
-        guard let lastDeliver = configuration.upstreamNetwork(for: request.network) else {
+        guard let lastDeliver = configuration.upstreamNetwork(for: network) else {
             throw AnywhereError.proxy(configuration.outboundProtocol.wire, .protocolViolation(
-                detail: "\(configuration.outboundProtocol.name) doesn't support \(request.network)"
+                detail: "\(configuration.outboundProtocol.name) doesn't support \(network)"
             ))
         }
 
@@ -176,7 +188,7 @@ package nonisolated final class ProxyClient: Sendable {
             chainTunnel.cancel()
             throw AnywhereError.transport(.terminated)
         }
-        return try await connectWithOutbound(request)
+        return try await open()
     }
 
     package static func computeChainHopNetworks(

@@ -45,7 +45,7 @@ package nonisolated enum NowhereProtocol {
         case reject(FlowRejectCode)
     }
 
-    package enum Target: Equatable {
+    package enum Target: Equatable, Sendable {
         case ipv4([UInt8], UInt16)
         case ipv6([UInt8], UInt16)
         case domain(String, UInt16)
@@ -73,6 +73,12 @@ package nonisolated enum NowhereProtocol {
             let wireHost = try Self.asciiWireHost(unwrapped)
             try Self.validateDomain(wireHost)
             self = .domain(wireHost, port)
+        }
+
+        package var port: UInt16 {
+            switch self {
+            case .ipv4(_, let port), .ipv6(_, let port), .domain(_, let port): port
+            }
         }
 
         package var encodedLength: Int {
@@ -114,7 +120,7 @@ package nonisolated enum NowhereProtocol {
             return converted.lowercased()
         }
 
-        private static func validateDomain(_ domain: String) throws {
+        fileprivate static func validateDomain(_ domain: String) throws {
             let bytes = Array(domain.utf8)
             guard !bytes.isEmpty, bytes.count <= maxDomainLength else {
                 throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "invalid target length (\(bytes.count))"))
@@ -177,11 +183,51 @@ package nonisolated enum NowhereProtocol {
 
     // MARK: - Flow, target, and result
 
-    package static func encodeFlowRequest(kind: FlowKind, target: Target) -> Data {
+    package static func encodeTCPRequest(_ target: Target) -> Data {
         var output = Data(capacity: 1 + target.encodedLength)
-        output.append(kind.rawValue)
+        output.append(FlowKind.tcp.rawValue)
         target.appendEncoded(to: &output)
         return output
+    }
+
+    package static func encodeUDPRequest() -> Data {
+        Data([FlowKind.udp.rawValue])
+    }
+
+    package static func encodeDatagram(to target: Target, payload: Data) -> Data? {
+        guard payload.count <= maxUDPPacketSize - target.encodedLength else { return nil }
+        var output = Data(capacity: target.encodedLength + payload.count)
+        target.appendEncoded(to: &output)
+        output.append(payload)
+        return output
+    }
+
+    package static func decodeDatagram(_ data: Data) -> (source: Target, payload: Data)? {
+        guard let type = data.first, data.count <= maxUDPPacketSize else { return nil }
+        let start = data.startIndex
+        let end: Int
+        switch type {
+        case 1: end = start + 7
+        case 4: end = start + 19
+        case 3:
+            guard data.count >= 2 else { return nil }
+            end = start + 4 + Int(data[start + 1])
+        default: return nil
+        }
+        guard end <= data.endIndex else { return nil }
+        let port = UInt16(data[end - 2]) << 8 | UInt16(data[end - 1])
+        guard port != 0 else { return nil }
+        let source: Target
+        switch type {
+        case 1: source = .ipv4(Array(data[(start + 1)..<(end - 2)]), port)
+        case 4: source = .ipv6(Array(data[(start + 1)..<(end - 2)]), port)
+        default:
+            let bytes = data[(start + 2)..<(end - 2)]
+            guard let host = String(bytes: bytes, encoding: .ascii),
+                  (try? Target.validateDomain(host)) != nil else { return nil }
+            source = .domain(host.lowercased(), port)
+        }
+        return (source, Data(data[end...]))
     }
 
     package static func udpFlowID(streamID: Int64) throws -> UInt32 {

@@ -79,6 +79,38 @@ package actor UDPPlane {
         case done(serverName: String?)
     }
 
+    private var nowhereSockets: [NowhereSocketKey: NowhereSocket] = [:]
+    private var nowhereSendBytes = 0
+
+    fileprivate struct NowhereSocketKey: Hashable {
+        let source: IPEndpoint
+        let configuration: ProxyConfiguration
+        let route: RouteTarget
+        let translatedDestination: IPEndpoint?
+    }
+
+    package struct NowhereRegistration {
+        fileprivate let key: NowhereSocketKey
+        fileprivate let id: UUID
+        fileprivate let target: NowhereProtocol.Target
+        package let ready: Task<ProxyConnection, Error>
+    }
+
+    private struct NowhereSocket {
+        let ready: Task<ProxyConnection, Error>
+        let reader: Task<Void, Never>
+        let client: ProxyClient
+        let id: UUID
+        let meter: TrafficMeter
+        var flows: [IPEndpoint: UDPFlow]
+
+        func cancel() {
+            reader.cancel()
+            ready.cancel()
+            client.cancel()
+        }
+    }
+
     private var ssSessions: [UUID: ShadowsocksUDPSession] = [:]
 
     private var multiplexerPoolStorage: (any UDPMultiplexerPool)?
@@ -756,6 +788,137 @@ package actor UDPPlane {
         return next
     }
 
+    package func registerNowhere(_ flow: UDPFlow) throws -> NowhereRegistration {
+        let destination = flow.flowKey.destination
+        let target = try NowhereProtocol.Target(host: flow.dstHost, port: flow.dstPort)
+        let original = try NowhereProtocol.Target(host: destination.address.description, port: destination.port)
+        let key = NowhereSocketKey(
+            source: flow.flowKey.source,
+            configuration: flow.configuration,
+            route: flow.trafficMeter.target,
+            translatedDestination: target == original && !flow.restoresNowherePort ? nil : destination
+        )
+        if var socket = nowhereSockets[key] {
+            socket.flows[destination] = flow
+            nowhereSockets[key] = socket
+            return NowhereRegistration(key: key, id: socket.id, target: target, ready: socket.ready)
+        }
+        let client = ProxyClient(
+            configuration: flow.configuration,
+            isDefaultProxy: stack.isDefaultConfiguration(flow.configuration.id)
+        )
+        let id = UUID()
+        let ready = Task { try await client.connectNowhereUDP() }
+        let reader = Task { [weak self] in
+            do {
+                let connection = try await ready.value
+                while let data = try await connection.receiveRaw() {
+                    guard !Task.isCancelled else { return }
+                    if let datagram = NowhereProtocol.decodeDatagram(data) {
+                        await self?.receiveNowhere(datagram, key: key, id: id)
+                    }
+                }
+                await self?.finishNowhere(key: key, id: id, error: nil)
+            } catch {
+                await self?.finishNowhere(key: key, id: id, error: error)
+            }
+        }
+        nowhereSockets[key] = NowhereSocket(
+            ready: ready, reader: reader, client: client, id: id,
+            meter: flow.trafficMeter,
+            flows: [destination: flow]
+        )
+        return NowhereRegistration(key: key, id: id, target: target, ready: ready)
+    }
+
+    package func sendNowhere(_ batch: [Data], registration: NowhereRegistration, flow: UDPFlow) async throws {
+        let connection = try await registration.ready.value
+        guard let socket = nowhereSockets[registration.key], socket.id == registration.id,
+              socket.flows[flow.flowKey.destination] === flow else { return }
+        let maxBytes = 4 * 1024 * 1024
+        var packets: [Data] = []
+        var bytes = 0
+        for payload in batch {
+            let size = registration.target.encodedLength + payload.count
+            guard size <= maxBytes - nowhereSendBytes - bytes,
+                  let packet = NowhereProtocol.encodeDatagram(to: registration.target, payload: payload) else { continue }
+            packets.append(packet)
+            bytes += size
+        }
+        guard !packets.isEmpty, !Task.isCancelled, !flow.isClosed else { return }
+        nowhereSendBytes += bytes
+        defer { nowhereSendBytes -= bytes }
+        // Cancelling a TLS send waiter fails its carrier. An admitted batch belongs to the shared socket.
+        let datagrams = packets
+        try await Task { try await connection.send(datagrams: datagrams) }.value
+    }
+
+    package func unregisterNowhere(_ registration: NowhereRegistration, flow: UDPFlow) {
+        let key = registration.key
+        guard var socket = nowhereSockets[key], socket.id == registration.id,
+              socket.flows[flow.flowKey.destination] === flow else { return }
+        socket.flows.removeValue(forKey: flow.flowKey.destination)
+        if socket.flows.isEmpty {
+            nowhereSockets.removeValue(forKey: key)
+            socket.cancel()
+        } else {
+            nowhereSockets[key] = socket
+        }
+    }
+
+    private func finishNowhere(key: NowhereSocketKey, id: UUID, error: Error?) async {
+        guard let socket = nowhereSockets[key], socket.id == id else { return }
+        nowhereSockets.removeValue(forKey: key)
+        await socket.client.cancel()
+        for flow in socket.flows.values {
+            await flow.nowhereSocketClosed(error: error)
+        }
+    }
+
+    private func receiveNowhere(
+        _ datagram: (source: NowhereProtocol.Target, payload: Data),
+        key: NowhereSocketKey,
+        id: UUID
+    ) async {
+        guard let socket = nowhereSockets[key], socket.id == id else { return }
+        let port = datagram.source.port
+        if var translated = key.translatedDestination, let flow = socket.flows[translated] {
+            if !flow.restoresNowherePort { translated.port = port }
+            await flow.receiveNowhere(datagram.payload, source: translated)
+            return
+        }
+
+        let isIPv6 = key.source.address.isIPv6
+        var sender = key.source
+        sender.port = port
+        var source = datagram.source
+        let domainSource: Bool
+        if case .domain(let host, _) = source {
+            guard let address = DNSResolver.localRequests.uniqueCachedIP(for: host, family: isIPv6 ? .ipv6 : .ipv4),
+                  let target = try? NowhereProtocol.Target(host: address, port: port) else { return }
+            source = target
+            domainSource = true
+        } else {
+            domainSource = false
+        }
+        let bytes: [UInt8]
+        switch source {
+        case .ipv4(let address, _), .ipv6(let address, _): bytes = address
+        case .domain: return
+        }
+        guard bytes.count == key.source.address.byteCount else { return }
+        sender.address = bytes.withUnsafeBytes {
+            IPAddress(bytes: $0.baseAddress!, isIPv6: isIPv6)
+        }
+        if let flow = socket.flows[sender] {
+            await flow.receiveNowhere(datagram.payload, source: sender)
+        } else if !domainSource, socket.flows.values.contains(where: { !$0.isClosed }),
+                  stack.writeDownlinkUDP(datagram.payload, from: sender, to: key.source) != .dropped {
+            // No local flow owns this sender's activity or reply count.
+            socket.meter.addBytesIn(datagram.payload.count)
+        }
+    }
+
     // MARK: - Shadowsocks UDP sessions
 
     package func shadowsocksSession(for configuration: ProxyConfiguration) -> Result<ShadowsocksUDPSession, AnywhereError> {
@@ -952,6 +1115,7 @@ package actor UDPPlane {
             flowKey: flowKey,
             source: stack.requestSource(for: flowKey.origin),
             dstHost: upstream,
+            restoresNowherePort: true,
             configuration: flowConfiguration,
             routeTarget: routeTarget,
             ruleSetName: ruleSetName
@@ -1020,6 +1184,9 @@ package actor UDPPlane {
         multiplexerPoolStorage?.closeAll()
         multiplexerPoolStorage = nil
         purgeShadowsocksUDPSessions()
+        let sockets = nowhereSockets.values
+        nowhereSockets.removeAll()
+        for socket in sockets { socket.cancel() }
         pendingResolutions.removeAll()
         pendingProcessLookups.removeAll()
         pendingResolutionCapWarned = false

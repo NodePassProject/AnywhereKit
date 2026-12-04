@@ -103,7 +103,7 @@ package actor NowhereConnection {
     }
 
     private func performOpen() async throws {
-        let frame = NowhereProtocol.encodeFlowRequest(kind: .tcp, target: destination)
+        let frame = NowhereProtocol.encodeTCPRequest(destination)
         let sid = try await session.openTCPStream(for: self, request: frame)
         var buffer = Data()
         while true {
@@ -374,3 +374,51 @@ package nonisolated final class NowhereTCPUDPConnection: ProxyConnection {
 }
 
 extension NowhereConnection: ProxyConnection {}
+
+package nonisolated final class NowhereConnectedUDP: ProxyConnection {
+    private let socket: ProxyConnection
+    private let target: NowhereProtocol.Target
+
+    package init(socket: ProxyConnection, target: NowhereProtocol.Target) {
+        self.socket = socket
+        self.target = target
+    }
+
+    package var isConnected: Bool { socket.isConnected }
+    package var outerTLSVersion: TLSVersion? { socket.outerTLSVersion }
+    package var deliversDatagrams: Bool { true }
+
+    package func sendRaw(_ data: Data) async throws {
+        guard let packet = NowhereProtocol.encodeDatagram(to: target, payload: data) else { return }
+        try await socket.sendRaw(packet)
+    }
+
+    package func send(datagrams: [Data]) async throws {
+        try await socket.send(datagrams: datagrams.compactMap {
+            NowhereProtocol.encodeDatagram(to: target, payload: $0)
+        })
+    }
+
+    package func receiveRaw() async throws -> Data? {
+        while let packet = try await socket.receiveRaw() {
+            if let datagram = NowhereProtocol.decodeDatagram(packet),
+               acceptsSource(datagram.source) {
+                return datagram.payload
+            }
+        }
+        return nil
+    }
+
+    private func acceptsSource(_ source: NowhereProtocol.Target) -> Bool {
+        if source == target { return true }
+        guard case .domain(_, let port) = target, source.port == port else { return false }
+        // The exit resolves the domain. Numeric replies have only a port check.
+        switch source {
+        case .ipv4, .ipv6: return true
+        case .domain: return false
+        }
+    }
+
+    package func cancel() { socket.cancel() }
+    package func abort() { socket.abort() }
+}

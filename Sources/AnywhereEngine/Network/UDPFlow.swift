@@ -21,6 +21,7 @@ package actor UDPFlow {
 
     package nonisolated let flowKey: TunnelStack.UDPFlowKey
     package nonisolated let dstHost: String
+    package nonisolated let restoresNowherePort: Bool
     package nonisolated let sniffedHost: String?
     package nonisolated let isQUIC: Bool
     package nonisolated var dstPort: UInt16 { flowKey.destination.port }
@@ -91,6 +92,7 @@ package actor UDPFlow {
         case direct(UDPTransport)
         case shadowsocks(session: ShadowsocksUDPSession, token: ShadowsocksUDPSession.Token)
         case multiplexer(any UDPMultiplexerStream)
+        case nowhere(UDPPlane.NowhereRegistration)
         case proxy(ProxyConnection)
     }
     private var outbound: Outbound?
@@ -108,7 +110,7 @@ package actor UDPFlow {
 
     private nonisolated let requestRecord: RequestLog.Record
 
-    private nonisolated let trafficMeter: TrafficMeter
+    package nonisolated let trafficMeter: TrafficMeter
 
     private var bypass: Bool {
         let resolved = routeTarget.resolved(against: stack?.policy(for: flowKey.source.address).defaultRouteTarget ?? .direct)
@@ -137,6 +139,7 @@ package actor UDPFlow {
         flowKey: TunnelStack.UDPFlowKey,
         source: RequestSource,
         dstHost: String,
+        restoresNowherePort: Bool = false,
         sniffedHost: String? = nil,
         isQUIC: Bool = false,
         configuration: ProxyConfiguration,
@@ -148,6 +151,7 @@ package actor UDPFlow {
         self.ledger = ledger
         self.flowKey = flowKey
         self.dstHost = dstHost
+        self.restoresNowherePort = restoresNowherePort
         self.sniffedHost = sniffedHost
         self.isQUIC = isQUIC
         self.configuration = configuration
@@ -372,6 +376,12 @@ package actor UDPFlow {
             }
         case .multiplexer(let stream):
             do { try await stream.send(datagrams: batch) } catch { noteTransientFailure("Send", error: error) }
+        case .nowhere(let registration):
+            do {
+                try await plane?.sendNowhere(batch, registration: registration, flow: self)
+            } catch {
+                noteTransientFailure("Send", error: error)
+            }
         case .proxy(let connection):
             do {
                 try await connection.send(datagrams: batch)
@@ -404,7 +414,44 @@ package actor UDPFlow {
             }
         }
 
-        await runProxyClientLifecycle()
+        if configuration.outboundProtocol == .nowhere {
+            await runNowhereLifecycle()
+        } else {
+            await runProxyClientLifecycle()
+        }
+    }
+
+    private func runNowhereLifecycle() async {
+        guard let plane, phase != .closed else { return }
+        do {
+            let registration = try await plane.registerNowhere(self)
+            guard phase != .closed else {
+                await plane.unregisterNowhere(registration, flow: self)
+                return
+            }
+            let target = Outbound.nowhere(registration)
+            outbound = target
+            let socket = try await registration.ready.value
+            guard socket.isConnected else {
+                await closeAndRemove()
+                return
+            }
+            _ = establish(target)
+        } catch {
+            guard phase != .closed else { return }
+            reportFailure("Connect", error: error)
+            await closeAndRemove(unreachable: Self.proxyFailureReason(error))
+        }
+    }
+
+    package func nowhereSocketClosed(error: Error?) async {
+        guard phase == .established else { return }
+        await receiveClosed(operation: "Receive", error: error)
+    }
+
+    package func receiveNowhere(_ data: Data, source: IPEndpoint) {
+        guard phase == .established else { return }
+        handleProxyData(data, from: source)
     }
 
     private func establish(_ newOutbound: Outbound) -> Bool {
@@ -586,9 +633,9 @@ package actor UDPFlow {
 
     // MARK: - Downlink
 
-    private func handleProxyData(_ data: Data) {
+    private func handleProxyData(_ data: Data, from source: IPEndpoint? = nil) {
         guard phase != .closed, let stack else { return }
-        let admission = stack.writeDownlinkUDP(data, from: flowKey.destination, to: flowKey.source)
+        let admission = stack.writeDownlinkUDP(data, from: source ?? flowKey.destination, to: flowKey.source)
         noteDownlink(admission, count: 1, byteCount: data.count)
     }
 
@@ -667,6 +714,8 @@ package actor UDPFlow {
             stream.close()
         case .proxy(let connection):
             connection.cancel()
+        case .nowhere(let registration):
+            if let plane { Task { await plane.unregisterNowhere(registration, flow: self) } }
         case nil:
             break
         }
