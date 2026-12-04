@@ -120,7 +120,7 @@ nonisolated extension ProxyConfiguration {
             }
             cipher = parsed
         } else {
-            cipher = .chacha
+            cipher = .default
         }
         let morph: Bool
         switch parameters["morph"] {
@@ -135,7 +135,7 @@ nonisolated extension ProxyConfiguration {
             }
             grade = parsed
         } else {
-            grade = .full
+            grade = .default
         }
 
         return ProxyConfiguration(

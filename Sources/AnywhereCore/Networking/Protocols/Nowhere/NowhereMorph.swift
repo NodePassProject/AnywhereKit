@@ -319,7 +319,7 @@ package nonisolated final class NowhereMorphPacketObfuscator: QUICPreludeCapable
     private let prelude: NowhereMorphPrelude
     private let failureState = Mutex(FailureState())
 
-    package convenience init(sendKey: Data, receiveKey: Data, cipher: NowhereMorphCipher = .chacha, grade: NowhereMorphGrade = .full, prelude: NowhereMorphPrelude = .fade) throws {
+    package convenience init(sendKey: Data, receiveKey: Data, cipher: NowhereMorphCipher = .default, grade: NowhereMorphGrade = .default, prelude: NowhereMorphPrelude = .fade) throws {
         self.init(
             sendKey: sendKey,
             receiveKey: receiveKey,
@@ -334,8 +334,8 @@ package nonisolated final class NowhereMorphPacketObfuscator: QUICPreludeCapable
         sendKey: Data,
         receiveKey: Data,
         nonceGenerator: NowhereMorphNonceGenerator,
-        cipher: NowhereMorphCipher = .chacha,
-        grade: NowhereMorphGrade = .full,
+        cipher: NowhereMorphCipher = .default,
+        grade: NowhereMorphGrade = .default,
         prelude: NowhereMorphPrelude = .fade
     ) {
         self.sendKey = sendKey
@@ -546,8 +546,8 @@ package nonisolated final class NowhereMorphTCPTransport: ByteTransport, Sendabl
     package static func bootstrap(
         inner: any ByteTransport,
         keys: NowhereMorph.Keys,
-        cipher: NowhereMorphCipher = .chacha,
-        grade: NowhereMorphGrade = .full,
+        cipher: NowhereMorphCipher = .default,
+        grade: NowhereMorphGrade = .default,
 
         prelude policy: NowhereMorphPrelude
     ) async throws -> NowhereMorphTCPTransport {
