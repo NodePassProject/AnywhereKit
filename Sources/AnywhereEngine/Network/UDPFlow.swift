@@ -499,8 +499,12 @@ package actor UDPFlow {
 
         while true {
             do {
-                let datagrams = try await transport.receive(limit: TunnelConstants.udpReceiveBatchLimit)
-                if handleProxyData(datagrams) != .accepted { await stack?.downlinkRoom() }
+                guard let received = try receiveDirect(from: transport) else { return }
+                if received.admission != .accepted {
+                    await stack?.downlinkRoom()
+                } else if received.count < TunnelConstants.udpReceiveBatchLimit {
+                    try await transport.readable()
+                }
             } catch {
                 guard transport.hasLiveSocket, Self.unreachableReason(of: error) != nil else {
                     await receiveClosed(operation: "Receive", error: error, direct: true)
@@ -639,12 +643,22 @@ package actor UDPFlow {
         noteDownlink(admission, count: 1, byteCount: data.count)
     }
 
-    private func handleProxyData(_ datagrams: [Data]) -> DownlinkAdmission {
-        guard phase != .closed, !datagrams.isEmpty, let stack else { return .accepted }
-        let byteCount = datagrams.reduce(0) { $0 + $1.count }
-        let admission = stack.writeDownlinkUDP(datagrams, byteCount: byteCount, from: flowKey.destination, to: flowKey.source)
-        noteDownlink(admission, count: datagrams.count, byteCount: byteCount)
-        return admission
+    private func receiveDirect(from transport: UDPTransport) throws -> (count: Int, admission: DownlinkAdmission)? {
+        guard phase != .closed, let stack else { return nil }
+        var failure: (any Error)?
+        let received = stack.writeDownlinkUDP(
+            upTo: TunnelConstants.udpReceiveBatchLimit, from: flowKey.destination, to: flowKey.source
+        ) { buffer in
+            do {
+                return try transport.read(into: buffer)
+            } catch {
+                failure = error
+                return nil
+            }
+        }
+        if received.count > 0 { noteDownlink(received.admission, count: received.count, byteCount: received.byteCount) }
+        if let failure { throw failure }
+        return (received.count, received.admission)
     }
 
     private func noteDownlink(_ admission: DownlinkAdmission, count: Int, byteCount: Int) {

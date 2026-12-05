@@ -109,20 +109,30 @@ package nonisolated final class UDPTransport: DatagramTransport, Sendable {
     }
 
     package func receive() async throws -> Data {
-        try await receive(limit: 1)[0]
+        while true {
+            let datagram = try DatagramScratch.withBuffer { scratch in
+                try read(into: scratch).map { Data(bytes: scratch.baseAddress.unsafelyUnwrapped, count: $0) }
+            }
+            if let datagram { return datagram }
+            try await readable()
+        }
     }
 
-    package func receive(limit: Int) async throws -> [Data] {
-        while true {
-            let engine = try activeEngine()
-            let batch: [Data]
-            do {
-                batch = try await engine.receive(limit: limit)
-            } catch {
-                throw latchedFailure() ?? AnywhereError.networkFailure(error, operation: .receive)
-            }
-            let datagrams = batch.contains(where: \.isEmpty) ? batch.filter { !$0.isEmpty } : batch
-            if !datagrams.isEmpty { return datagrams }
+    package func readable() async throws {
+        let engine = try activeEngine()
+        do {
+            try await engine.readable()
+        } catch {
+            throw latchedFailure() ?? AnywhereError.networkFailure(error, operation: .receive)
+        }
+    }
+
+    package func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int? {
+        let engine = try activeEngine()
+        do {
+            return try engine.read(into: buffer)
+        } catch {
+            throw latchedFailure() ?? AnywhereError.networkFailure(error, operation: .receive)
         }
     }
 
@@ -166,9 +176,7 @@ package nonisolated final class UDPTransportEngine: Sendable {
 
     private struct State {
         var phase: Phase
-        var pendingRead: CheckedContinuation<[Data], any Error>?
-        var pendingLimit = 1
-        var deferredFailure: Int32?
+        var pendingRead: CheckedContinuation<Void, any Error>?
     }
 
     private static let droppedSendCodes: Set<Int32> = [EAGAIN, ENOBUFS]
@@ -229,7 +237,7 @@ package nonisolated final class UDPTransportEngine: Sendable {
     }
 
     package func cancel() {
-        let pending: CheckedContinuation<[Data], any Error>? = state.withLock { state in
+        let pending: CheckedContinuation<Void, any Error>? = state.withLock { state in
             if case .closed = state.phase { return nil }
             if case .connected(let socket) = state.phase { socket.close() }
             state.phase = .closed
@@ -261,11 +269,11 @@ package nonisolated final class UDPTransportEngine: Sendable {
         if let failure { throw failure }
     }
 
-    package func receive(limit: Int) async throws -> [Data] {
+    package func readable() async throws {
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[Data], any Error>) in
-                if let immediate = submit(continuation, limit: limit) {
-                    continuation.resume(with: immediate)
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if let failure = submit(continuation) {
+                    continuation.resume(throwing: failure)
                 }
             }
         } onCancel: {
@@ -273,31 +281,50 @@ package nonisolated final class UDPTransportEngine: Sendable {
         }
     }
 
-    private func submit(
-        _ continuation: CheckedContinuation<[Data], any Error>,
-        limit: Int
-    ) -> Result<[Data], any Error>? {
+    private func submit(_ continuation: CheckedContinuation<Void, any Error>) -> (any Error)? {
         state.withLock { state in
             switch state.phase {
             case .closed:
-                return .failure(CancellationError())
+                return CancellationError()
             case .failed(let code):
-                return .failure(AnywhereError.socketFailure(code, operation: .receive))
+                return AnywhereError.socketFailure(code, operation: .receive)
             case .connected(let socket):
-                if state.pendingRead == nil,
-                   let ready = Self.drain(socket.descriptor, limit: limit, deferredFailure: &state.deferredFailure) {
-                    return ready
-                }
                 state.pendingRead = continuation
-                state.pendingLimit = limit
                 socket.setReadInterest(true)
                 return nil
             }
         }
     }
 
+    package func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int? {
+        try state.withLock { state in
+            switch state.phase {
+            case .closed:
+                throw CancellationError()
+            case .failed(let code):
+                throw AnywhereError.socketFailure(code, operation: .receive)
+            case .connected(let socket):
+                var vector = iovec(iov_base: buffer.baseAddress, iov_len: buffer.count)
+                return try withUnsafeMutablePointer(to: &vector) { vector in
+                    var message = msghdr()
+                    message.msg_iov = vector
+                    message.msg_iovlen = 1
+                    while true {
+                        let count = recvmsg(socket.descriptor, &message, 0)
+                        if count > 0, message.msg_flags & MSG_TRUNC == 0 { return count }
+                        if count >= 0 { continue }
+                        let code = errno
+                        if code == EINTR { continue }
+                        if code == EAGAIN { return nil }
+                        throw AnywhereError.socketFailure(code, operation: .receive)
+                    }
+                }
+            }
+        }
+    }
+
     private func handlePathLost() {
-        let pending: CheckedContinuation<[Data], any Error>? = state.withLock { state in
+        let pending: CheckedContinuation<Void, any Error>? = state.withLock { state in
             guard case .connected(let socket) = state.phase else { return nil }
             socket.close()
             state.phase = .failed(EADDRNOTAVAIL)
@@ -309,51 +336,14 @@ package nonisolated final class UDPTransportEngine: Sendable {
     }
 
     private func handleReadable() {
-        let resumption: (CheckedContinuation<[Data], any Error>, Result<[Data], any Error>)? = state.withLock { state in
+        let pending: CheckedContinuation<Void, any Error>? = state.withLock { state in
             guard case .connected(let socket) = state.phase else { return nil }
-            guard let pending = state.pendingRead else {
-                socket.setReadInterest(false)
-                return nil
-            }
-            guard let result = Self.drain(
-                socket.descriptor, limit: state.pendingLimit, deferredFailure: &state.deferredFailure
-            ) else { return nil }
-            state.pendingRead = nil
             socket.setReadInterest(false)
-            return (pending, result)
+            let pending = state.pendingRead
+            state.pendingRead = nil
+            return pending
         }
-        guard let (continuation, result) = resumption else { return }
-        continuation.resume(with: result)
-    }
-
-    private static func drain(
-        _ descriptor: Int32,
-        limit: Int,
-        deferredFailure: inout Int32?
-    ) -> Result<[Data], any Error>? {
-        if let code = deferredFailure {
-            deferredFailure = nil
-            return .failure(AnywhereError.socketFailure(code, operation: .receive))
-        }
-        var datagrams: [Data] = []
-        let failure: Int32? = DatagramScratch.withBuffer { scratch in
-            while datagrams.count < limit {
-                let count = Darwin.recv(descriptor, scratch.baseAddress, scratch.count, 0)
-                if count >= 0 {
-                    datagrams.append(Data(bytes: scratch.baseAddress.unsafelyUnwrapped, count: count))
-                    continue
-                }
-                let code = errno
-                if code == EINTR { continue }
-                return code == EAGAIN ? nil : code
-            }
-            return nil
-        }
-        if datagrams.isEmpty {
-            return failure.map { .failure(AnywhereError.socketFailure($0, operation: .receive)) }
-        }
-        deferredFailure = failure
-        return .success(datagrams)
+        pending?.resume()
     }
 }
 
@@ -368,7 +358,7 @@ package nonisolated enum DatagramScratch {
     private static let retainedLimit = 4
     private static let pool = Mutex<[Buffer]>([])
 
-    package static func withBuffer<Result>(_ body: (UnsafeMutableRawBufferPointer) -> Result) -> Result {
+    package static func withBuffer<Result>(_ body: (UnsafeMutableRawBufferPointer) throws -> Result) rethrows -> Result {
         let buffer = pool.withLock { $0.popLast() }
             ?? Buffer(base: .allocate(byteCount: size, alignment: MemoryLayout<UInt64>.alignment))
         defer {
@@ -379,6 +369,6 @@ package nonisolated enum DatagramScratch {
             }
             if !retained { buffer.base.deallocate() }
         }
-        return body(UnsafeMutableRawBufferPointer(start: buffer.base, count: size))
+        return try body(UnsafeMutableRawBufferPointer(start: buffer.base, count: size))
     }
 }

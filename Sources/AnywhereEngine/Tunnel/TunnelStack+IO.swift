@@ -79,12 +79,12 @@ extension TunnelStack {
         }?.resume()
     }
 
-    package nonisolated func enqueueDownlink(byteCount: Int, _ append: (inout [OutboundPacket]) -> Void) -> DownlinkAdmission {
+    package nonisolated func enqueueDownlink(count: Int, _ append: (inout [OutboundPacket]) -> Void) -> DownlinkAdmission {
         let (admission, waiter): (DownlinkAdmission, CheckedContinuation<Void, Never>?) = outputBuffer.withLock { buffer in
             guard buffer.writer != nil else { return (.dropped, nil) }
             guard buffer.hasDownlinkRoom else { return (.dropped, nil) }
             append(&buffer.packets)
-            buffer.downlinkBytes += byteCount
+            buffer.downlinkPackets += count
             return (buffer.hasDownlinkRoom ? .accepted : .saturated, buffer.takeWaiter())
         }
         waiter?.resume()

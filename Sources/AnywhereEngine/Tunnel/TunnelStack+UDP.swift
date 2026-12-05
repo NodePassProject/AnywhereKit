@@ -38,12 +38,27 @@ extension TunnelStack {
 
     package nonisolated func writeDownlinkUDP(_ payload: Data, from source: IPEndpoint, to destination: IPEndpoint) -> DownlinkAdmission {
         guard let packet = OutboundPacket(datagram: payload, from: source, to: destination) else { return .dropped }
-        return enqueueDownlink(byteCount: payload.count) { $0.append(packet) }
+        return enqueueDownlink(count: 1) { $0.append(packet) }
     }
 
-    package nonisolated func writeDownlinkUDP(_ payloads: [Data], byteCount: Int, from source: IPEndpoint, to destination: IPEndpoint) -> DownlinkAdmission {
-        let packets = payloads.compactMap { OutboundPacket(datagram: $0, from: source, to: destination) }
-        guard !packets.isEmpty else { return .accepted }
-        return enqueueDownlink(byteCount: byteCount) { $0.append(contentsOf: packets) }
+    package nonisolated func writeDownlinkUDP(
+        upTo limit: Int,
+        from source: IPEndpoint,
+        to destination: IPEndpoint,
+        filling fill: (UnsafeMutableRawBufferPointer) -> Int?
+    ) -> (count: Int, byteCount: Int, admission: DownlinkAdmission) {
+        var packets: [OutboundPacket] = []
+        var byteCount = 0
+        while packets.count < limit {
+            let packet = OutboundPacket(datagramFrom: source, to: destination) { buffer in
+                let count = fill(buffer)
+                byteCount += count ?? 0
+                return count
+            }
+            guard let packet else { break }
+            packets.append(packet)
+        }
+        guard !packets.isEmpty else { return (0, 0, .accepted) }
+        return (packets.count, byteCount, enqueueDownlink(count: packets.count) { $0.append(contentsOf: packets) })
     }
 }

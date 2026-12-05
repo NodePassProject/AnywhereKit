@@ -68,9 +68,9 @@ package nonisolated enum TunnelConstants {
     package static let udpGlobalBufferBudget = 16 * 1024 * 1024
     #endif
     #if os(macOS)
-    package static let udpDownlinkQueueMaxBytes = 8 * 1024 * 1024
+    package static let udpDownlinkQueueMaxPackets = 2048
     #else
-    package static let udpDownlinkQueueMaxBytes = 2 * 1024 * 1024
+    package static let udpDownlinkQueueMaxPackets = 512
     #endif
     package static let udpFlowQueueMaxBytes = 1024 * 1024
     package static let udpFlowQueueMaxDatagrams = 1024

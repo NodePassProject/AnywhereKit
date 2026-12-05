@@ -181,12 +181,12 @@ package actor TunnelStack {
         package var generation: UInt64 = 0
         package var writer: PacketFlowWriter?
         package var packets: [OutboundPacket] = []
-        package var downlinkBytes = 0
+        package var downlinkPackets = 0
         package var waiter: CheckedContinuation<Void, Never>?
         package var downlinkWaiters: [CheckedContinuation<Void, Never>] = []
 
         package var hasWritable: Bool { writer != nil && !packets.isEmpty }
-        package var hasDownlinkRoom: Bool { downlinkBytes < TunnelConstants.udpDownlinkQueueMaxBytes }
+        package var hasDownlinkRoom: Bool { downlinkPackets < TunnelConstants.udpDownlinkQueueMaxPackets }
 
         package mutating func takeWaiter() -> CheckedContinuation<Void, Never>? {
             defer { waiter = nil }
@@ -201,7 +201,7 @@ package actor TunnelStack {
         package mutating func take(_ packets: inout [OutboundPacket]) -> PacketFlowWriter? {
             guard let writer, !self.packets.isEmpty else { return nil }
             swap(&packets, &self.packets)
-            downlinkBytes = 0
+            downlinkPackets = 0
             return writer
         }
     }
@@ -211,7 +211,7 @@ package actor TunnelStack {
         let waiters = outputBuffer.withLock { buffer in
             buffer.generation = dataPlaneGeneration.load(ordering: .acquiring)
             buffer.packets.removeAll(keepingCapacity: true)
-            buffer.downlinkBytes = 0
+            buffer.downlinkPackets = 0
             return buffer.takeDownlinkWaiters()
         }
         for waiter in waiters { waiter.resume() }
