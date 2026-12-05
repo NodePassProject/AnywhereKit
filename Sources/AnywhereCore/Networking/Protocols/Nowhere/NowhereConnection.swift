@@ -412,7 +412,6 @@ package nonisolated final class NowhereConnectedUDP: ProxyConnection {
     private func acceptsSource(_ source: NowhereProtocol.Target) -> Bool {
         if source == target { return true }
         guard case .domain(_, let port) = target, source.port == port else { return false }
-        // The exit resolves the domain. Numeric replies have only a port check.
         switch source {
         case .ipv4, .ipv6: return true
         case .domain: return false

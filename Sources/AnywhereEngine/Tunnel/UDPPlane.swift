@@ -82,11 +82,17 @@ package actor UDPPlane {
     private var nowhereSockets: [NowhereSocketKey: NowhereSocket] = [:]
     private var nowhereSendBytes = 0
 
+    fileprivate enum NowhereReplyAddress: Hashable {
+        case original
+        case translated(IPAddress, host: String)
+        case dns(IPEndpoint)
+    }
+
     fileprivate struct NowhereSocketKey: Hashable {
         let source: IPEndpoint
         let configuration: ProxyConfiguration
         let route: RouteTarget
-        let translatedDestination: IPEndpoint?
+        let replyAddress: NowhereReplyAddress
     }
 
     package struct NowhereRegistration {
@@ -103,6 +109,7 @@ package actor UDPPlane {
         let id: UUID
         let meter: TrafficMeter
         var flows: [IPEndpoint: UDPFlow]
+        var unmatchedReplyDeadline: TimeInterval = -.infinity
 
         func cancel() {
             reader.cancel()
@@ -760,9 +767,16 @@ package actor UDPPlane {
 
     package func cleanup() -> TimeInterval? {
         let now = MonotonicClock.now
+        var socketDeadlines: [ObjectIdentifier: TimeInterval] = [:]
+        for socket in nowhereSockets.values where socket.unmatchedReplyDeadline >= now {
+            if let owner = socket.flows.values.lazy.filter({ self.isLiveNowhereFlow($0) })
+                .max(by: { $0.idleDeadline < $1.idleDeadline }) {
+                socketDeadlines[ObjectIdentifier(owner)] = socket.unmatchedReplyDeadline
+            }
+        }
         var next: TimeInterval?
         for (key, flow) in flows {
-            let deadline = flow.idleDeadline
+            let deadline = max(flow.idleDeadline, socketDeadlines[ObjectIdentifier(flow)] ?? -.infinity)
             if now > deadline {
                 Task { await flow.close() }
                 flows.removeValue(forKey: key)
@@ -792,11 +806,19 @@ package actor UDPPlane {
         let destination = flow.flowKey.destination
         let target = try NowhereProtocol.Target(host: flow.dstHost, port: flow.dstPort)
         let original = try NowhereProtocol.Target(host: destination.address.description, port: destination.port)
+        let replyAddress: NowhereReplyAddress
+        if flow.restoresNowherePort {
+            replyAddress = .dns(destination)
+        } else if target != original {
+            replyAddress = .translated(destination.address, host: flow.dstHost)
+        } else {
+            replyAddress = .original
+        }
         let key = NowhereSocketKey(
             source: flow.flowKey.source,
             configuration: flow.configuration,
             route: flow.trafficMeter.target,
-            translatedDestination: target == original && !flow.restoresNowherePort ? nil : destination
+            replyAddress: replyAddress
         )
         if var socket = nowhereSockets[key] {
             socket.flows[destination] = flow
@@ -848,7 +870,6 @@ package actor UDPPlane {
         guard !packets.isEmpty, !Task.isCancelled, !flow.isClosed else { return }
         nowhereSendBytes += bytes
         defer { nowhereSendBytes -= bytes }
-        // Cancelling a TLS send waiter fails its carrier. An admitted batch belongs to the shared socket.
         let datagrams = packets
         try await Task { try await connection.send(datagrams: datagrams) }.value
     }
@@ -881,42 +902,48 @@ package actor UDPPlane {
         id: UUID
     ) async {
         guard let socket = nowhereSockets[key], socket.id == id else { return }
-        let port = datagram.source.port
-        if var translated = key.translatedDestination, let flow = socket.flows[translated] {
-            if !flow.restoresNowherePort { translated.port = port }
-            await flow.receiveNowhere(datagram.payload, source: translated)
-            return
-        }
-
-        let isIPv6 = key.source.address.isIPv6
         var sender = key.source
-        sender.port = port
-        var source = datagram.source
-        let domainSource: Bool
-        if case .domain(let host, _) = source {
-            guard let address = DNSResolver.localRequests.uniqueCachedIP(for: host, family: isIPv6 ? .ipv6 : .ipv4),
-                  let target = try? NowhereProtocol.Target(host: address, port: port) else { return }
-            source = target
-            domainSource = true
-        } else {
-            domainSource = false
+        sender.port = datagram.source.port
+        let forwardsUnmatched: Bool
+        switch key.replyAddress {
+        case .dns(let destination):
+            sender = destination
+            forwardsUnmatched = false
+        case .translated(let address, _):
+            sender.address = address
+            forwardsUnmatched = true
+        case .original:
+            let isIPv6 = key.source.address.isIPv6
+            var source = datagram.source
+            if case .domain(let host, _) = source {
+                guard let address = DNSResolver.localRequests.uniqueCachedIP(for: host, family: isIPv6 ? .ipv6 : .ipv4),
+                      let target = try? NowhereProtocol.Target(host: address, port: sender.port) else { return }
+                source = target
+                forwardsUnmatched = false
+            } else {
+                forwardsUnmatched = true
+            }
+            let bytes: [UInt8]
+            switch source {
+            case .ipv4(let address, _), .ipv6(let address, _): bytes = address
+            case .domain: return
+            }
+            guard bytes.count == key.source.address.byteCount else { return }
+            sender.address = bytes.withUnsafeBytes {
+                IPAddress(bytes: $0.baseAddress!, isIPv6: isIPv6)
+            }
         }
-        let bytes: [UInt8]
-        switch source {
-        case .ipv4(let address, _), .ipv6(let address, _): bytes = address
-        case .domain: return
-        }
-        guard bytes.count == key.source.address.byteCount else { return }
-        sender.address = bytes.withUnsafeBytes {
-            IPAddress(bytes: $0.baseAddress!, isIPv6: isIPv6)
-        }
-        if let flow = socket.flows[sender] {
+        if let flow = socket.flows[sender], isLiveNowhereFlow(flow) {
             await flow.receiveNowhere(datagram.payload, source: sender)
-        } else if !domainSource, socket.flows.values.contains(where: { !$0.isClosed }),
+        } else if forwardsUnmatched, socket.flows.values.contains(where: { isLiveNowhereFlow($0) }),
                   stack.writeDownlinkUDP(datagram.payload, from: sender, to: key.source) != .dropped {
-            // No local flow owns this sender's activity or reply count.
+            nowhereSockets[key]?.unmatchedReplyDeadline = MonotonicClock.now + TunnelConstants.udpIdleTimeoutUnreplied
             socket.meter.addBytesIn(datagram.payload.count)
         }
+    }
+
+    private func isLiveNowhereFlow(_ flow: UDPFlow) -> Bool {
+        !flow.isClosed && flows[flow.flowKey] === flow
     }
 
     // MARK: - Shadowsocks UDP sessions
