@@ -85,7 +85,7 @@ package actor UDPPlane {
     fileprivate enum NowhereReplyAddress: Hashable {
         case original
         case translated(IPAddress, host: String)
-        case dns(IPEndpoint)
+        case dns(IPEndpoint, NowhereProtocol.Target)
     }
 
     fileprivate struct NowhereSocketKey: Hashable {
@@ -803,14 +803,19 @@ package actor UDPPlane {
     }
 
     package func registerNowhere(_ flow: UDPFlow) throws -> NowhereRegistration {
+        guard isLiveNowhereFlow(flow) else { throw CancellationError() }
         let destination = flow.flowKey.destination
         let target = try NowhereProtocol.Target(host: flow.dstHost, port: flow.dstPort)
         let original = try NowhereProtocol.Target(host: destination.address.description, port: destination.port)
         let replyAddress: NowhereReplyAddress
         if flow.restoresNowherePort {
-            replyAddress = .dns(destination)
+            replyAddress = .dns(destination, target)
         } else if target != original {
-            replyAddress = .translated(destination.address, host: flow.dstHost)
+            if case .domain(let host, _) = target {
+                replyAddress = .translated(destination.address, host: host)
+            } else {
+                replyAddress = .translated(destination.address, host: flow.dstHost)
+            }
         } else {
             replyAddress = .original
         }
@@ -834,10 +839,16 @@ package actor UDPPlane {
         let reader = Task { [weak self] in
             do {
                 let connection = try await ready.value
+                var received = 0
                 while let data = try await connection.receiveRaw() {
                     guard !Task.isCancelled else { return }
                     if let datagram = NowhereProtocol.decodeDatagram(data) {
                         await self?.receiveNowhere(datagram, key: key, id: id)
+                    }
+                    received += 1
+                    if received == 32 {
+                        received = 0
+                        await Task.yield()
                     }
                 }
                 await self?.finishNowhere(key: key, id: id, error: nil)
@@ -906,10 +917,12 @@ package actor UDPPlane {
         sender.port = datagram.source.port
         let forwardsUnmatched: Bool
         switch key.replyAddress {
-        case .dns(let destination):
+        case .dns(let destination, let upstream):
+            guard upstream.acceptsSource(datagram.source) else { return }
             sender = destination
             forwardsUnmatched = false
-        case .translated(let address, _):
+        case .translated(let address, let host):
+            if case .domain(let sourceHost, _) = datagram.source, sourceHost != host { fallthrough }
             sender.address = address
             forwardsUnmatched = true
         case .original:

@@ -402,20 +402,11 @@ package nonisolated final class NowhereConnectedUDP: ProxyConnection {
     package func receiveRaw() async throws -> Data? {
         while let packet = try await socket.receiveRaw() {
             if let datagram = NowhereProtocol.decodeDatagram(packet),
-               acceptsSource(datagram.source) {
+               target.acceptsSource(datagram.source) {
                 return datagram.payload
             }
         }
         return nil
-    }
-
-    private func acceptsSource(_ source: NowhereProtocol.Target) -> Bool {
-        if source == target { return true }
-        guard case .domain(_, let port) = target, source.port == port else { return false }
-        switch source {
-        case .ipv4, .ipv6: return true
-        case .domain: return false
-        }
     }
 
     package func cancel() { socket.cancel() }

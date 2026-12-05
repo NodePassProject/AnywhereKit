@@ -45,7 +45,7 @@ package nonisolated enum NowhereProtocol {
         case reject(FlowRejectCode)
     }
 
-    package enum Target: Equatable, Sendable {
+    package enum Target: Hashable, Sendable {
         case ipv4([UInt8], UInt16)
         case ipv6([UInt8], UInt16)
         case domain(String, UInt16)
@@ -73,6 +73,15 @@ package nonisolated enum NowhereProtocol {
             let wireHost = try Self.asciiWireHost(unwrapped)
             try Self.validateDomain(wireHost)
             self = .domain(wireHost, port)
+        }
+
+        package func acceptsSource(_ source: NowhereProtocol.Target) -> Bool {
+            if source == self { return true }
+            guard case .domain(_, let port) = self, source.port == port else { return false }
+            switch source {
+            case .ipv4, .ipv6: return true
+            case .domain: return false
+            }
         }
 
         package var port: UInt16 {
