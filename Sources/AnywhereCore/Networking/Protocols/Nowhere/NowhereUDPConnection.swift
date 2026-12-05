@@ -10,7 +10,6 @@ import Synchronization
 
 package actor NowhereUDPConnection {
     private let session: NowhereSession
-    private let destination: NowhereProtocol.Target
 
     private enum Phase: PhaseTransitionable {
         case idle
@@ -49,11 +48,9 @@ package actor NowhereUDPConnection {
     private var receiveInProgress = false
 
     package init(
-        session: NowhereSession,
-        destination: NowhereProtocol.Target
+        session: NowhereSession
     ) {
         self.session = session
-        self.destination = destination
     }
 
     package nonisolated var isConnected: Bool {
@@ -82,7 +79,7 @@ package actor NowhereUDPConnection {
     }
 
     private func performOpen() async throws {
-        let request = NowhereProtocol.encodeFlowRequest(kind: .udp, target: destination)
+        let request = NowhereProtocol.encodeUDPRequest()
         let sid = try await session.openUDPControlStream(for: self, request: request)
         let flowID = try NowhereProtocol.udpFlowID(streamID: sid)
         guard let chunk = try await controlInbox.next(),

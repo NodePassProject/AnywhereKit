@@ -10,6 +10,14 @@ import Synchronization
 
 nonisolated extension ProxyClient {
     package func connectWithNowhere(_ request: ProxyRequest) async throws -> ProxyConnection {
+        let target = try NowhereProtocol.Target(host: request.host, port: request.port)
+        if request.network == .tcp {
+            return try await openNowhere(tcpTarget: target, initialData: request.initialData)
+        }
+        return NowhereConnectedUDP(socket: try await openNowhere(tcpTarget: nil), target: target)
+    }
+
+    package func openNowhere(tcpTarget: NowhereProtocol.Target?, initialData: Data? = nil) async throws -> ProxyConnection {
         guard case .nowhere(let configuration) = self.configuration.outbound else {
             throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Invalid Nowhere configuration"))
         }
@@ -19,7 +27,6 @@ nonisolated extension ProxyClient {
             proxyPort: self.configuration.serverPort,
             configuration: configuration
         )
-        let destination = try NowhereProtocol.Target(host: request.host, port: request.port)
         let attempt = NowhereFlowOpenAttempt()
         do {
             return try await withDialDeadline(
@@ -42,21 +49,20 @@ nonisolated extension ProxyClient {
                         throw AnywhereError.proxy(.nowhere, .streamClosed)
                     }
                     try await carrier.openFresh(
-                        destination: destination,
-                        kind: request.network == .tcp ? .tcp : .udp,
-                        initialData: request.network == .tcp ? request.initialData : nil
+                        request: tcpTarget.map(NowhereProtocol.encodeTCPRequest) ?? NowhereProtocol.encodeUDPRequest(),
+                        initialData: initialData
                     )
-                    connection = request.network == .tcp ? carrier : NowhereTCPUDPConnection(inner: carrier)
+                    connection = tcpTarget != nil ? carrier : NowhereTCPUDPConnection(inner: carrier)
                 case .udp:
                     let client = try await acquireNowhereClient(configuration: runtime)
-                    if request.network == .tcp {
+                    if let tcpTarget {
                         connection = try await client.openTCP(
-                            destination: destination,
-                            initialData: request.initialData,
+                            destination: tcpTarget,
+                            initialData: initialData,
                             attempt: attempt
                         )
                     } else {
-                        connection = try await client.openUDP(destination: destination, attempt: attempt)
+                        connection = try await client.openUDP(attempt: attempt)
                     }
                 }
                 guard !isCancelled, !Task.isCancelled else {

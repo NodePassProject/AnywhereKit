@@ -70,13 +70,12 @@ package actor NowhereTCPConnection: ProxyConnection {
     }
 
     package func openFresh(
-        destination: NowhereProtocol.Target,
-        kind: NowhereProtocol.FlowKind,
+        request: Data,
         initialData: Data? = nil
     ) async throws {
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            try await performOpen(destination: destination, kind: kind, initialData: initialData)
+            try await performOpen(request: request, initialData: initialData)
             try Task.checkCancellation()
         } onCancel: {
             self.cancel()
@@ -84,11 +83,9 @@ package actor NowhereTCPConnection: ProxyConnection {
     }
 
     private func performOpen(
-        destination: NowhereProtocol.Target,
-        kind: NowhereProtocol.FlowKind,
+        request: Data,
         initialData: Data? = nil
     ) async throws {
-        let request = NowhereProtocol.encodeFlowRequest(kind: kind, target: destination)
         guard lifecycle.withLock({ $0.transition(to: .opening) }) else {
             throw AnywhereError.proxy(.nowhere, .notReady)
         }

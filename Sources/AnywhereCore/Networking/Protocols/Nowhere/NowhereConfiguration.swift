@@ -17,6 +17,8 @@ package nonisolated enum NowhereMorphGrade: String, Codable, CaseIterable, Senda
     case full
     case core
 
+    package static let `default`: Self = .core
+
     package var displayName: String {
         switch self {
         case .full: String(localized: "Full", bundle: .module)
@@ -28,6 +30,8 @@ package nonisolated enum NowhereMorphGrade: String, Codable, CaseIterable, Senda
 package nonisolated enum NowhereMorphCipher: String, Codable, CaseIterable, Sendable {
     case chacha
     case aes
+
+    package static let `default`: Self = .aes
 
     package var displayName: String {
         switch self {
@@ -64,8 +68,8 @@ package nonisolated struct NowhereConfiguration: Codable, Hashable, Sendable {
         network: NowhereNetwork = .tcp,
         morph: Bool = true,
         morphPrelude: NowhereMorphPrelude = .fade,
-        cipher: NowhereMorphCipher = .chacha,
-        grade: NowhereMorphGrade = .full
+        cipher: NowhereMorphCipher = .default,
+        grade: NowhereMorphGrade = .default
     ) {
         self.key = key
         self.network = network

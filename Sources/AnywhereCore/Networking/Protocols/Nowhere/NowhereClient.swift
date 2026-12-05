@@ -303,14 +303,10 @@ package nonisolated final class NowhereClient: Sendable {
     }
 
     package func openUDP(
-        destination: NowhereProtocol.Target,
         attempt: NowhereFlowOpenAttempt? = nil
     ) async throws -> ProxyConnection {
         let session = try await acquireSession()
-        let connection = NowhereUDPConnection(
-            session: session,
-            destination: destination
-        )
+        let connection = NowhereUDPConnection(session: session)
         guard attempt?.bind(connection) != false else {
             throw AnywhereError.proxy(.nowhere, .streamClosed)
         }

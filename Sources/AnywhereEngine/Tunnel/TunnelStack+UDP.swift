@@ -37,7 +37,7 @@ extension TunnelStack {
     }
 
     package nonisolated func writeDownlinkUDP(_ payload: Data, from source: IPEndpoint, to destination: IPEndpoint) -> DownlinkAdmission {
-        guard let packet = OutboundPacket(datagram: payload, from: source, to: destination) else { return .accepted }
+        guard let packet = OutboundPacket(datagram: payload, from: source, to: destination) else { return .dropped }
         return enqueueDownlink(byteCount: payload.count) { $0.append(packet) }
     }
 

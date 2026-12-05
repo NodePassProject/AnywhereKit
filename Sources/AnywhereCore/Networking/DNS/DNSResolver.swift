@@ -100,6 +100,20 @@ package nonisolated final class DNSResolver: Sendable {
         return cache.cachedValue(for: Query(name: DNSName.cacheKey(for: bare), family: family), from: upstreamSource())
     }
 
+    package func uniqueCachedIP(for host: String, family: DNSAddressFamily) -> String? {
+        let bare = DNSName.stripBrackets(host)
+        if DNSName.isIPAddress(bare) { return family.admits(bare) ? bare : nil }
+        if let mapped = hosts.addresses(for: bare, family: family) {
+            return mapped.count == 1 ? mapped.first : nil
+        }
+        let name = DNSName.cacheKey(for: bare)
+        let upstream = upstreamSource()
+        let specific = cache.cachedValue(for: Query(name: name, family: family), from: upstream) ?? []
+        let preferred = cache.cachedValue(for: Query(name: name, family: .preferIPv4), from: upstream) ?? []
+        let matches = Set(specific + preferred.filter(family.admits))
+        return matches.count == 1 ? matches.first : nil
+    }
+
     package func translatedAddresses(for address: String) async -> [String] {
         await blockingBridge.translateAddress(address)
     }

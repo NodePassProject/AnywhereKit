@@ -67,6 +67,8 @@ package nonisolated final class TrafficMeter: Sendable {
         self.ledger = ledger
     }
 
+    package var target: RouteTarget { cell.target }
+
     deinit {
         ledger.settle(cell)
     }
