@@ -228,7 +228,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
     package func receiveRaw() async throws -> Data? {
         let buffered: Data? = receiveState.withLock { state in
             guard !state.buffer.isEmpty else { return nil }
-            let data = state.buffer
+            let data = state.buffer.startIndex == 0 ? state.buffer : Data(state.buffer)
             state.buffer.removeAll()
             return data
         }
@@ -293,7 +293,10 @@ package nonisolated final class TLSRecordConnection: Sendable {
                     if state.buffer.isEmpty {
                         state.buffer = data
                     } else {
-                        state.buffer.append(data)
+                        var merged = Data(capacity: state.buffer.count + data.count)
+                        merged.append(state.buffer)
+                        merged.append(data)
+                        state.buffer = merged
                     }
                 }
                 continue
@@ -329,6 +332,16 @@ package nonisolated final class TLSRecordConnection: Sendable {
         case closed
     }
     
+    private static func completeRecordFollows(in buffer: Data, at offset: Int) -> Bool {
+        let remaining = buffer.count - offset
+        guard remaining >= 5 else { return false }
+        let length = buffer.withUnsafeBytes { pointer -> Int in
+            let p = pointer.bindMemory(to: UInt8.self)
+            return Int(p[offset + 3]) << 8 | Int(p[offset + 4])
+        }
+        return remaining >= 5 + length
+    }
+
     private func processBuffer(_ state: inout ReceiveState) -> BufferResult? {
         if let error = state.pendingError {
             return .error(error)
@@ -387,7 +400,12 @@ package nonisolated final class TLSRecordConnection: Sendable {
                     consumed += totalLen
                     if !decrypted.isEmpty {
                         if batchedRecords == 0 {
-                            batchedData = decrypted.startIndex == 0 ? decrypted : Data(decrypted)
+                            if Self.completeRecordFollows(in: state.buffer, at: consumed) {
+                                batchedData = Data(capacity: decrypted.count + state.buffer.count - consumed)
+                                batchedData.append(decrypted)
+                            } else {
+                                batchedData = decrypted.startIndex == 0 ? decrypted : Data(decrypted)
+                            }
                         } else {
                             batchedData.append(decrypted)
                         }
@@ -441,7 +459,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
             if consumed >= state.buffer.count {
                 state.buffer = Data()
             } else {
-                state.buffer = Data(state.buffer.suffix(from: state.buffer.startIndex + consumed))
+                state.buffer = state.buffer.suffix(from: state.buffer.startIndex + consumed)
             }
         }
 
