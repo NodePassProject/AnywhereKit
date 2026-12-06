@@ -23,7 +23,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/NodePassProject/AnywhereIP.git", .upToNextMinor(from: "2.8.1")),
-        .package(url: "https://github.com/NodePassProject/AnywhereQUIC.git", .upToNextMinor(from: "2.7.0")),
+        .package(url: "https://github.com/NodePassProject/AnywhereQUIC.git", .upToNextMinor(from: "2.8.0")),
         .package(url: "https://github.com/NodePassProject/BLAKE.git", .upToNextMinor(from: "1.0.0")),
         .package(url: "https://github.com/NodePassProject/YAML.git", .upToNextMinor(from: "1.0.0")),
         .package(url: "https://github.com/hiDandelion/AnywhereRules.git", .upToNextMinor(from: "1.0.0")),
