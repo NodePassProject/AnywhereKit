@@ -535,13 +535,15 @@ package nonisolated final class TLSRecordConnection: Sendable {
         let recordCount = max(1, (remaining + Self.maxRecordPlaintext - 1) / Self.maxRecordPlaintext)
         var records = Data(capacity: remaining + recordCount * Self.maxRecordOverhead)
         var cursor = PlaintextCursor(parts)
+        var innerPlaintext = tlsVersion >= 0x0304 ? Data(count: min(remaining, Self.maxRecordPlaintext) + 1) : Data()
         repeat {
             let length = min(remaining, Self.maxRecordPlaintext)
             if tlsVersion >= 0x0304 {
-                var innerPlaintext = Data(capacity: length + 1)
-                cursor.append(length, to: &innerPlaintext)
-                innerPlaintext.append(TLSContentType.applicationData)
-                try appendTLS13Record(innerPlaintext: innerPlaintext, to: &records)
+                innerPlaintext.withUnsafeMutableBytes { buffer in
+                    cursor.copy(length, to: buffer.baseAddress!)
+                    buffer[length] = TLSContentType.applicationData
+                }
+                try appendTLS13Record(innerPlaintext: innerPlaintext.prefix(length + 1), to: &records)
             } else {
                 try appendTLS12Record(plaintext: cursor.take(length), contentType: TLSContentType.applicationData, to: &records)
             }
@@ -570,6 +572,21 @@ package nonisolated final class TLSRecordConnection: Sendable {
             var gathered = Data(capacity: count)
             append(count, to: &gathered)
             return gathered
+        }
+
+        mutating func copy(_ count: Int, to destination: UnsafeMutableRawPointer) {
+            var copied = 0
+            while copied < count {
+                skipExhaustedParts()
+                let part = parts[index]
+                let length = min(count - copied, part.endIndex - offset)
+                let start = offset - part.startIndex
+                part.withUnsafeBytes { source in
+                    (destination + copied).copyMemory(from: source.baseAddress! + start, byteCount: length)
+                }
+                offset += length
+                copied += length
+            }
         }
 
         mutating func append(_ count: Int, to data: inout Data) {
