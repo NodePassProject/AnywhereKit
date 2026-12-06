@@ -115,10 +115,49 @@ package nonisolated final class TLSRecordConnection: Sendable {
     
     package struct ReceiveState {
         package var buffer: Data
+        package var overflow: Data?
         package var keyUpdateResponsePending = false
         package var receivedCloseNotify = false
         package var pendingError: Error?
         package var pendingPostHandshake = Data()
+
+        package mutating func append(_ data: Data) {
+            if let overflow {
+                self.overflow = overflow + data
+                return
+            }
+            guard !buffer.isEmpty else {
+                buffer = data
+                return
+            }
+            let held = buffer.count
+            var header = Data(capacity: 5)
+            header.append(buffer.prefix(5))
+            header.append(data.prefix(5 - header.count))
+            let total = header.count == 5 ? 5 + (Int(header[3]) << 8 | Int(header[4])) : 5
+            let take = min(max(total - held, 0), data.count)
+            var record = Data(capacity: held + take)
+            record.append(buffer)
+            record.append(data.prefix(take))
+            buffer = record
+            if take < data.count {
+                overflow = data.dropFirst(take)
+            }
+        }
+
+        package mutating func drain(from offset: Int = 0) -> Data {
+            var data = offset == 0 && buffer.startIndex == 0 ? buffer : Data(buffer.dropFirst(offset))
+            if let overflow {
+                data.append(overflow)
+            }
+            removeAll()
+            return data
+        }
+
+        package mutating func removeAll() {
+            buffer.removeAll()
+            overflow = nil
+        }
     }
 
     private let receiveState = Mutex<ReceiveState>(ReceiveState(buffer: Data()))
@@ -228,9 +267,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
     package func receiveRaw() async throws -> Data? {
         let buffered: Data? = receiveState.withLock { state in
             guard !state.buffer.isEmpty else { return nil }
-            let data = state.buffer.startIndex == 0 ? state.buffer : Data(state.buffer)
-            state.buffer.removeAll()
-            return data
+            return state.drain()
         }
         if let buffered { return buffered }
 
@@ -289,16 +326,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
             }
             switch try await connection.receive() {
             case .bytes(let data):
-                receiveState.withLock { state in
-                    if state.buffer.isEmpty {
-                        state.buffer = data
-                    } else {
-                        var merged = Data(capacity: state.buffer.count + data.count)
-                        merged.append(state.buffer)
-                        merged.append(data)
-                        state.buffer = merged
-                    }
-                }
+                receiveState.withLock { $0.append(data) }
                 continue
             case .end:
                 return nil
@@ -317,7 +345,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
 
         sendChain.cancel()
 
-        receiveState.withLock { $0.buffer.removeAll() }
+        receiveState.withLock { $0.removeAll() }
 
         transport?.cancel()
     }
@@ -332,14 +360,13 @@ package nonisolated final class TLSRecordConnection: Sendable {
         case closed
     }
     
-    private static func completeRecordFollows(in buffer: Data, at offset: Int) -> Bool {
-        let remaining = buffer.count - offset
-        guard remaining >= 5 else { return false }
-        let length = buffer.withUnsafeBytes { pointer -> Int in
+    private static func startsWithCompleteRecord(_ bytes: Data) -> Bool {
+        guard bytes.count >= 5 else { return false }
+        let length = bytes.withUnsafeBytes { pointer -> Int in
             let p = pointer.bindMemory(to: UInt8.self)
-            return Int(p[offset + 3]) << 8 | Int(p[offset + 4])
+            return Int(p[3]) << 8 | Int(p[4])
         }
-        return remaining >= 5 + length
+        return bytes.count >= 5 + length
     }
 
     private func processBuffer(_ state: inout ReceiveState) -> BufferResult? {
@@ -363,7 +390,15 @@ package nonisolated final class TLSRecordConnection: Sendable {
 
         var consumed = 0
 
-        while state.buffer.count - consumed >= 5 {
+        while true {
+            if state.buffer.count - consumed < 5 {
+                guard consumed == state.buffer.count, let next = state.overflow else { break }
+                state.buffer = next
+                state.overflow = nil
+                consumed = 0
+                continue
+            }
+
             var contentType: UInt8 = 0
             var recordLen: UInt16 = 0
 
@@ -375,7 +410,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
 
             let maxCiphertext = tlsVersion >= 0x0304 ? 16384 + 256 : 16384 + 2048
             guard Int(recordLen) <= maxCiphertext else {
-                state.buffer.removeAll()
+                state.removeAll()
                 return .error(AnywhereError.tls(.record(.malformed(detail: "record overflow (\(recordLen) bytes)"))))
             }
 
@@ -400,8 +435,9 @@ package nonisolated final class TLSRecordConnection: Sendable {
                     consumed += totalLen
                     if !decrypted.isEmpty {
                         if batchedRecords == 0 {
-                            if Self.completeRecordFollows(in: state.buffer, at: consumed) {
-                                batchedData = Data(capacity: decrypted.count + state.buffer.count - consumed)
+                            let upcoming = consumed < state.buffer.count ? state.buffer.dropFirst(consumed) : state.overflow ?? Data()
+                            if Self.startsWithCompleteRecord(upcoming) {
+                                batchedData = Data(capacity: decrypted.count + upcoming.count)
                                 batchedData.append(decrypted)
                             } else {
                                 batchedData = decrypted.startIndex == 0 ? decrypted : Data(decrypted)
@@ -414,13 +450,12 @@ package nonisolated final class TLSRecordConnection: Sendable {
                     if state.receivedCloseNotify { break }
                 } catch {
                     if case AnywhereError.tls(.alert) = error {
-                        state.buffer.removeAll()
+                        state.removeAll()
                         consumed = 0
                         hasError = error
                         break
                     }
-                    let pending = Data(state.buffer[(base + consumed)...])
-                    state.buffer.removeAll()
+                    let pending = state.drain(from: consumed)
                     consumed = 0
                     bytesPendingReplay = pending
                     hasError = error
