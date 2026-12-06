@@ -273,23 +273,15 @@ package nonisolated final class NowhereTCPUDPConnection: ProxyConnection {
         try await inner.sendRaw(frames)
     }
 
-    private enum PacketStep {
-        case deliver(Data)
-        case needMore
-        case end
-    }
-
-    private func nextPacketStep(_ state: inout UDPFramingState) -> PacketStep {
-        let available = state.buffer.count - state.bufferOffset
-        guard available >= 2 else { return .needMore }
+    private func nextPacket(_ state: inout UDPFramingState) -> Data? {
         guard let (payload, consumed) = NowhereProtocol.decodeUDPStreamPacket(
             state.buffer,
             offset: state.bufferOffset
         ) else {
-            return .needMore
+            return nil
         }
         state.bufferOffset += consumed
-        return .deliver(payload)
+        return payload
     }
 
     private func refill(_ state: inout UDPFramingState, with data: Data) {
@@ -304,6 +296,10 @@ package nonisolated final class NowhereTCPUDPConnection: ProxyConnection {
     }
 
     package func receiveRaw() async throws -> Data? {
+        try await receiveDatagrams(upTo: 1)?.first
+    }
+
+    package func receiveDatagrams(upTo limit: Int) async throws -> [Data]? {
         let begin = try state.withLock { state in
             guard !state.receiveInProgress else {
                 throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Overlapping receive on Nowhere UDP framing"))
@@ -315,39 +311,39 @@ package nonisolated final class NowhereTCPUDPConnection: ProxyConnection {
         guard begin else { return nil }
         defer { state.withLock { $0.receiveInProgress = false } }
         return try await withTaskCancellationHandler {
-            try await receivePacket()
+            try await receivePackets(upTo: limit)
         } onCancel: {
             self.cancel()
         }
     }
 
-    private func receivePacket() async throws -> Data? {
+    private func receivePackets(upTo limit: Int) async throws -> [Data]? {
         while true {
             try Task.checkCancellation()
-            let step = state.withLock { state in
-                state.closed ? .end : nextPacketStep(&state.framing)
+            let packets: [Data]? = state.withLock { state in
+                guard !state.closed else { return nil }
+                var packets: [Data] = []
+                while packets.count < limit, let packet = nextPacket(&state.framing) {
+                    packets.append(packet)
+                }
+                return packets
             }
-            switch step {
-            case .deliver(let packet):
-                return packet
-            case .end:
+            guard let packets else { return nil }
+            if !packets.isEmpty { return packets }
+            let data = try await inner.receive()
+            guard let data else {
+                let truncated = state.withLock {
+                    $0.framing.buffer.count - $0.framing.bufferOffset != 0
+                }
+                cancel()
+                if truncated {
+                    throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Truncated UoT packet"))
+                }
                 return nil
-            case .needMore:
-                let data = try await inner.receive()
-                guard let data else {
-                    let truncated = state.withLock {
-                        $0.framing.buffer.count - $0.framing.bufferOffset != 0
-                    }
-                    cancel()
-                    if truncated {
-                        throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Truncated UoT packet"))
-                    }
-                    return nil
-                }
-                if data.isEmpty { continue }
-                state.withLock {
-                    if !$0.closed { refill(&$0.framing, with: data) }
-                }
+            }
+            if data.isEmpty { continue }
+            state.withLock {
+                if !$0.closed { refill(&$0.framing, with: data) }
             }
         }
     }

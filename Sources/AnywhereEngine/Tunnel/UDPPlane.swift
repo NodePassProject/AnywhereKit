@@ -840,13 +840,14 @@ package actor UDPPlane {
             do {
                 let connection = try await ready.value
                 var received = 0
-                while let data = try await connection.receiveRaw() {
+                while let packets = try await connection.receiveDatagrams(upTo: TunnelConstants.udpReceiveBatchLimit) {
                     guard !Task.isCancelled else { return }
-                    if let datagram = NowhereProtocol.decodeDatagram(data) {
-                        await self?.receiveNowhere(datagram, key: key, id: id)
+                    let datagrams = packets.compactMap { NowhereProtocol.decodeDatagram($0) }
+                    if !datagrams.isEmpty {
+                        await self?.receiveNowhere(datagrams, key: key, id: id)
                     }
-                    received += 1
-                    if received == 32 {
+                    received += packets.count
+                    if received >= TunnelConstants.udpReceiveBatchLimit {
                         received = 0
                         await Task.yield()
                     }
@@ -908,50 +909,65 @@ package actor UDPPlane {
     }
 
     private func receiveNowhere(
-        _ datagram: (source: NowhereProtocol.Target, payload: Data),
+        _ datagrams: [(source: NowhereProtocol.Target, payload: Data)],
         key: NowhereSocketKey,
         id: UUID
     ) async {
         guard let socket = nowhereSockets[key], socket.id == id else { return }
+        var runs: [(flow: UDPFlow, source: NowhereProtocol.Target, sender: IPEndpoint, payloads: [Data])] = []
+        for datagram in datagrams {
+            if let last = runs.indices.last, runs[last].source == datagram.source {
+                runs[last].payloads.append(datagram.payload)
+                continue
+            }
+            guard let (sender, forwardsUnmatched) = nowhereSender(of: datagram.source, key: key) else { continue }
+            if let flow = socket.flows[sender], isLiveNowhereFlow(flow) {
+                runs.append((flow, datagram.source, sender, [datagram.payload]))
+            } else if forwardsUnmatched, socket.flows.values.contains(where: { isLiveNowhereFlow($0) }),
+                      stack.writeDownlinkUDP(datagram.payload, from: sender, to: key.source) != .dropped {
+                nowhereSockets[key]?.unmatchedReplyDeadline = MonotonicClock.now + TunnelConstants.udpIdleTimeoutUnreplied
+                socket.meter.addBytesIn(datagram.payload.count)
+            }
+        }
+        for run in runs {
+            await run.flow.receiveNowhere(run.payloads, source: run.sender)
+        }
+    }
+
+    private func nowhereSender(
+        of source: NowhereProtocol.Target,
+        key: NowhereSocketKey
+    ) -> (sender: IPEndpoint, forwardsUnmatched: Bool)? {
         var sender = key.source
-        sender.port = datagram.source.port
-        let forwardsUnmatched: Bool
+        sender.port = source.port
         switch key.replyAddress {
         case .dns(let destination, let upstream):
-            guard upstream.acceptsSource(datagram.source) else { return }
-            sender = destination
-            forwardsUnmatched = false
+            guard upstream.acceptsSource(source) else { return nil }
+            return (destination, false)
         case .translated(let address, let host):
-            if case .domain(let sourceHost, _) = datagram.source, sourceHost != host { fallthrough }
+            if case .domain(let sourceHost, _) = source, sourceHost != host { fallthrough }
             sender.address = address
-            forwardsUnmatched = true
+            return (sender, true)
         case .original:
             let isIPv6 = key.source.address.isIPv6
-            var source = datagram.source
+            var resolved = source
+            var forwardsUnmatched = true
             if case .domain(let host, _) = source {
                 guard let address = DNSResolver.localRequests.uniqueCachedIP(for: host, family: isIPv6 ? .ipv6 : .ipv4),
-                      let target = try? NowhereProtocol.Target(host: address, port: sender.port) else { return }
-                source = target
+                      let target = try? NowhereProtocol.Target(host: address, port: sender.port) else { return nil }
+                resolved = target
                 forwardsUnmatched = false
-            } else {
-                forwardsUnmatched = true
             }
             let bytes: [UInt8]
-            switch source {
+            switch resolved {
             case .ipv4(let address, _), .ipv6(let address, _): bytes = address
-            case .domain: return
+            case .domain: return nil
             }
-            guard bytes.count == key.source.address.byteCount else { return }
+            guard bytes.count == key.source.address.byteCount else { return nil }
             sender.address = bytes.withUnsafeBytes {
                 IPAddress(bytes: $0.baseAddress!, isIPv6: isIPv6)
             }
-        }
-        if let flow = socket.flows[sender], isLiveNowhereFlow(flow) {
-            await flow.receiveNowhere(datagram.payload, source: sender)
-        } else if forwardsUnmatched, socket.flows.values.contains(where: { isLiveNowhereFlow($0) }),
-                  stack.writeDownlinkUDP(datagram.payload, from: sender, to: key.source) != .dropped {
-            nowhereSockets[key]?.unmatchedReplyDeadline = MonotonicClock.now + TunnelConstants.udpIdleTimeoutUnreplied
-            socket.meter.addBytesIn(datagram.payload.count)
+            return (sender, forwardsUnmatched)
         }
     }
 

@@ -9,7 +9,7 @@ import Foundation
 import Synchronization
 import AnywhereQUIC
 
-package nonisolated final class QUICConnection: Sendable {
+package nonisolated final class QUICConnection: Sendable, DeadlineSource {
     package enum StreamTerminationCause: Sendable { case closed, reset }
     package struct Handlers: Sendable {
         package var streamData: (@Sendable (Int64, Data, Bool) -> Void)?
@@ -64,7 +64,13 @@ package nonisolated final class QUICConnection: Sendable {
             queue: executor.queue
         )
         state.update { $0.owner = self }
+        let coarse = TickScheduler.shared.register(self)
+        state.update { $0.coarseRegistration = coarse }
     }
+
+    package func nextDeadline() -> Deadline? { update { $0.coarseDeadline() } }
+
+    package func fire(now: MonotonicClock.Instant) { update { $0.coarseTimerFired() } }
 
     package func update<T: Sendable>(_ body: (QUICConnectionCore) -> T) -> T { state.update(body) }
 

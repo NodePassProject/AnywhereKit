@@ -42,6 +42,23 @@ extension TunnelStack {
     }
 
     package nonisolated func writeDownlinkUDP(
+        _ payloads: [Data],
+        from source: IPEndpoint,
+        to destination: IPEndpoint
+    ) -> (count: Int, byteCount: Int, admission: DownlinkAdmission) {
+        var packets: [OutboundPacket] = []
+        packets.reserveCapacity(payloads.count)
+        var byteCount = 0
+        for payload in payloads {
+            guard let packet = OutboundPacket(datagram: payload, from: source, to: destination) else { continue }
+            packets.append(packet)
+            byteCount += payload.count
+        }
+        guard !packets.isEmpty else { return (0, 0, .accepted) }
+        return (packets.count, byteCount, enqueueDownlink(count: packets.count) { $0.append(contentsOf: packets) })
+    }
+
+    package nonisolated func writeDownlinkUDP(
         upTo limit: Int,
         from source: IPEndpoint,
         to destination: IPEndpoint,

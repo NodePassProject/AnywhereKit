@@ -168,6 +168,11 @@ package nonisolated final class MeteredProxyConnection: ProxyConnection {
     
     package func receive() async throws -> Data? { note(try await inner.receive()) }
     package func receiveRaw() async throws -> Data? { note(try await inner.receiveRaw()) }
+    package func receiveDatagrams(upTo limit: Int) async throws -> [Data]? {
+        let datagrams = try await inner.receiveDatagrams(upTo: limit)
+        if let datagrams, datagrams.contains(where: { !$0.isEmpty }) { attempt.notePayload() }
+        return datagrams
+    }
     package func receiveDirectRaw() async throws -> Data? { note(try await inner.receiveDirectRaw()) }
     
     package func cancel() { inner.cancel() }

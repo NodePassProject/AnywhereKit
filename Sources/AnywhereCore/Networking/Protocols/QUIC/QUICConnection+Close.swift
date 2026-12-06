@@ -24,7 +24,9 @@ extension QUICConnectionCore {
         }
         self.retransmitTimer?.cancel()
         self.retransmitTimer = nil
-        self.cancelCoarseTimer()
+        self.coarseRegistration?.cancel()
+        self.coarseRegistration = nil
+        self.coarseExpiry = nil
         self.usesBrutalCC = false
         self.engine = nil
         self.transportSealContinuation?.finish()

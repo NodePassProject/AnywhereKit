@@ -138,7 +138,9 @@ package nonisolated final class QUICConnectionCore: QUICPublishingState {
 
     package var retransmitTimer: BridgeDeadlineTimer?
 
-    package var coarseTimerToken: DeadlineToken?
+    package var coarseRegistration: DeadlineRegistration?
+    package var coarseExpiry: UInt64?
+    package var coarseQueuedExpiry = UInt64.max
 
     package static let coarseTimeoutHorizon: UInt64 = 5_000_000_000
     package static let receiveDelayDivisor: UInt64 = 8
@@ -322,7 +324,7 @@ package nonisolated final class QUICConnectionCore: QUICPublishingState {
     deinit {
         rootTask?.cancel()
         retransmitTimer?.cancel()
-        coarseTimerToken?.cancel()
+        coarseRegistration?.cancel()
     }
 
     package var armedExpiry = UInt64.max

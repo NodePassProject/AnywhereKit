@@ -30,7 +30,7 @@ package nonisolated final class NowhereUDPBudgetReservation: Sendable {
     deinit { release(units) }
 }
 
-package nonisolated final class NowhereSession: Sendable {
+package nonisolated final class NowhereSession: Sendable, DeadlineSource {
 
     private enum Phase: PhaseTransitionable {
         case idle, connecting, authenticating, ready, closed
@@ -78,7 +78,7 @@ package nonisolated final class NowhereSession: Sendable {
     }
 
     private struct ReassemblySlot {
-        let createdAt: ContinuousClock.Instant
+        let createdAt: MonotonicClock.Instant
         let fragmentCount: UInt8
         let totalLength: UInt16
         var fragments: [Data?]
@@ -114,8 +114,8 @@ package nonisolated final class NowhereSession: Sendable {
         var udpRoutes: [UInt32: UDPRoute] = [:]
         var udpControlStreams: [Int64: NowhereUDPConnection] = [:]
         var reassembly: [ReassemblyKey: ReassemblySlot] = [:]
-        var reassemblyExpiry: DeadlineToken?
-        var reassemblyExpiryAt: ContinuousClock.Instant?
+        var reassemblySweep: DeadlineRegistration?
+        var reassemblySweepQueued = false
 
         var idleClose: DeadlineToken?
         var idleGeneration: UInt64 = 0
@@ -212,6 +212,8 @@ package nonisolated final class NowhereSession: Sendable {
     }
 
     private func startConnection() {
+        let sweep = TickScheduler.shared.register(self)
+        state.withLock { $0.reassemblySweep = sweep }
         quic.handlers.withLock { handlers in
             handlers.connectionClosed = { [weak self] error in
                 self?.failSession(error)
@@ -351,24 +353,27 @@ package nonisolated final class NowhereSession: Sendable {
         guard let message = NowhereProtocol.decodeUDPDatagram(data) else { return }
 
         enum Deliver { case datagram(NowhereQueuedDatagram); case flowClose; case none }
-        let (connection, deliver): (NowhereUDPConnection?, Deliver) = state.withLock { session in
-            guard let route = session.udpRoutes[message.flowID], route.phase == .active else { return (nil, .none) }
+        let (connection, deliver, sweep): (NowhereUDPConnection?, Deliver, DeadlineRegistration?) = state.withLock { session in
+            guard let route = session.udpRoutes[message.flowID], route.phase == .active else { return (nil, .none, nil) }
             switch message.type {
             case .data:
-                guard let reservation = reserveUDPBudget(message.payload.count) else { return (nil, .none) }
+                guard let reservation = reserveUDPBudget(message.payload.count) else { return (nil, .none, nil) }
                 return (route.connection, .datagram(
                     NowhereQueuedDatagram(payload: message.payload, reservation: reservation)
-                ))
+                ), nil)
             case .fragment:
-                if let queued = acceptFragment(message, &session) {
-                    return (route.connection, .datagram(queued))
+                let queued = acceptFragment(message, &session)
+                let sweep = armReassemblySweep(&session)
+                if let queued {
+                    return (route.connection, .datagram(queued), sweep)
                 }
-                return (nil, .none)
+                return (nil, .none, sweep)
             case .close:
                 removeReassembly(flowID: message.flowID, &session)
-                return (route.connection, .flowClose)
+                return (route.connection, .flowClose, nil)
             }
         }
+        sweep?.poke()
 
         switch deliver {
         case .datagram(let queued):
@@ -400,22 +405,25 @@ package nonisolated final class NowhereSession: Sendable {
     }
 
     private func acceptFragment(_ message: NowhereProtocol.UDPMessage, _ session: inout State) -> NowhereQueuedDatagram? {
-        expireReassembly(now: .now, &session)
+        let now = MonotonicClock.instant
+        expireReassembly(now: now, &session)
         let key = ReassemblyKey(flowID: message.flowID, packetID: message.packetID)
         var slot: ReassemblySlot
         if let existing = session.reassembly[key] {
             guard existing.fragmentCount == message.fragmentCount,
                   existing.totalLength == message.totalLength else {
                 session.reassembly.removeValue(forKey: key)
-                scheduleReassemblyExpiry(&session)
                 return nil
             }
             slot = existing
         } else {
-            guard session.reassembly.count < Self.maxReassemblySlots,
-                  let reservation = reserveUDPBudget(Int(message.totalLength)) else { return nil }
+            if session.reassembly.count >= Self.maxReassemblySlots,
+               let oldest = session.reassembly.min(by: { $0.value.createdAt < $1.value.createdAt })?.key {
+                session.reassembly.removeValue(forKey: oldest)
+            }
+            guard let reservation = reserveUDPBudget(Int(message.totalLength)) else { return nil }
             slot = ReassemblySlot(
-                createdAt: .now,
+                createdAt: now,
                 fragmentCount: message.fragmentCount,
                 totalLength: message.totalLength,
                 fragments: Array(repeating: nil, count: Int(message.fragmentCount)),
@@ -426,12 +434,10 @@ package nonisolated final class NowhereSession: Sendable {
         let index = Int(message.fragmentID)
         if let duplicate = slot.fragments[index] {
             if duplicate != message.payload { session.reassembly.removeValue(forKey: key) }
-            scheduleReassemblyExpiry(&session)
             return nil
         }
         guard slot.receivedBytes + message.payload.count <= Int(slot.totalLength) else {
             session.reassembly.removeValue(forKey: key)
-            scheduleReassemblyExpiry(&session)
             return nil
         }
         slot.fragments[index] = message.payload
@@ -439,13 +445,11 @@ package nonisolated final class NowhereSession: Sendable {
         slot.receivedBytes += message.payload.count
         guard slot.received == Int(slot.fragmentCount) else {
             session.reassembly[key] = slot
-            scheduleReassemblyExpiry(&session)
             return nil
         }
 
         session.reassembly.removeValue(forKey: key)
         guard slot.receivedBytes == Int(slot.totalLength) else {
-            scheduleReassemblyExpiry(&session)
             return nil
         }
         var payload = Data(capacity: Int(slot.totalLength))
@@ -453,45 +457,38 @@ package nonisolated final class NowhereSession: Sendable {
             guard let fragment else { return nil }
             payload.append(fragment)
         }
-        scheduleReassemblyExpiry(&session)
         return NowhereQueuedDatagram(payload: payload, reservation: slot.reservation)
     }
 
     private func removeReassembly(flowID: UInt32, _ session: inout State) {
         session.reassembly = session.reassembly.filter { $0.key.flowID != flowID }
-        scheduleReassemblyExpiry(&session)
     }
 
-    private func expireReassembly(now: ContinuousClock.Instant, _ session: inout State) {
+    private func expireReassembly(now: MonotonicClock.Instant, _ session: inout State) {
         session.reassembly = session.reassembly.filter {
             $0.value.createdAt.duration(to: now) <= Self.reassemblyTTL
         }
     }
 
-    private func scheduleReassemblyExpiry(_ session: inout State) {
-        guard let earliest = session.reassembly.values.map(\.createdAt).min() else {
-            session.reassemblyExpiry?.cancel()
-            session.reassemblyExpiry = nil
-            session.reassemblyExpiryAt = nil
-            return
-        }
-        let deadline = earliest.advanced(by: Self.reassemblyTTL)
-        if session.reassemblyExpiry != nil, session.reassemblyExpiryAt == deadline { return }
-        session.reassemblyExpiry?.cancel()
-        session.reassemblyExpiryAt = deadline
-        session.reassemblyExpiry = TickScheduler.shared.schedule(
-            in: ContinuousClock.now.duration(to: deadline),
-            precision: .relaxed
-        ) { [weak self] in self?.expireAndRescheduleReassembly() }
+    private func armReassemblySweep(_ session: inout State) -> DeadlineRegistration? {
+        guard !session.reassembly.isEmpty, !session.reassemblySweepQueued,
+              let sweep = session.reassemblySweep else { return nil }
+        session.reassemblySweepQueued = true
+        return sweep
     }
 
-    private func expireAndRescheduleReassembly() {
+    package func nextDeadline() -> Deadline? {
         state.withLock { session in
-            session.reassemblyExpiry = nil
-            session.reassemblyExpiryAt = nil
-            expireReassembly(now: .now, &session)
-            scheduleReassemblyExpiry(&session)
+            let deadline = session.reassembly.values.map(\.createdAt).min().map {
+                Deadline(at: $0.advanced(by: Self.reassemblyTTL), precision: .relaxed)
+            }
+            session.reassemblySweepQueued = deadline != nil
+            return deadline
         }
+    }
+
+    package func fire(now: MonotonicClock.Instant) {
+        state.withLock { expireReassembly(now: now, &$0) }
     }
 
     // MARK: - Stream open
@@ -816,7 +813,7 @@ package nonisolated final class NowhereSession: Sendable {
             var udp: [NowhereUDPConnection]
             var openWaiters: [StreamOpenWaiter]
             var idleClose: DeadlineToken?
-            var reassemblyExpiry: DeadlineToken?
+            var reassemblySweep: DeadlineRegistration?
             var drainDeadline: DeadlineToken?
             var authenticationDeadline: DeadlineToken?
             var onClose: (@Sendable () -> Void)?
@@ -836,7 +833,7 @@ package nonisolated final class NowhereSession: Sendable {
                 udp: session.udpRoutes.values.map(\.connection),
                 openWaiters: session.streamOpenWaiters,
                 idleClose: session.idleClose,
-                reassemblyExpiry: session.reassemblyExpiry,
+                reassemblySweep: session.reassemblySweep,
                 drainDeadline: session.drainDeadline,
                 authenticationDeadline: session.authenticationDeadline,
                 onClose: session.onClose
@@ -844,8 +841,7 @@ package nonisolated final class NowhereSession: Sendable {
             session.idleClose = nil
             session.drainDeadline = nil
             session.authenticationDeadline = nil
-            session.reassemblyExpiry = nil
-            session.reassemblyExpiryAt = nil
+            session.reassemblySweep = nil
             session.tcpStreams.removeAll()
             session.udpRoutes.removeAll()
             session.reassembly.removeAll()
@@ -857,7 +853,7 @@ package nonisolated final class NowhereSession: Sendable {
         guard let teardown else { return }
 
         teardown.idleClose?.cancel()
-        teardown.reassemblyExpiry?.cancel()
+        teardown.reassemblySweep?.cancel()
         teardown.drainDeadline?.cancel()
         teardown.authenticationDeadline?.cancel()
         quic.handlers.withLock { $0.bidiCredit = nil }

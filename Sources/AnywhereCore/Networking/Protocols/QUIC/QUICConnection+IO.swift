@@ -143,19 +143,16 @@ extension QUICConnectionCore {
         let expiry = engine.nextTimeout?.nanoseconds ?? UInt64.max
         guard expiry < armedExpiry else { return }
         armedExpiry = expiry
-        cancelCoarseTimer()
         let now = currentTimestamp().nanoseconds
         let remaining = expiry > now ? expiry - now : 0
         if remaining >= Self.coarseTimeoutHorizon {
-            coarseTimerToken = TickScheduler.shared.schedule(
-                Deadline(at: MonotonicClock.Instant(nanoseconds: expiry), precision: .relaxed)
-            ) { [weak owner] in
-                owner?.update { core in
-                    core.coarseTimerToken = nil
-                    core.handleTimerFired()
-                }
+            coarseExpiry = expiry
+            if expiry < coarseQueuedExpiry, let coarseRegistration {
+                coarseQueuedExpiry = expiry
+                publish { coarseRegistration.poke() }
             }
         } else {
+            coarseExpiry = nil
             retransmitTimer.arm(
                 at: MonotonicClock.Instant(nanoseconds: expiry),
                 precision: remaining >= Self.promptTimeoutHorizon ? .prompt : .exact
@@ -163,8 +160,15 @@ extension QUICConnectionCore {
         }
     }
 
-    package func cancelCoarseTimer() {
-        coarseTimerToken?.cancel()
-        coarseTimerToken = nil
+    package func coarseDeadline() -> Deadline? {
+        guard phase != .closed else { return nil }
+        coarseQueuedExpiry = coarseExpiry ?? UInt64.max
+        return coarseExpiry.map { Deadline(at: MonotonicClock.Instant(nanoseconds: $0), precision: .relaxed) }
+    }
+
+    package func coarseTimerFired() {
+        guard coarseExpiry != nil else { return }
+        coarseExpiry = nil
+        handleTimerFired()
     }
 }

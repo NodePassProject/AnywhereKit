@@ -449,9 +449,10 @@ package actor UDPFlow {
         await receiveClosed(operation: "Receive", error: error)
     }
 
-    package func receiveNowhere(_ data: Data, source: IPEndpoint) {
-        guard phase == .established else { return }
-        handleProxyData(data, from: source)
+    package func receiveNowhere(_ payloads: [Data], source: IPEndpoint) {
+        guard phase == .established, let stack else { return }
+        let written = stack.writeDownlinkUDP(payloads, from: source, to: flowKey.source)
+        if written.count > 0 { noteDownlink(written.admission, count: written.count, byteCount: written.byteCount) }
     }
 
     private func establish(_ newOutbound: Outbound) -> Bool {
@@ -637,9 +638,9 @@ package actor UDPFlow {
 
     // MARK: - Downlink
 
-    private func handleProxyData(_ data: Data, from source: IPEndpoint? = nil) {
+    private func handleProxyData(_ data: Data) {
         guard phase != .closed, let stack else { return }
-        let admission = stack.writeDownlinkUDP(data, from: source ?? flowKey.destination, to: flowKey.source)
+        let admission = stack.writeDownlinkUDP(data, from: flowKey.destination, to: flowKey.source)
         noteDownlink(admission, count: 1, byteCount: data.count)
     }
 
