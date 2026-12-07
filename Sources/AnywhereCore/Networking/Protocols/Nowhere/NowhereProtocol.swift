@@ -211,7 +211,35 @@ package nonisolated enum NowhereProtocol {
         return output
     }
 
+    package struct DatagramRun {
+        package let source: Target
+        package var payloads: [Data]
+    }
+
     package static func decodeDatagram(_ data: Data) -> (source: Target, payload: Data)? {
+        guard let end = datagramHeaderEnd(data),
+              let source = decodeSource(data[data.startIndex..<end]) else { return nil }
+        return (source, Data(data[end...]))
+    }
+
+    package static func decodeDatagramRuns(_ packets: [Data]) -> [DatagramRun] {
+        var runs: [DatagramRun] = []
+        var header = Data()
+        for packet in packets {
+            guard let end = datagramHeaderEnd(packet) else { continue }
+            let address = packet[packet.startIndex..<end]
+            if !runs.isEmpty, address == header {
+                runs[runs.count - 1].payloads.append(packet[end...])
+                continue
+            }
+            guard let source = decodeSource(address) else { continue }
+            runs.append(DatagramRun(source: source, payloads: [packet[end...]]))
+            header = address
+        }
+        return runs
+    }
+
+    private static func datagramHeaderEnd(_ data: Data) -> Int? {
         guard let type = data.first, data.count <= maxUDPPacketSize else { return nil }
         let start = data.startIndex
         let end: Int
@@ -224,19 +252,23 @@ package nonisolated enum NowhereProtocol {
         default: return nil
         }
         guard end <= data.endIndex else { return nil }
-        let port = UInt16(data[end - 2]) << 8 | UInt16(data[end - 1])
+        return end
+    }
+
+    private static func decodeSource(_ header: Data) -> Target? {
+        let start = header.startIndex
+        let end = header.endIndex
+        let port = UInt16(header[end - 2]) << 8 | UInt16(header[end - 1])
         guard port != 0 else { return nil }
-        let source: Target
-        switch type {
-        case 1: source = .ipv4(Array(data[(start + 1)..<(end - 2)]), port)
-        case 4: source = .ipv6(Array(data[(start + 1)..<(end - 2)]), port)
+        switch header[start] {
+        case 1: return .ipv4(Array(header[(start + 1)..<(end - 2)]), port)
+        case 4: return .ipv6(Array(header[(start + 1)..<(end - 2)]), port)
         default:
-            let bytes = data[(start + 2)..<(end - 2)]
+            let bytes = header[(start + 2)..<(end - 2)]
             guard let host = String(bytes: bytes, encoding: .ascii),
                   (try? Target.validateDomain(host)) != nil else { return nil }
-            source = .domain(host.lowercased(), port)
+            return .domain(host.lowercased(), port)
         }
-        return (source, Data(data[end...]))
     }
 
     package static func udpFlowID(streamID: Int64) throws -> UInt32 {
@@ -367,7 +399,7 @@ package nonisolated enum NowhereProtocol {
         let length = Int(data.uint16(at: offset))
         guard length <= data.count - offset - 2 else { return nil }
         let start = data.startIndex + offset + 2
-        return (Data(data[start..<(start + length)]), 2 + length)
+        return (data[start..<(start + length)], 2 + length)
     }
 }
 

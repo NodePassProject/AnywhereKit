@@ -79,7 +79,8 @@ package actor UDPPlane {
         case done(serverName: String?)
     }
 
-    private var nowhereSockets: [NowhereSocketKey: NowhereSocket] = [:]
+    private var nowhereSockets: [UUID: NowhereSocket] = [:]
+    private var nowhereSocketIDs: [NowhereSocketKey: UUID] = [:]
     private var nowhereSendBytes = 0
 
     fileprivate enum NowhereReplyAddress: Hashable {
@@ -96,17 +97,16 @@ package actor UDPPlane {
     }
 
     package struct NowhereRegistration {
-        fileprivate let key: NowhereSocketKey
         fileprivate let id: UUID
         fileprivate let target: NowhereProtocol.Target
         package let ready: Task<ProxyConnection, Error>
     }
 
     private struct NowhereSocket {
+        let key: NowhereSocketKey
         let ready: Task<ProxyConnection, Error>
         let reader: Task<Void, Never>
         let client: ProxyClient
-        let id: UUID
         let meter: TrafficMeter
         var flows: [IPEndpoint: UDPFlow]
         var unmatchedReplyDeadline: TimeInterval = -.infinity
@@ -825,10 +825,10 @@ package actor UDPPlane {
             route: flow.trafficMeter.target,
             replyAddress: replyAddress
         )
-        if var socket = nowhereSockets[key] {
+        if let id = nowhereSocketIDs[key], var socket = nowhereSockets[id] {
             socket.flows[destination] = flow
-            nowhereSockets[key] = socket
-            return NowhereRegistration(key: key, id: socket.id, target: target, ready: socket.ready)
+            nowhereSockets[id] = socket
+            return NowhereRegistration(id: id, target: target, ready: socket.ready)
         }
         let client = ProxyClient(
             configuration: flow.configuration,
@@ -842,9 +842,9 @@ package actor UDPPlane {
                 var received = 0
                 while let packets = try await connection.receiveDatagrams(upTo: TunnelConstants.udpReceiveBatchLimit) {
                     guard !Task.isCancelled else { return }
-                    let datagrams = packets.compactMap { NowhereProtocol.decodeDatagram($0) }
-                    if !datagrams.isEmpty {
-                        await self?.receiveNowhere(datagrams, key: key, id: id)
+                    let runs = NowhereProtocol.decodeDatagramRuns(packets)
+                    if !runs.isEmpty {
+                        await self?.receiveNowhere(runs, id: id)
                     }
                     received += packets.count
                     if received >= TunnelConstants.udpReceiveBatchLimit {
@@ -852,22 +852,23 @@ package actor UDPPlane {
                         await Task.yield()
                     }
                 }
-                await self?.finishNowhere(key: key, id: id, error: nil)
+                await self?.finishNowhere(id: id, error: nil)
             } catch {
-                await self?.finishNowhere(key: key, id: id, error: error)
+                await self?.finishNowhere(id: id, error: error)
             }
         }
-        nowhereSockets[key] = NowhereSocket(
-            ready: ready, reader: reader, client: client, id: id,
+        nowhereSockets[id] = NowhereSocket(
+            key: key, ready: ready, reader: reader, client: client,
             meter: flow.trafficMeter,
             flows: [destination: flow]
         )
-        return NowhereRegistration(key: key, id: id, target: target, ready: ready)
+        nowhereSocketIDs[key] = id
+        return NowhereRegistration(id: id, target: target, ready: ready)
     }
 
     package func sendNowhere(_ batch: [Data], registration: NowhereRegistration, flow: UDPFlow) async throws {
         let connection = try await registration.ready.value
-        guard let socket = nowhereSockets[registration.key], socket.id == registration.id,
+        guard let socket = nowhereSockets[registration.id],
               socket.flows[flow.flowKey.destination] === flow else { return }
         let maxBytes = 4 * 1024 * 1024
         var packets: [Data] = []
@@ -887,50 +888,50 @@ package actor UDPPlane {
     }
 
     package func unregisterNowhere(_ registration: NowhereRegistration, flow: UDPFlow) {
-        let key = registration.key
-        guard var socket = nowhereSockets[key], socket.id == registration.id,
+        let id = registration.id
+        guard var socket = nowhereSockets[id],
               socket.flows[flow.flowKey.destination] === flow else { return }
         socket.flows.removeValue(forKey: flow.flowKey.destination)
         if socket.flows.isEmpty {
-            nowhereSockets.removeValue(forKey: key)
+            removeNowhereSocket(id)
             socket.cancel()
         } else {
-            nowhereSockets[key] = socket
+            nowhereSockets[id] = socket
         }
     }
 
-    private func finishNowhere(key: NowhereSocketKey, id: UUID, error: Error?) async {
-        guard let socket = nowhereSockets[key], socket.id == id else { return }
-        nowhereSockets.removeValue(forKey: key)
+    private func finishNowhere(id: UUID, error: Error?) async {
+        guard let socket = removeNowhereSocket(id) else { return }
         await socket.client.cancel()
         for flow in socket.flows.values {
             await flow.nowhereSocketClosed(error: error)
         }
     }
 
-    private func receiveNowhere(
-        _ datagrams: [(source: NowhereProtocol.Target, payload: Data)],
-        key: NowhereSocketKey,
-        id: UUID
-    ) async {
-        guard let socket = nowhereSockets[key], socket.id == id else { return }
-        var runs: [(flow: UDPFlow, source: NowhereProtocol.Target, sender: IPEndpoint, payloads: [Data])] = []
-        for datagram in datagrams {
-            if let last = runs.indices.last, runs[last].source == datagram.source {
-                runs[last].payloads.append(datagram.payload)
-                continue
-            }
-            guard let (sender, forwardsUnmatched) = nowhereSender(of: datagram.source, key: key) else { continue }
+    @discardableResult
+    private func removeNowhereSocket(_ id: UUID) -> NowhereSocket? {
+        guard let socket = nowhereSockets.removeValue(forKey: id) else { return nil }
+        nowhereSocketIDs.removeValue(forKey: socket.key)
+        return socket
+    }
+
+    private func receiveNowhere(_ runs: [NowhereProtocol.DatagramRun], id: UUID) async {
+        guard let socket = nowhereSockets[id] else { return }
+        var deliveries: [(flow: UDPFlow, sender: IPEndpoint, payloads: [Data])] = []
+        for run in runs {
+            guard let (sender, forwardsUnmatched) = nowhereSender(of: run.source, key: socket.key) else { continue }
             if let flow = socket.flows[sender], isLiveNowhereFlow(flow) {
-                runs.append((flow, datagram.source, sender, [datagram.payload]))
-            } else if forwardsUnmatched, socket.flows.values.contains(where: { isLiveNowhereFlow($0) }),
-                      stack.writeDownlinkUDP(datagram.payload, from: sender, to: key.source) != .dropped {
-                nowhereSockets[key]?.unmatchedReplyDeadline = MonotonicClock.now + TunnelConstants.udpIdleTimeoutUnreplied
-                socket.meter.addBytesIn(datagram.payload.count)
+                deliveries.append((flow, sender, run.payloads))
+            } else if forwardsUnmatched, socket.flows.values.contains(where: { isLiveNowhereFlow($0) }) {
+                for payload in run.payloads {
+                    guard stack.writeDownlinkUDP(payload, from: sender, to: socket.key.source) != .dropped else { continue }
+                    nowhereSockets[id]?.unmatchedReplyDeadline = MonotonicClock.now + TunnelConstants.udpIdleTimeoutUnreplied
+                    socket.meter.addBytesIn(payload.count)
+                }
             }
         }
-        for run in runs {
-            await run.flow.receiveNowhere(run.payloads, source: run.sender)
+        for delivery in deliveries {
+            await delivery.flow.receiveNowhere(delivery.payloads, source: delivery.sender)
         }
     }
 
@@ -1242,6 +1243,7 @@ package actor UDPPlane {
         purgeShadowsocksUDPSessions()
         let sockets = nowhereSockets.values
         nowhereSockets.removeAll()
+        nowhereSocketIDs.removeAll()
         for socket in sockets { socket.cancel() }
         pendingResolutions.removeAll()
         pendingProcessLookups.removeAll()
