@@ -316,39 +316,12 @@ package nonisolated final class QUICDatagramEngine: Sendable {
     private final class Receiver: Sendable {
         private static let capacity = 65536
         private static let batch = 64
-        private static let bulkDatagram = 1024
-        private static let burstGap: UInt64 = 250_000
-        private static let initialPollInterval: UInt64 = 250_000
-        private static let minimumPollInterval: UInt64 = 62_500
-        private static let maximumPollInterval: UInt64 = 1_000_000
-        private static let sparsePoll = 4
-        private static let densePoll = 16
-        private static let productiveEpisode = 2
-        private static let minimumPenalty: UInt64 = 4_000_000
-        private static let maximumPenalty: UInt64 = 1_000_000_000
 
         private struct State {
             let base = UnsafeMutableRawPointer.allocate(byteCount: Receiver.capacity, alignment: 16)
             weak var socket: SocketReadinessBridge?
             var timer: BridgeDeadlineTimer?
-            var lastReadableAt: UInt64 = 0
-            var pollInterval: UInt64 = 0
-            var delayBudget: UInt64 = 0
-            var productivePolls = 0
-            var penalty: UInt64 = 0
-            var suppressedUntil: UInt64 = 0
-
-            var pollLimit: UInt64 { min(delayBudget, Receiver.maximumPollInterval) }
-
-            mutating func endEpisode(at now: UInt64) {
-                pollInterval = 0
-                guard productivePolls < Receiver.productiveEpisode else {
-                    penalty = 0
-                    return
-                }
-                penalty = min(max(penalty * 2, Receiver.minimumPenalty), Receiver.maximumPenalty)
-                suppressedUntil = now &+ penalty
-            }
+            var coalescing = DatagramReceiveCoalescing()
         }
 
         private let descriptor: Int32
@@ -384,12 +357,12 @@ package nonisolated final class QUICDatagramEngine: Sendable {
         }
 
         func setDelayBudget(_ nanoseconds: UInt64) {
-            state.withLock { $0.delayBudget = nanoseconds }
+            state.withLock { $0.coalescing.budget = nanoseconds }
         }
 
         func stop() {
             state.withLock { state in
-                state.pollInterval = 0
+                state.coalescing.stop()
                 state.timer?.cancel()
                 state.timer = nil
             }
@@ -398,52 +371,26 @@ package nonisolated final class QUICDatagramEngine: Sendable {
         func handleReadable() {
             let drained = drain()
             state.withLock { state in
-                let now = MonotonicClock.nanoseconds
-                let burst = drained.bulk >= 2 || (drained.bulk == 1 && now &- state.lastReadableAt < Self.burstGap)
-                state.lastReadableAt = now
-                let limit = state.pollLimit
-                guard burst, state.pollInterval == 0, limit >= Self.minimumPollInterval, now >= state.suppressedUntil,
-                      let timer = state.timer, !terminated.isClaimed else { return }
-                state.pollInterval = min(Self.initialPollInterval, limit)
-                state.productivePolls = 0
+                guard let timer = state.timer, !terminated.isClaimed,
+                      let interval = state.coalescing.afterReadable(bulk: drained.bulk, at: MonotonicClock.nanoseconds)
+                else { return }
                 state.socket?.setReadInterest(false)
-                timer.schedule(afterNanoseconds: state.pollInterval)
+                timer.schedule(afterNanoseconds: interval)
             }
         }
 
         func handlePoll() {
-            guard state.withLock({ $0.pollInterval != 0 }), !terminated.isClaimed else { return }
+            guard state.withLock({ $0.coalescing.isPolling }), !terminated.isClaimed else { return }
             let received = drain().received
             state.withLock { state in
-                guard state.pollInterval != 0, let timer = state.timer, !terminated.isClaimed else { return }
-                let now = MonotonicClock.nanoseconds
-                state.lastReadableAt = now
-                if received >= 2 { state.productivePolls += 1 }
-                state.pollInterval = Self.nextPollInterval(
-                    after: received,
-                    current: state.pollInterval,
-                    limit: state.pollLimit
-                )
-                guard state.pollInterval != 0 else {
-                    state.endEpisode(at: now)
+                guard state.coalescing.isPolling, let timer = state.timer, !terminated.isClaimed else { return }
+                guard let interval = state.coalescing.afterPoll(received: received, at: MonotonicClock.nanoseconds) else {
                     timer.parkUntilRearmed()
                     state.socket?.setReadInterest(true)
                     return
                 }
-                timer.schedule(afterNanoseconds: received >= Self.batch ? 0 : state.pollInterval)
+                timer.schedule(afterNanoseconds: received >= Self.batch ? 0 : interval)
             }
-        }
-
-        private static func nextPollInterval(after received: Int, current: UInt64, limit: UInt64) -> UInt64 {
-            guard received > 0, limit >= minimumPollInterval else { return 0 }
-            var interval = current
-            if received >= densePoll {
-                interval = max(interval / 2, minimumPollInterval)
-            } else if received < sparsePoll {
-                guard received >= 2 || interval < limit else { return 0 }
-                interval *= 2
-            }
-            return min(interval, limit)
         }
 
         private func drain() -> (received: Int, bulk: Int) {
@@ -463,7 +410,7 @@ package nonisolated final class QUICDatagramEngine: Sendable {
                     break
                 }
                 received += 1
-                if count >= Self.bulkDatagram { bulk += 1 }
+                if count >= DatagramReceiveCoalescing.bulkDatagram { bulk += 1 }
                 guard count > 0 else { continue }
                 let content = Data(bytes: base, count: count)
                 if let obfuscator {

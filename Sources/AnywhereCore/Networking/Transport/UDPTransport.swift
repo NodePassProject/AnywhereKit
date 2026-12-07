@@ -177,9 +177,14 @@ package nonisolated final class UDPTransportEngine: Sendable {
     private struct State {
         var phase: Phase
         var pendingRead: CheckedContinuation<Void, any Error>?
+        var coalescing = DatagramReceiveCoalescing(budget: UDPTransportEngine.coalescingBudget)
+        var received = 0
+        var bulk = 0
+        var pollTimer: BridgeDeadlineTimer?
     }
 
     private static let droppedSendCodes: Set<Int32> = [EAGAIN, ENOBUFS]
+    private static let coalescingBudget: UInt64 = 250_000
 
     private let state: Mutex<State>
     private let queue = DispatchQueue(label: "com.argsment.Anywhere.UDPTransport", qos: .userInitiated)
@@ -241,6 +246,7 @@ package nonisolated final class UDPTransportEngine: Sendable {
             if case .closed = state.phase { return nil }
             if case .connected(let socket) = state.phase { socket.close() }
             state.phase = .closed
+            state.pollTimer?.cancel()
             let pending = state.pendingRead
             state.pendingRead = nil
             return pending
@@ -290,10 +296,25 @@ package nonisolated final class UDPTransportEngine: Sendable {
                 return AnywhereError.socketFailure(code, operation: .receive)
             case .connected(let socket):
                 state.pendingRead = continuation
-                socket.setReadInterest(true)
+                if !schedulePoll(&state) { socket.setReadInterest(true) }
                 return nil
             }
         }
+    }
+
+    private func schedulePoll(_ state: inout State) -> Bool {
+        let now = MonotonicClock.nanoseconds
+        let interval = state.coalescing.isPolling
+            ? state.coalescing.afterPoll(received: state.received, at: now)
+            : state.coalescing.afterReadable(bulk: state.bulk, at: now)
+        state.received = 0
+        state.bulk = 0
+        guard let interval else { return false }
+        if state.pollTimer == nil {
+            state.pollTimer = BridgeDeadlineTimer(queue: queue) { [weak self] in self?.handlePoll() }
+        }
+        state.pollTimer?.schedule(afterNanoseconds: interval)
+        return true
     }
 
     package func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int? {
@@ -311,7 +332,11 @@ package nonisolated final class UDPTransportEngine: Sendable {
                     message.msg_iovlen = 1
                     while true {
                         let count = recvmsg(socket.descriptor, &message, 0)
-                        if count > 0, message.msg_flags & MSG_TRUNC == 0 { return count }
+                        if count > 0, message.msg_flags & MSG_TRUNC == 0 {
+                            state.received += 1
+                            if count >= DatagramReceiveCoalescing.bulkDatagram { state.bulk += 1 }
+                            return count
+                        }
                         if count >= 0 { continue }
                         let code = errno
                         if code == EINTR { continue }
@@ -328,6 +353,7 @@ package nonisolated final class UDPTransportEngine: Sendable {
             guard case .connected(let socket) = state.phase else { return nil }
             socket.close()
             state.phase = .failed(EADDRNOTAVAIL)
+            state.pollTimer?.cancel()
             let pending = state.pendingRead
             state.pendingRead = nil
             return pending
@@ -339,6 +365,16 @@ package nonisolated final class UDPTransportEngine: Sendable {
         let pending: CheckedContinuation<Void, any Error>? = state.withLock { state in
             guard case .connected(let socket) = state.phase else { return nil }
             socket.setReadInterest(false)
+            let pending = state.pendingRead
+            state.pendingRead = nil
+            return pending
+        }
+        pending?.resume()
+    }
+
+    private func handlePoll() {
+        let pending: CheckedContinuation<Void, any Error>? = state.withLock { state in
+            guard case .connected = state.phase else { return nil }
             let pending = state.pendingRead
             state.pendingRead = nil
             return pending
