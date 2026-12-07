@@ -81,7 +81,6 @@ package actor UDPPlane {
 
     private var nowhereSockets: [UUID: NowhereSocket] = [:]
     private var nowhereSocketIDs: [NowhereSocketKey: UUID] = [:]
-    private var nowhereSendBytes = 0
 
     fileprivate enum NowhereReplyAddress: Hashable {
         case original
@@ -98,7 +97,7 @@ package actor UDPPlane {
 
     package struct NowhereRegistration {
         fileprivate let id: UUID
-        fileprivate let target: NowhereProtocol.Target
+        package let target: NowhereProtocol.Target
         package let ready: Task<ProxyConnection, Error>
     }
 
@@ -864,27 +863,6 @@ package actor UDPPlane {
         )
         nowhereSocketIDs[key] = id
         return NowhereRegistration(id: id, target: target, ready: ready)
-    }
-
-    package func sendNowhere(_ batch: [Data], registration: NowhereRegistration, flow: UDPFlow) async throws {
-        let connection = try await registration.ready.value
-        guard let socket = nowhereSockets[registration.id],
-              socket.flows[flow.flowKey.destination] === flow else { return }
-        let maxBytes = 4 * 1024 * 1024
-        var packets: [Data] = []
-        var bytes = 0
-        for payload in batch {
-            let size = registration.target.encodedLength + payload.count
-            guard size <= maxBytes - nowhereSendBytes - bytes,
-                  let packet = NowhereProtocol.encodeDatagram(to: registration.target, payload: payload) else { continue }
-            packets.append(packet)
-            bytes += size
-        }
-        guard !packets.isEmpty, !Task.isCancelled, !flow.isClosed else { return }
-        nowhereSendBytes += bytes
-        defer { nowhereSendBytes -= bytes }
-        let datagrams = packets
-        try await Task { try await connection.send(datagrams: datagrams) }.value
     }
 
     package func unregisterNowhere(_ registration: NowhereRegistration, flow: UDPFlow) {

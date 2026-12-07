@@ -231,6 +231,8 @@ package actor NowhereTCPConnection: ProxyConnection {
         let transport = try readyTransport()
         do {
             try await transport.send(data)
+        } catch let error as CancellationError {
+            throw error
         } catch {
             let resolved = terminalError(fallback: error)
             fail(resolved)
@@ -242,6 +244,8 @@ package actor NowhereTCPConnection: ProxyConnection {
         let transport = try readyTransport()
         do {
             try await transport.send(regions)
+        } catch let error as CancellationError {
+            throw error
         } catch {
             let resolved = terminalError(fallback: error)
             fail(resolved)

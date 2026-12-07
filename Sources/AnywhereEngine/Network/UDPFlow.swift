@@ -92,10 +92,12 @@ package actor UDPFlow {
         case direct(UDPTransport)
         case shadowsocks(session: ShadowsocksUDPSession, token: ShadowsocksUDPSession.Token)
         case multiplexer(any UDPMultiplexerStream)
-        case nowhere(UDPPlane.NowhereRegistration)
+        case nowhere(NowhereConnectedUDP)
         case proxy(ProxyConnection)
     }
     private var outbound: Outbound?
+
+    private var nowhereRegistration: UDPPlane.NowhereRegistration?
 
     private var sourcePortLease: UDPSourcePortTable.Lease?
 
@@ -376,9 +378,9 @@ package actor UDPFlow {
             }
         case .multiplexer(let stream):
             do { try await stream.send(datagrams: batch) } catch { noteTransientFailure("Send", error: error) }
-        case .nowhere(let registration):
+        case .nowhere(let connection):
             do {
-                try await plane?.sendNowhere(batch, registration: registration, flow: self)
+                try await connection.send(datagrams: batch)
             } catch {
                 noteTransientFailure("Send", error: error)
             }
@@ -429,14 +431,13 @@ package actor UDPFlow {
                 await plane.unregisterNowhere(registration, flow: self)
                 return
             }
-            let target = Outbound.nowhere(registration)
-            outbound = target
+            nowhereRegistration = registration
             let socket = try await registration.ready.value
             guard socket.isConnected else {
                 await closeAndRemove()
                 return
             }
-            _ = establish(target)
+            _ = establish(.nowhere(NowhereConnectedUDP(socket: socket, target: registration.target)))
         } catch {
             guard phase != .closed else { return }
             reportFailure("Connect", error: error)
@@ -716,6 +717,8 @@ package actor UDPFlow {
         outbound = nil
         let client = proxyClient
         proxyClient = nil
+        let registration = nowhereRegistration
+        nowhereRegistration = nil
         uplink.removeAll()
         ledger.releaseAll(flow: flowID)
         lastDatagram = nil
@@ -729,10 +732,11 @@ package actor UDPFlow {
             stream.close()
         case .proxy(let connection):
             connection.cancel()
-        case .nowhere(let registration):
-            if let plane { Task { await plane.unregisterNowhere(registration, flow: self) } }
-        case nil:
+        case .nowhere, nil:
             break
+        }
+        if let registration, let plane {
+            Task { await plane.unregisterNowhere(registration, flow: self) }
         }
         client?.cancel()
         sourcePortLease?.release()
