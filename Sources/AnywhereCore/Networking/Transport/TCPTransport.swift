@@ -653,15 +653,10 @@ package nonisolated final class TCPTransportEngine: Sendable {
         if state.coalescing.limitMeasuredAt == 0
             || now &- state.coalescing.limitMeasuredAt >= Self.coalescingLimitLifetime {
             let budget = SocketAddress.smoothedRoundTripNanoseconds(of: descriptor) / Self.roundTripDivisor
-            state.coalescing.limit = min(budget, Self.maximumCoalescingInterval)
+            state.coalescing.limit = min(max(budget, Self.minimumCoalescingInterval), Self.maximumCoalescingInterval)
             state.coalescing.limitMeasuredAt = now
         }
-        let limit = state.coalescing.limit
-        guard limit >= Self.minimumCoalescingInterval else {
-            state.coalescing.interval = 0
-            return false
-        }
-        state.coalescing.interval = min(max(state.coalescing.interval, Self.minimumCoalescingInterval), limit)
+        state.coalescing.interval = min(max(state.coalescing.interval, Self.minimumCoalescingInterval), state.coalescing.limit)
         if state.coalescing.timer == nil {
             state.coalescing.timer = BridgeDeadlineTimer(queue: queue) { [weak self] in
                 self?.handleCoalescedRead()
