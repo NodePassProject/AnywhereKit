@@ -23,6 +23,10 @@ package nonisolated final class DirectProxyConnection: ProxyConnection, Sendable
         try await transport.send(data)
     }
 
+    package func send(_ regions: ByteRegions) async throws {
+        try await transport.send(regions)
+    }
+
     package func receiveRaw() async throws -> Data? {
         switch try await transport.receive() {
         case .bytes(let data): return data

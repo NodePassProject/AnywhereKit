@@ -14,6 +14,7 @@ package nonisolated protocol ProxyConnection: AnyObject, Sendable {
     nonisolated var vectoredTransport: (any VectoredByteTransport)? { get }
     
     func send(_ data: Data) async throws
+    func send(_ regions: ByteRegions) async throws
     func send(datagrams: [Data]) async throws
     func receive() async throws -> Data?
     func receiveDatagrams(upTo limit: Int) async throws -> [Data]?
@@ -38,6 +39,10 @@ nonisolated extension ProxyConnection {
     
     package func send(_ data: Data) async throws {
         try await sendRaw(data)
+    }
+
+    package func send(_ regions: ByteRegions) async throws {
+        try await send(regions.joined())
     }
 
     package func send(datagrams: [Data]) async throws {

@@ -24,6 +24,10 @@ package nonisolated final class TLSProxyConnection: ProxyConnection {
         try await tlsConnection.send(data)
     }
 
+    package func send(_ regions: ByteRegions) async throws {
+        try await tlsConnection.send(regions)
+    }
+
     package func receiveRaw() async throws -> Data? {
         try await tlsConnection.receive()
     }

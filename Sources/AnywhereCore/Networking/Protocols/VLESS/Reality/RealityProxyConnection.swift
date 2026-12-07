@@ -24,6 +24,10 @@ package nonisolated final class RealityProxyConnection: ProxyConnection {
         try await realityConnection.send(data)
     }
 
+    package func send(_ regions: ByteRegions) async throws {
+        try await realityConnection.send(regions)
+    }
+
     package func receiveRaw() async throws -> Data? {
         do {
             return try await realityConnection.receive()

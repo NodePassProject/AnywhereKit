@@ -20,6 +20,10 @@ package nonisolated final class TLSByteTransport: ByteTransport, Sendable {
         try await tls.send(data)
     }
 
+    package func send(_ regions: ByteRegions) async throws {
+        try await tls.send(regions)
+    }
+
     package func receive() async throws -> TransportChunk {
         if let data = try await tls.receive(), !data.isEmpty {
             return .bytes(data)

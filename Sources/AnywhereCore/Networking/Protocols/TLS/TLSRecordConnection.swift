@@ -10,6 +10,11 @@ import CryptoKit
 import CommonCrypto
 import Synchronization
 
+private nonisolated protocol PlaintextCursor {
+    mutating func take(_ count: Int) -> Data
+    mutating func copy(_ count: Int, to destination: UnsafeMutableRawPointer)
+}
+
 package nonisolated final class TLSRecordConnection: Sendable {
 
     // MARK: Properties
@@ -285,10 +290,22 @@ package nonisolated final class TLSRecordConnection: Sendable {
     }
 
     package func send(contentsOf parts: [Data]) async throws {
-        let fitsOneRecord = parts.reduce(0) { $0 + $1.count } <= Self.maxRecordPlaintext
-        try await chainedSend(startingImmediately: fitsOneRecord) { [self] in
+        let byteCount = parts.reduce(0) { $0 + $1.count }
+        try await chainedSend(startingImmediately: byteCount <= Self.maxRecordPlaintext) { [self] in
             guard let connection else { throw AnywhereError.tls(.record(.connectionUnavailable)) }
-            let record = try buildTLSRecords(for: parts)
+            var cursor = PartsCursor(parts)
+            let record = try buildTLSRecords(byteCount: byteCount, from: &cursor)
+            try await connection.send(record)
+        }
+    }
+
+    package func send(_ regions: ByteRegions) async throws {
+        try await chainedSend(startingImmediately: regions.byteCount <= Self.maxRecordPlaintext) { [self] in
+            guard let connection else { throw AnywhereError.tls(.record(.connectionUnavailable)) }
+            var cursor = RegionCursor(regions.vectors)
+            let record = try withExtendedLifetime(regions) {
+                try buildTLSRecords(byteCount: regions.byteCount, from: &cursor)
+            }
             try await connection.send(record)
         }
     }
@@ -530,11 +547,10 @@ package nonisolated final class TLSRecordConnection: Sendable {
 
     // MARK: - TLS Record Crypto
 
-    private func buildTLSRecords(for parts: [Data]) throws -> Data {
-        var remaining = parts.reduce(0) { $0 + $1.count }
+    private func buildTLSRecords<Cursor: PlaintextCursor>(byteCount: Int, from cursor: inout Cursor) throws -> Data {
+        var remaining = byteCount
         let recordCount = max(1, (remaining + Self.maxRecordPlaintext - 1) / Self.maxRecordPlaintext)
         var records = Data(capacity: remaining + recordCount * Self.maxRecordOverhead)
-        var cursor = PlaintextCursor(parts)
         var innerPlaintext = tlsVersion >= 0x0304 ? Data(count: min(remaining, Self.maxRecordPlaintext) + 1) : Data()
         repeat {
             let length = min(remaining, Self.maxRecordPlaintext)
@@ -552,7 +568,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
         return records
     }
 
-    private struct PlaintextCursor {
+    private struct PartsCursor: PlaintextCursor {
         private let parts: [Data]
         private var index = 0
         private var offset: Int
@@ -605,6 +621,39 @@ package nonisolated final class TLSRecordConnection: Sendable {
             while index < parts.count, offset >= parts[index].endIndex {
                 index += 1
                 if index < parts.count { offset = parts[index].startIndex }
+            }
+        }
+    }
+
+    private struct RegionCursor: PlaintextCursor {
+        private let vectors: [iovec]
+        private var index = 0
+        private var offset = 0
+
+        init(_ vectors: [iovec]) {
+            self.vectors = vectors
+        }
+
+        mutating func take(_ count: Int) -> Data {
+            var data = Data(count: count)
+            if count > 0 {
+                data.withUnsafeMutableBytes { copy(count, to: $0.baseAddress!) }
+            }
+            return data
+        }
+
+        mutating func copy(_ count: Int, to destination: UnsafeMutableRawPointer) {
+            var copied = 0
+            while copied < count {
+                while offset >= vectors[index].iov_len {
+                    index += 1
+                    offset = 0
+                }
+                let vector = vectors[index]
+                let length = min(count - copied, vector.iov_len - offset)
+                (destination + copied).copyMemory(from: vector.iov_base! + offset, byteCount: length)
+                offset += length
+                copied += length
             }
         }
     }

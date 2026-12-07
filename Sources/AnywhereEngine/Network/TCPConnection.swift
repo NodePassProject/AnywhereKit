@@ -638,7 +638,6 @@ package actor TCPConnection: MITMSessionHost {
 
     @concurrent
     private nonisolated func runUploadRelay(_ connection: ProxyConnection, _ stream: AnywhereIP.Stream, context: RelayContext) async {
-        let vectored = connection.vectoredTransport
         while let batch = try? await uploadInbox.nextBatch() {
             var index = 0
             while index < batch.count {
@@ -649,14 +648,10 @@ package actor TCPConnection: MITMSessionHost {
                     end += 1
                 }
                 let chunks = batch[index..<end]
+                var vectors: [iovec] = []
+                for chunk in chunks { chunk.appendVectors(to: &vectors) }
                 do {
-                    if let vectored {
-                        var vectors: [iovec] = []
-                        for chunk in chunks { chunk.appendVectors(to: &vectors) }
-                        try await vectored.send(ByteRegions(vectors: vectors, owner: chunks))
-                    } else {
-                        try await connection.send(ReceivedChunk.join(chunks))
-                    }
+                    try await connection.send(ByteRegions(vectors: vectors, owner: chunks))
                 } catch {
                     await relayFailed("Send", error: error)
                     return

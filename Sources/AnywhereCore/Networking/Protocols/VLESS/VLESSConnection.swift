@@ -42,6 +42,10 @@ package nonisolated final class VLESSConnection: ProxyConnection {
         try await inner.sendRaw(data)
     }
 
+    package func send(_ regions: ByteRegions) async throws {
+        try await inner.send(regions)
+    }
+
     // MARK: - Receive (strip VLESS response header on first bytes)
 
     package func receiveRaw() async throws -> Data? {

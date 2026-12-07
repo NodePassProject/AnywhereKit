@@ -238,6 +238,17 @@ package actor NowhereTCPConnection: ProxyConnection {
         }
     }
 
+    package func send(_ regions: ByteRegions) async throws {
+        let transport = try readyTransport()
+        do {
+            try await transport.send(regions)
+        } catch {
+            let resolved = terminalError(fallback: error)
+            fail(resolved)
+            throw resolved
+        }
+    }
+
     package func receiveRaw() async throws -> Data? {
         try Task.checkCancellation()
         guard !receiveInProgress else {
