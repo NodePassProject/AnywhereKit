@@ -455,8 +455,9 @@ package nonisolated final class TCPTransportEngine: Sendable {
                 state.pendingRead = PendingRead(maxLength: maxLength, continuation: continuation)
                 return (nil, nil)
             case .connected(let socket):
-                if state.pendingRead == nil {
-                    switch Self.read(atMost: maxLength, from: socket.descriptor, onlyIfAvailable: true) {
+                let available = state.pendingRead == nil ? Self.availableBytes(socket.descriptor) : 0
+                if available >= Self.denseRead || (available > 0 && !isBursting(state, at: MonotonicClock.nanoseconds)) {
+                    switch Self.read(atMost: maxLength, available: available, from: socket.descriptor, onlyIfAvailable: true) {
                     case .content(let data, let available, let endOfStream):
                         noteRead(available, &state)
                         return (.success((data, available, endOfStream)), nil)
@@ -643,10 +644,14 @@ package nonisolated final class TCPTransportEngine: Sendable {
         state.coalescing.lastBulkReadAt = count >= Self.bulkRead ? MonotonicClock.nanoseconds : 0
     }
 
+    private func isBursting(_ state: State, at now: UInt64) -> Bool {
+        let last = state.coalescing.lastBulkReadAt
+        return last != 0 && now &- last < Self.burstGap && now >= state.coalescing.suppressedUntil
+    }
+
     private func deferRead(_ descriptor: Int32, _ state: inout State) -> Bool {
         let now = MonotonicClock.nanoseconds
-        let last = state.coalescing.lastBulkReadAt
-        guard last != 0, now &- last < Self.burstGap, now >= state.coalescing.suppressedUntil else {
+        guard isBursting(state, at: now) else {
             state.coalescing.interval = 0
             return false
         }
@@ -831,8 +836,15 @@ package nonisolated final class TCPTransportEngine: Sendable {
         }
     }
 
+    private static func availableBytes(_ descriptor: Int32) -> Int {
+        Int(SocketAddress.option(descriptor, SOL_SOCKET, SO_NREAD))
+    }
+
     private static func read(atMost maxLength: Int, from descriptor: Int32, onlyIfAvailable: Bool) -> ReadOutcome {
-        let available = Int(SocketAddress.option(descriptor, SOL_SOCKET, SO_NREAD))
+        read(atMost: maxLength, available: availableBytes(descriptor), from: descriptor, onlyIfAvailable: onlyIfAvailable)
+    }
+
+    private static func read(atMost maxLength: Int, available: Int, from descriptor: Int32, onlyIfAvailable: Bool) -> ReadOutcome {
         if available == 0, onlyIfAvailable { return .wouldBlock }
         if maxLength == 0 { return probe(descriptor, available: available) }
         let capacity = max(1, min(available, maxLength))
