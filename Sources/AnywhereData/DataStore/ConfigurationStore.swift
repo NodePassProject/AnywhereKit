@@ -131,7 +131,8 @@ package class ConfigurationStore {
         save()
     }
 
-    package func replaceConfigurations(for subscriptionId: UUID, with newConfigurations: [ProxyConfiguration]) {
+    @discardableResult
+    package func replaceConfigurations(for subscriptionId: UUID, with newConfigurations: [ProxyConfiguration]) -> [ProxyConfiguration] {
         let newIds = Set(newConfigurations.map { $0.id })
         let removed = configurations.filter { $0.subscriptionId == subscriptionId && !newIds.contains($0.id) }
         
@@ -160,6 +161,7 @@ package class ConfigurationStore {
         recordTombstones(removed)
         tombstones.removeAll { newIds.contains($0.id) }
         save()
+        return stamped
     }
     
     package func moveConfigurations(withIds ids: [UUID], fromOffsets source: IndexSet, toOffset destination: Int) {

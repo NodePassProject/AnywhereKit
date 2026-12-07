@@ -14,7 +14,8 @@ package struct SubscriptionOperations {
     package let configurationStore: ConfigurationStore
     package let reaction: StoreMutationReaction
 
-    package func add(_ subscription: Subscription, result: SubscriptionFetcher.Result) {
+    @discardableResult
+    package func add(_ subscription: Subscription, result: SubscriptionFetcher.Result) -> [ProxyConfiguration] {
         store.add(subscription)
         let stableIDs = AJSONParser.stableIDs(for: result.stableKeys, in: subscription.id)
         let tagged = result.configurations.map { configuration in
@@ -25,8 +26,9 @@ package struct SubscriptionOperations {
                 outbound: configuration.outbound
             )
         }
-        configurationStore.replaceConfigurations(for: subscription.id, with: tagged)
+        let stored = configurationStore.replaceConfigurations(for: subscription.id, with: tagged)
         reaction.run()
+        return stored
     }
     
     package func delete(_ subscription: Subscription) {
