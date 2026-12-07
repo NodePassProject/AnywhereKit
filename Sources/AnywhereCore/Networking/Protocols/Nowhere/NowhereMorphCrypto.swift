@@ -301,14 +301,6 @@ extension NowhereMorphCrypto {
             CCCryptorRelease(cryptor)
         }
 
-        package func apply(_ input: Data) throws -> Data {
-            var output = Data(count: input.count)
-            try input.withUnsafeBytes { source in
-                try output.withUnsafeMutableBytes { try apply(source, into: $0) }
-            }
-            return output
-        }
-
         func apply(_ input: UnsafeRawBufferPointer, into output: UnsafeMutableRawBufferPointer) throws {
             guard UInt64(input.count) <= Self.byteLimit - position else { throw Self.failure("stream limit exceeded") }
             if input.isEmpty { return }

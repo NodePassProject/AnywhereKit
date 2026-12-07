@@ -15,7 +15,7 @@ package nonisolated enum TransportChunk: Sendable {
 package nonisolated protocol ByteTransport: AnyObject, Sendable {
     nonisolated var isReady: Bool { get }
 
-    nonisolated func send(_ data: Data) async throws
+    nonisolated func send(_ data: consuming Data) async throws
     nonisolated func send(_ regions: ByteRegions) async throws
     nonisolated func receive() async throws -> TransportChunk
     nonisolated func cancel()

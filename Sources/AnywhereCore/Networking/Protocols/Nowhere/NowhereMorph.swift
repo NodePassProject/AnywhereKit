@@ -198,28 +198,6 @@ package nonisolated enum NowhereMorph {
         }
     }
 
-    package static func apply(_ input: Data, key: Data, nonce: Data, offset: UInt64) throws -> Data {
-        try validate(count: input.count, keyCount: key.count, nonceCount: nonce.count, offset: offset)
-        if input.isEmpty { return Data() }
-        var output = Data(count: input.count)
-        output.withUnsafeMutableBytes { destination in
-            input.withUnsafeBytes { source in
-                key.withUnsafeBytes { keyBytes in
-                    nonce.withUnsafeBytes { nonceBytes in
-                        NowhereMorphCrypto.xor(
-                            destination: destination,
-                            input: source,
-                            key: keyBytes,
-                            nonce: nonceBytes,
-                            offset: offset
-                        )
-                    }
-                }
-            }
-        }
-        return output
-    }
-
     package static func apply(
         _ input: UnsafeRawBufferPointer,
         into output: UnsafeMutableRawBufferPointer,
@@ -458,53 +436,50 @@ private nonisolated struct NowhereMorphRecordState {
     private var skipPayload = false
 
     mutating func apply(
-        _ data: Data, key: Data, nonce: Data, aes: NowhereMorphCrypto.AESCTR?, offset: UInt64, opening: Bool
-    ) throws -> Data {
+        _ buffer: UnsafeMutableRawBufferPointer,
+        key: UnsafeRawBufferPointer,
+        nonce: UnsafeRawBufferPointer,
+        aes: NowhereMorphCrypto.AESCTR?,
+        offset: UInt64,
+        opening: Bool
+    ) throws {
         let limit = aes == nil ? NowhereMorph.byteLimit : NowhereMorphCrypto.AESCTR.byteLimit
-        guard offset <= limit, UInt64(data.count) <= limit - offset else {
+        guard offset <= limit, UInt64(buffer.count) <= limit - offset else {
             throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Morph stream limit exceeded"))
         }
-        var result = Data(count: data.count)
-        try key.withUnsafeBytes { keyBytes in
-            try nonce.withUnsafeBytes { nonceBytes in
-                try data.withUnsafeBytes { (input: UnsafeRawBufferPointer) in
-                    try result.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
-                        var cursor = 0
-                        while cursor < input.count {
-                            let isHeader = payloadLeft == 0
-                            let length = min(input.count - cursor, isHeader ? 5 - headerLength : payloadLeft)
-                            let range = cursor..<(cursor + length)
-                            let source = UnsafeRawBufferPointer(rebasing: input[range])
-                            let target = UnsafeMutableRawBufferPointer(rebasing: output[range])
-                            let position = offset + UInt64(cursor)
-                            if !isHeader && skipPayload {
-                                target.copyMemory(from: source)
-                            } else if let aes {
-                                try aes.seek(to: position)
-                                try aes.apply(source, into: target)
-                            } else {
-                                try NowhereMorph.apply(source, into: target, key: keyBytes, nonce: nonceBytes, offset: position)
-                            }
-                            if isHeader {
-                                let plain = opening ? UnsafeRawBufferPointer(target) : source
-                                for byte in plain { header = (header << 8) | UInt64(byte) }
-                                headerLength += length
-                                if headerLength == 5 {
-                                    payloadLeft = Int(header & 0xffff)
-                                    skipPayload = header >> 16 == 0x170303 && payloadLeft <= 18432
-                                    header = 0
-                                    headerLength = 0
-                                }
-                            } else {
-                                payloadLeft -= length
-                            }
-                            cursor += length
-                        }
-                    }
+        var cursor = 0
+        while cursor < buffer.count {
+            let isHeader = payloadLeft == 0
+            let length = min(buffer.count - cursor, isHeader ? 5 - headerLength : payloadLeft)
+            let region = UnsafeMutableRawBufferPointer(rebasing: buffer[cursor..<(cursor + length)])
+            if isHeader && !opening {
+                for byte in region { header = (header << 8) | UInt64(byte) }
+            }
+            if isHeader || !skipPayload {
+                let position = offset + UInt64(cursor)
+                if let aes {
+                    try aes.seek(to: position)
+                    try aes.apply(UnsafeRawBufferPointer(region), into: region)
+                } else {
+                    try NowhereMorph.apply(UnsafeRawBufferPointer(region), into: region, key: key, nonce: nonce, offset: position)
                 }
             }
+            if isHeader {
+                if opening {
+                    for byte in region { header = (header << 8) | UInt64(byte) }
+                }
+                headerLength += length
+                if headerLength == 5 {
+                    payloadLeft = Int(header & 0xffff)
+                    skipPayload = header >> 16 == 0x170303 && payloadLeft <= 18432
+                    header = 0
+                    headerLength = 0
+                }
+            } else {
+                payloadLeft -= length
+            }
+            cursor += length
         }
-        return result
     }
 }
 
@@ -570,59 +545,72 @@ package nonisolated final class NowhereMorphTCPTransport: ByteTransport, Sendabl
 
     package var isReady: Bool { inner.isReady }
 
-    package func send(_ data: Data) async throws {
+    package func send(_ data: consuming Data) async throws {
         do {
-            let wire = try state.withLock { state -> Data in
-                return try apply(
-                    data, aes: state.sendAES,
+            try state.withLock { state in
+                try transform(
+                    &data, aes: state.sendAES,
                     key: clientToServerKey,
                     nonce: state.nonce,
                     offset: &state.sendOffset, record: &state.sendRecord, opening: false
                 )
             }
-            try await inner.send(wire)
+            try await inner.send(data)
         } catch {
             inner.cancel()
             throw error
         }
+    }
+
+    package func send(_ regions: ByteRegions) async throws {
+        var data = Data(count: regions.byteCount)
+        data.withUnsafeMutableBytes { buffer in
+            var offset = 0
+            for vector in regions.vectors where vector.iov_len > 0 {
+                (buffer.baseAddress! + offset).copyMemory(from: vector.iov_base!, byteCount: vector.iov_len)
+                offset += vector.iov_len
+            }
+        }
+        try await send(data)
     }
 
     package func receive() async throws -> TransportChunk {
         do {
-            switch try await inner.receive() {
-            case .end:
-                return .end
-            case .bytes(let data):
-                return try state.withLock { state in
-                    let plaintext = try apply(
-                        data, aes: state.receiveAES,
-                        key: serverToClientKey,
-                        nonce: state.nonce,
-                        offset: &state.receiveOffset, record: &state.receiveRecord, opening: true
-                    )
-                    return .bytes(plaintext)
-                }
+            guard case .bytes(var data) = try await inner.receive() else { return .end }
+            try state.withLock { state in
+                try transform(
+                    &data, aes: state.receiveAES,
+                    key: serverToClientKey,
+                    nonce: state.nonce,
+                    offset: &state.receiveOffset, record: &state.receiveRecord, opening: true
+                )
             }
+            return .bytes(data)
         } catch {
             inner.cancel()
             throw error
         }
     }
 
-    private func apply(
-        _ data: Data, aes: NowhereMorphCrypto.AESCTR?, key: Data, nonce: Data, offset: inout UInt64,
+    private func transform(
+        _ data: inout Data, aes: NowhereMorphCrypto.AESCTR?, key: Data, nonce: Data, offset: inout UInt64,
         record: inout NowhereMorphRecordState?, opening: Bool
-    ) throws -> Data {
-        let result: Data
-        if let transformed = try record?.apply(data, key: key, nonce: nonce, aes: aes, offset: offset, opening: opening) {
-            result = transformed
-        } else if let aes {
-            return try aes.apply(data)
-        } else {
-            result = try NowhereMorph.apply(data, key: key, nonce: nonce, offset: offset)
+    ) throws {
+        let position = offset
+        try data.withUnsafeMutableBytes { buffer in
+            try key.withUnsafeBytes { key in
+                try nonce.withUnsafeBytes { nonce in
+                    if record != nil {
+                        try record!.apply(buffer, key: key, nonce: nonce, aes: aes, offset: position, opening: opening)
+                    } else if let aes {
+                        try aes.apply(UnsafeRawBufferPointer(buffer), into: buffer)
+                    } else {
+                        try NowhereMorph.apply(UnsafeRawBufferPointer(buffer), into: buffer, key: key, nonce: nonce, offset: position)
+                    }
+                }
+            }
         }
         offset += UInt64(data.count)
-        return result
     }
 
     package func cancel() {
