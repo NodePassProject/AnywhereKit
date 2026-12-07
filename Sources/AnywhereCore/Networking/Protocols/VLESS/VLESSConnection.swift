@@ -122,6 +122,10 @@ package nonisolated final class VLESSConnection: ProxyConnection {
         try await inner.sendDirectRaw(data)
     }
 
+    package func sendDirectRaw(_ regions: ByteRegions) async throws {
+        try await inner.sendDirectRaw(regions)
+    }
+
     // MARK: - Cancel
 
     package func cancel() {

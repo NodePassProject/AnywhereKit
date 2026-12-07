@@ -47,4 +47,8 @@ package nonisolated final class TLSProxyConnection: ProxyConnection {
     package func sendDirectRaw(_ data: Data) async throws {
         try await tlsConnection.sendRaw(data)
     }
+
+    package func sendDirectRaw(_ regions: ByteRegions) async throws {
+        try await tlsConnection.sendRaw(regions)
+    }
 }

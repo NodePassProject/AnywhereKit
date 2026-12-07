@@ -899,6 +899,10 @@ package nonisolated final class VLESSEncryptedConnection: ProxyConnection {
         try await inner.sendRaw(data)
     }
 
+    package func sendDirectRaw(_ regions: ByteRegions) async throws {
+        try await inner.send(regions)
+    }
+
     package func receiveDirectRaw() async throws -> Data? {
         let leftover: Data? = recvState.withLock { state in
             guard !state.inboundBuffer.isEmpty else { return nil }

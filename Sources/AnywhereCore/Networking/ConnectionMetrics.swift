@@ -166,6 +166,7 @@ package nonisolated final class MeteredProxyConnection: ProxyConnection {
     package func send(datagrams: [Data]) async throws { try await inner.send(datagrams: datagrams) }
     package func sendRaw(_ data: Data) async throws { try await inner.sendRaw(data) }
     package func sendDirectRaw(_ data: Data) async throws { try await inner.sendDirectRaw(data) }
+    package func sendDirectRaw(_ regions: ByteRegions) async throws { try await inner.sendDirectRaw(regions) }
     
     package func receive() async throws -> Data? { note(try await inner.receive()) }
     package func receiveRaw() async throws -> Data? { note(try await inner.receiveRaw()) }

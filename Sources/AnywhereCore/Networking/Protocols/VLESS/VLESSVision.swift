@@ -393,9 +393,16 @@ package nonisolated final class VLESSVisionConnection: ProxyConnection {
 
     package func send(_ regions: ByteRegions) async throws {
         let pending: SerialSender.Pending? = trafficState.withLock { state in
-            guard state.numberOfPacketsToFilter == 0, state.writerPhase == .ended else { return nil }
+            guard state.numberOfPacketsToFilter == 0 else { return nil }
             let inner = self.innerConnection
-            return sendChain.submit { try await inner.send(regions) }
+            switch state.writerPhase {
+            case .ended:
+                return sendChain.submit { try await inner.send(regions) }
+            case .direct:
+                return sendChain.submit { try await inner.sendDirectRaw(regions) }
+            case .padding:
+                return nil
+            }
         }
         guard let pending else {
             try await sendRaw(regions.joined())

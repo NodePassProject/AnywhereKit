@@ -268,6 +268,13 @@ package nonisolated final class TLSRecordConnection: Sendable {
             try await connection.send(data)
         }
     }
+
+    package func sendRaw(_ regions: ByteRegions) async throws {
+        try await chainedSend { [self] in
+            guard let connection else { throw AnywhereError.tls(.record(.connectionUnavailable)) }
+            try await connection.send(regions)
+        }
+    }
     
     package func receiveRaw() async throws -> Data? {
         let buffered: Data? = receiveState.withLock { state in

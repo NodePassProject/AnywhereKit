@@ -22,6 +22,7 @@ package nonisolated protocol ProxyConnection: AnyObject, Sendable {
     func sendRaw(_ data: Data) async throws
     func receiveRaw() async throws -> Data?
     func sendDirectRaw(_ data: Data) async throws
+    func sendDirectRaw(_ regions: ByteRegions) async throws
     func receiveDirectRaw() async throws -> Data?
     
     nonisolated func cancel()
@@ -62,6 +63,10 @@ nonisolated extension ProxyConnection {
 
     package func sendDirectRaw(_ data: Data) async throws {
         try await sendRaw(data)
+    }
+
+    package func sendDirectRaw(_ regions: ByteRegions) async throws {
+        try await sendDirectRaw(regions.joined())
     }
 
     package func receiveDirectRaw() async throws -> Data? {
