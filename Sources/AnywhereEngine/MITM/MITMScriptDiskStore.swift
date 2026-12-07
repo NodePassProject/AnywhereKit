@@ -31,17 +31,9 @@ package nonisolated final class MITMScriptDiskStore: Sendable {
 
     private let state = Mutex(State())
 
-    private let directory: URL?
+    private let directory = AWCore.Environment.appGroupDataDirectory.appendingPathComponent("MITMScriptStore", isDirectory: true)
 
     private let writeQueue = DispatchQueue(label: "com.argsment.Anywhere.MITMScriptDiskStore", qos: .utility)
-
-    package init(appGroup: String = AWCore.Identifier.appGroupSuite) {
-        if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) {
-            directory = container.appendingPathComponent("MITMScriptStore", isDirectory: true)
-        } else {
-            directory = nil
-        }
-    }
 
     // MARK: - API
 
@@ -153,8 +145,7 @@ package nonisolated final class MITMScriptDiskStore: Sendable {
         guard needsScan else { return }
 
         var sizes: [UUID: Int] = [:]
-        if let directory,
-           let entries = try? FileManager.default.contentsOfDirectory(
+        if let entries = try? FileManager.default.contentsOfDirectory(
              at: directory,
              includingPropertiesForKeys: [.fileSizeKey],
              options: [.skipsHiddenFiles]
@@ -180,20 +171,18 @@ package nonisolated final class MITMScriptDiskStore: Sendable {
         guard needsLoad else { return true }
 
         var bucket: [String: Data] = [:]
-        if let url = fileURL(scope) {
-            let read = readFile(url)
-            if read.failed { return false }
-            if let data = read.data {
-                do {
-                    let object = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
-                    if let dictionary = object as? [String: Data] {
-                        bucket = dictionary
-                    } else {
-                        logger.report(.store, error: AnywhereError.store(.corrupted(.scripts, detail: "\(scope): unexpected plist shape")))
-                    }
-                } catch {
-                    logger.report(.store, error: AnywhereError.store(.corrupted(.scripts, detail: "\(scope): \(AnywhereError.describe(error))")))
+        let read = readFile(fileURL(scope))
+        if read.failed { return false }
+        if let data = read.data {
+            do {
+                let object = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+                if let dictionary = object as? [String: Data] {
+                    bucket = dictionary
+                } else {
+                    logger.report(.store, error: AnywhereError.store(.corrupted(.scripts, detail: "\(scope): unexpected plist shape")))
                 }
+            } catch {
+                logger.report(.store, error: AnywhereError.store(.corrupted(.scripts, detail: "\(scope): \(AnywhereError.describe(error))")))
             }
         }
         let bucketBytes = bucket.reduce(0) { $0 + $1.key.utf8.count + $1.value.count }
@@ -224,10 +213,9 @@ package nonisolated final class MITMScriptDiskStore: Sendable {
     }
 
     private func writeToDisk(scope: UUID, data: Data) -> Bool {
-        guard let directory, let url = fileURL(scope) else { return false }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try data.write(to: fileURL(scope), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             return true
         } catch {
             logger.report(.script, "Anywhere.store write failed", error: error)
@@ -236,12 +224,11 @@ package nonisolated final class MITMScriptDiskStore: Sendable {
     }
 
     private func removeFile(_ scope: UUID) {
-        guard let url = fileURL(scope) else { return }
-        try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: fileURL(scope))
     }
 
-    private func fileURL(_ scope: UUID) -> URL? {
-        directory?.appendingPathComponent("\(scope.uuidString).plist", isDirectory: false)
+    private func fileURL(_ scope: UUID) -> URL {
+        directory.appendingPathComponent("\(scope.uuidString).plist", isDirectory: false)
     }
 
     private func serialize(_ bucket: [String: Data]) -> Data? {

@@ -300,10 +300,14 @@ package actor CloudSync {
     // MARK: - Engine state persistence
 
     private static var stateFileURL: URL? {
+        #if os(tvOS)
+        let directory = AWCore.Environment.appGroupDataDirectory.appendingPathComponent("CloudSync", isDirectory: true)
+        #else
         guard let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: AWCore.Identifier.appGroupSuite
         ) else { return nil }
         let directory = container.appendingPathComponent("Library/Application Support/CloudSync", isDirectory: true)
+        #endif
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent("engine-state.data")
     }

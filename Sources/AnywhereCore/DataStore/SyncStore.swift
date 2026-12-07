@@ -170,11 +170,8 @@ package nonisolated final class SyncStore: Sendable {
 
     package static func quarantine(_ key: Key, _ data: Data) {
         guard !data.isEmpty else { return }
-        guard let container = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: AWCore.Identifier.appGroupSuite
-        ) else { return }
         let digest = SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
-        let directory = container.appendingPathComponent("SyncQuarantine", isDirectory: true)
+        let directory = AWCore.Environment.appGroupDataDirectory.appendingPathComponent("SyncQuarantine", isDirectory: true)
         let file = directory.appendingPathComponent("\(key.rawValue)-\(digest).json")
         guard !FileManager.default.fileExists(atPath: file.path) else { return }
         do {

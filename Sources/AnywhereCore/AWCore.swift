@@ -51,9 +51,17 @@ package nonisolated enum AWCore {
 
         package static let appGroup = Environment(
             settings: UserDefaultsStore(suiteName: Identifier.appGroupSuite),
-            dataDirectory: appGroupContainer,
+            dataDirectory: appGroupDataDirectory,
             changes: .darwinNotifications
         )
+
+        package static let appGroupDataDirectory: URL = {
+            #if os(tvOS)
+            appGroupContainer.appendingPathComponent("Library/Caches", isDirectory: true)
+            #else
+            appGroupContainer
+            #endif
+        }()
 
         package static let appGroupContainer: URL = {
             if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Identifier.appGroupSuite) {
