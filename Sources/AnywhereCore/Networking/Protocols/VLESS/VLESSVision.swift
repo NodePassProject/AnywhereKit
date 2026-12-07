@@ -495,16 +495,13 @@ package nonisolated final class VLESSVisionConnection: ProxyConnection {
     }
 
     private func processReceiveData(_ data: inout Data, state: inout VisionTrafficState) -> Data {
-        if state.numberOfPacketsToFilter > 0 {
-            visionFilterTLS(data: data, state: &state)
-        }
-
         if state.readerPhase == .direct {
             return data
         }
 
+        var output = data
         if state.readerPhase == .withinPadding || state.numberOfPacketsToFilter > 0 {
-            let unpadded = visionUnpadding(data: &data, state: &state)
+            output = visionUnpadding(data: &data, state: &state)
 
             if state.remainingContent > 0 || state.remainingPadding > 0 || state.currentCommand == 0 {
                 VisionTrafficState.ReaderPhase.transition(&state.readerPhase, to: .withinPadding)
@@ -513,11 +510,13 @@ package nonisolated final class VLESSVisionConnection: ProxyConnection {
             } else if state.currentCommand == 2 {
                 VisionTrafficState.ReaderPhase.transition(&state.readerPhase, to: .direct)
             }
-
-            return unpadded
         }
 
-        return data
+        if state.numberOfPacketsToFilter > 0, !output.isEmpty {
+            visionFilterTLS(data: output, state: &state)
+        }
+
+        return output
     }
 
     package func cancel() {
