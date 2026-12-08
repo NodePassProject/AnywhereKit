@@ -144,6 +144,7 @@ package nonisolated final class QUICConnectionCore: QUICPublishingState {
 
     package static let coarseTimeoutHorizon: UInt64 = 5_000_000_000
     package static let receiveDelayDivisor: UInt64 = 8
+    package static let minimumReceiveDelayBudget: UInt64 = 250_000
     package static let promptTimeoutHorizon: UInt64 = 1_000_000_000
 
     package var connectContinuation: CheckedContinuation<Void, Error>?

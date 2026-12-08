@@ -116,7 +116,7 @@ extension QUICConnectionCore {
 
     package func updateReceiveDelayBudget(_ engine: AnywhereQUIC.QUICConnection) {
         guard let carrier, let minimumRTT = engine.congestionState.minRTT else { return }
-        let budget = UInt64(clamping: minimumRTT.nanosecondsClamped) / Self.receiveDelayDivisor
+        let budget = max(UInt64(clamping: minimumRTT.nanosecondsClamped) / Self.receiveDelayDivisor, Self.minimumReceiveDelayBudget)
         guard budget != receiveDelayBudget else { return }
         receiveDelayBudget = budget
         carrier.setReceiveDelayBudget(budget)
