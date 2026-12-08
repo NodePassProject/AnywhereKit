@@ -144,13 +144,17 @@ package actor NowhereUDPConnection {
     // MARK: - ProxyConnection overrides
 
     package func receiveRaw() async throws -> Data? {
+        try await receiveDatagrams(upTo: 1)?.first
+    }
+
+    package func receiveDatagrams(upTo limit: Int) async throws -> [Data]? {
         guard !receiveInProgress else {
             throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Overlapping receive on Nowhere UDP flow"))
         }
         receiveInProgress = true
         defer { receiveInProgress = false }
-        guard let datagram = try await datagramInbox.next() else { return nil }
-        return datagram.payload
+        guard let datagrams = try await datagramInbox.next(upTo: limit) else { return nil }
+        return datagrams.map(\.payload)
     }
 
     package func sendRaw(_ data: Data) async throws {
@@ -300,20 +304,24 @@ private nonisolated final class NowhereDatagramInbox: Sendable {
         signal.finish()
     }
 
-    func next() async throws -> NowhereQueuedDatagram? {
+    func next(upTo limit: Int) async throws -> [NowhereQueuedDatagram]? {
         while true {
             try Task.checkCancellation()
-            let result: (datagram: NowhereQueuedDatagram?, finished: Bool) = try state.withLock { state in
+            let result: (datagrams: [NowhereQueuedDatagram], finished: Bool) = try state.withLock { state in
                 if let error = state.failure {
                     state.failure = nil
                     throw error
                 }
-                if !state.buffer.isEmpty {
-                    return (state.buffer.removeFirst(), false)
+                if state.buffer.count <= limit {
+                    let datagrams = state.buffer
+                    state.buffer.removeAll(keepingCapacity: true)
+                    return (datagrams, state.finished)
                 }
-                return (nil, state.finished)
+                let datagrams = Array(state.buffer.prefix(limit))
+                state.buffer.removeFirst(limit)
+                return (datagrams, false)
             }
-            if let datagram = result.datagram { return datagram }
+            if !result.datagrams.isEmpty { return result.datagrams }
             if result.finished { return nil }
             _ = try await signal.next()
         }
