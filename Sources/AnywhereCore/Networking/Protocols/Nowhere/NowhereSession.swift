@@ -218,8 +218,8 @@ package nonisolated final class NowhereSession: Sendable, DeadlineSource {
             handlers.connectionClosed = { [weak self] error in
                 self?.failSession(error)
             }
-            handlers.streamData = { [weak self] sid, data, fin in
-                self?.handleStreamData(sid: sid, data: data, fin: fin)
+            handlers.streamData = { [weak self] sid, chunks, fin in
+                self?.handleStreamData(sid: sid, chunks: chunks, fin: fin)
             }
             handlers.streamTermination = { [weak self] sid, error, cause in
                 self?.handleStreamTermination(sid: sid, error: error, cause: cause)
@@ -291,30 +291,33 @@ package nonisolated final class NowhereSession: Sendable, DeadlineSource {
 
     // MARK: - Stream dispatch
 
-    private func handleStreamData(sid: Int64, data: Data, fin: Bool) {
+    private func handleStreamData(sid: Int64, chunks: [Data], fin: Bool) {
         enum Route { case tcp(NowhereConnection); case udpControl(NowhereUDPConnection); case violation; case orphanData; case ignore }
+        let count = chunks.reduce(0) { $0 + $1.count }
         let route: Route = state.withLock { session in
             if let route = session.tcpStreams[sid] {
-                session.tcpStreams[sid]?.uncreditedBytes += data.count
+                session.tcpStreams[sid]?.uncreditedBytes += count
                 return .tcp(route.connection)
             }
             if let connection = session.udpControlStreams[sid] { return .udpControl(connection) }
             if sid == session.firstStreamID {
-                return data.isEmpty ? .ignore : .violation
+                return count == 0 ? .ignore : .violation
             }
             if sid & 3 != 0 { return .violation }
-            if data.isEmpty { return .ignore }
+            if count == 0 { return .ignore }
             return .orphanData
         }
         switch route {
         case .tcp(let connection):
-            connection.feedStreamData(data, fin: fin)
+            connection.feedStreamData(chunks, fin: fin)
         case .udpControl(let connection):
-            connection.handleControlStreamData(data, fin: fin)
+            for (index, data) in chunks.enumerated() {
+                connection.handleControlStreamData(data, fin: fin && index == chunks.count - 1)
+            }
         case .violation:
             failSession(AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Unexpected authentication data or business stream direction")))
         case .orphanData:
-            quic.extendStreamOffset(sid, count: data.count)
+            quic.extendStreamOffset(sid, count: count)
         case .ignore:
             break
         }

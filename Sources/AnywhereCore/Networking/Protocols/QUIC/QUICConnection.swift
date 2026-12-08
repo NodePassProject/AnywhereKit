@@ -12,7 +12,7 @@ import AnywhereQUIC
 package nonisolated final class QUICConnection: Sendable, DeadlineSource {
     package enum StreamTerminationCause: Sendable { case closed, reset }
     package struct Handlers: Sendable {
-        package var streamData: (@Sendable (Int64, Data, Bool) -> Void)?
+        package var streamData: (@Sendable (Int64, [Data], Bool) -> Void)?
         package var streamTermination: (@Sendable (Int64, Error?, StreamTerminationCause) -> Void)?
         package var streamSendingStopped: (@Sendable (Int64, Error) -> Void)?
         package var datagram: (@Sendable (Data) -> Void)?

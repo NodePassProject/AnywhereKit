@@ -40,17 +40,12 @@ package nonisolated final class SalamanderObfuscator: QUICPacketObfuscator {
         return [out]
     }
 
-    package func open(_ datagram: Data) -> Data? {
-        let count = datagram.count
-        guard count > Self.saltLength else { return datagram }
-        return datagram.withUnsafeBytes { raw -> Data in
-            let key = keystream(salt: UnsafeRawBufferPointer(rebasing: raw[..<Self.saltLength]))
-            var out = Data(count: count - Self.saltLength)
-            out.withUnsafeMutableBytes { output in
-                Self.apply(key, to: UnsafeRawBufferPointer(rebasing: raw[Self.saltLength...]), into: output)
-            }
-            return out
-        }
+    package func open(_ datagram: UnsafeMutableRawBufferPointer, deliver: (UnsafeRawBufferPointer) -> Void) {
+        guard datagram.count > Self.saltLength else { return deliver(UnsafeRawBufferPointer(datagram)) }
+        let key = keystream(salt: UnsafeRawBufferPointer(rebasing: datagram[..<Self.saltLength]))
+        let payload = UnsafeMutableRawBufferPointer(rebasing: datagram[Self.saltLength...])
+        Self.apply(key, to: UnsafeRawBufferPointer(payload), into: payload)
+        deliver(UnsafeRawBufferPointer(payload))
     }
 
     private static func apply(_ key: [UInt8], to input: UnsafeRawBufferPointer, into output: UnsafeMutableRawBufferPointer) {
@@ -164,23 +159,24 @@ package nonisolated final class GeckoObfuscator: QUICPacketObfuscator {
 
     // MARK: Open
 
-    package func open(_ datagram: Data) -> Data? {
-        guard let opened = inner.open(datagram), let first = opened.first else { return nil }
-        guard first & Self.fragmentFlag != 0 else { return opened }
+    package func open(_ datagram: UnsafeMutableRawBufferPointer, deliver: (UnsafeRawBufferPointer) -> Void) {
+        inner.open(datagram) { opened in
+            guard let first = opened.first else { return }
+            guard first & Self.fragmentFlag != 0 else { return deliver(opened) }
 
-        let bytes = [UInt8](opened)
-        guard bytes.count >= Self.headerLength else { return nil }
-        let msgID = bytes[1]
-        let chunkIdx = Int(bytes[2] >> 4)
-        let totalChunks = Int(bytes[2] & 0x0f)
-        let padLength = Int(bytes[3]) << 8 | Int(bytes[4])
-        guard totalChunks >= Self.minChunks, totalChunks <= Self.maxChunks,
-              chunkIdx < totalChunks else { return nil }
-        let payloadStart = Self.headerLength + padLength
-        guard payloadStart <= bytes.count else { return nil }
+            guard opened.count >= Self.headerLength else { return }
+            let msgID = opened[1]
+            let chunkIdx = Int(opened[2] >> 4)
+            let totalChunks = Int(opened[2] & 0x0f)
+            let padLength = Int(opened[3]) << 8 | Int(opened[4])
+            guard totalChunks >= Self.minChunks, totalChunks <= Self.maxChunks,
+                  chunkIdx < totalChunks else { return }
+            let payloadStart = Self.headerLength + padLength
+            guard payloadStart <= opened.count else { return }
 
-        let payload = Array(bytes[payloadStart...])
-        return acceptChunk(msgID: msgID, chunkIdx: chunkIdx, totalChunks: totalChunks, payload: payload)
+            let payload = Array(opened[payloadStart...])
+            acceptChunk(msgID: msgID, chunkIdx: chunkIdx, totalChunks: totalChunks, payload: payload)?.withUnsafeBytes(deliver)
+        }
     }
     
     private func acceptChunk(msgID: UInt8, chunkIdx: Int, totalChunks: Int, payload: [UInt8]) -> Data? {

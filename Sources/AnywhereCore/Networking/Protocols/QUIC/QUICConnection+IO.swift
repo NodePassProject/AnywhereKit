@@ -50,19 +50,31 @@ extension QUICConnectionCore {
 
     // MARK: Packet processing
 
-    package func handleReceivedPacket(_ packet: Data, localAddr: sockaddr_storage) {
+    package func handleReceivedPacket(_ packet: UnsafeRawBufferPointer, localAddr: sockaddr_storage) {
         handleReceivedPacket(packet, path: quicPath(local: localAddr))
     }
 
-    package func handleReceivedPacket(_ packet: Data, path: QUICPath) {
+    package func handleReceivedPacket(_ packet: UnsafeRawBufferPointer, path: QUICPath) {
         guard let engine, !packet.isEmpty else { return }
         if let dialAttempt {
             self.dialAttempt = nil
             dialAttempt.noteServerResponse()
         }
         engine.receive(packet, from: path, now: currentTimestamp())
-        drainEngineEvents(engine)
-        if phase != .closed { scheduleFlush() }
+        scheduleEventDrain()
+    }
+
+    private func scheduleEventDrain() {
+        guard !eventDrainScheduled, phase != .closed else { return }
+        eventDrainScheduled = true
+        publish { [weak owner] in
+            owner?.update { core in
+                core.eventDrainScheduled = false
+                guard let engine = core.engine, core.phase != .closed else { return }
+                core.drainEngineEvents(engine)
+                if core.phase != .closed { core.scheduleFlush() }
+            }
+        }
     }
 
     package func pumpDatagrams(_ engine: AnywhereQUIC.QUICConnection) {

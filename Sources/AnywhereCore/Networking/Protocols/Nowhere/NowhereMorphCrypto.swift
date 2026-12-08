@@ -245,7 +245,7 @@ extension NowhereMorphCrypto {
     package final class AESCTR {
         static let byteLimit: UInt64 = 1 << 48
         private let cryptor: CCCryptorRef
-        private let initialCounter: Data
+        private var initialCounter: Data
         private var position: UInt64 = 0
 
         package convenience init(tcpKey: Data, nonce: Data, offset: UInt64 = 0) throws {
@@ -272,11 +272,19 @@ extension NowhereMorphCrypto {
             initialCounter = counter
         }
 
+        func restart(nonce: UnsafeRawBufferPointer) {
+            initialCounter.withUnsafeMutableBytes { counter in
+                counter.copyMemory(from: nonce)
+                UnsafeMutableRawBufferPointer(rebasing: counter[nonce.count...]).initializeMemory(as: UInt8.self, repeating: 0)
+            }
+            position = .max
+        }
+
         func seek(to offset: UInt64) throws {
             guard offset <= Self.byteLimit else { throw Self.failure("stream limit exceeded") }
             guard position != offset else { return }
             try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 16) { storage in
-                _ = storage.initialize(from: initialCounter)
+                initialCounter.withUnsafeBytes { UnsafeMutableRawBufferPointer(storage).copyMemory(from: $0) }
                 var index = storage.count
                 var carry = offset / 16
                 while carry != 0 && index > 0 {

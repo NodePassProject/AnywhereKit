@@ -227,7 +227,12 @@ package nonisolated final class NowhereMorphNonceGenerator: Sendable {
         var key: Data
         var nonce: Data
         var offset: UInt64
+        var pool = [UInt8](repeating: 0, count: NowhereMorphNonceGenerator.poolSize)
+        var cursor = 0
+        var filled = 0
     }
+
+    private static let poolSize = 64 * NowhereMorph.nonceSize
 
     private let state: Mutex<State>
     private let randomBytes: RandomBytes
@@ -247,20 +252,46 @@ package nonisolated final class NowhereMorphNonceGenerator: Sendable {
 
     package func next(into nonce: UnsafeMutableRawBufferPointer) throws {
         try state.withLock { state in
-            if state.offset > reseedByteLimit - UInt64(NowhereMorph.nonceSize) {
-                state = try Self.makeState(randomBytes: randomBytes)
+            if state.cursor == state.filled {
+                try refill(&state)
             }
-            let offset = state.offset
-            try withUnsafeTemporaryAllocation(byteCount: NowhereMorph.nonceSize, alignment: 4) { zero in
-                zero.initializeMemory(as: UInt8.self, repeating: 0)
-                try state.key.withUnsafeBytes { key in
-                    try state.nonce.withUnsafeBytes { base in
-                        try NowhereMorph.apply(UnsafeRawBufferPointer(zero), into: nonce, key: key, nonce: base, offset: offset)
+            let start = state.cursor
+            state.pool.withUnsafeBytes { pool in
+                nonce.copyMemory(from: UnsafeRawBufferPointer(rebasing: pool[start..<start + NowhereMorph.nonceSize]))
+            }
+            state.cursor += NowhereMorph.nonceSize
+        }
+    }
+
+    private func refill(_ state: inout State) throws {
+        var available = (reseedByteLimit - state.offset) / UInt64(NowhereMorph.nonceSize)
+        if available == 0 {
+            state = try Self.makeState(randomBytes: randomBytes)
+            available = reseedByteLimit / UInt64(NowhereMorph.nonceSize)
+        }
+        let count = Int(min(UInt64(Self.poolSize / NowhereMorph.nonceSize), available)) * NowhereMorph.nonceSize
+        let offset = state.offset
+        let key = state.key
+        let base = state.nonce
+        try withUnsafeTemporaryAllocation(byteCount: count, alignment: 16) { zero in
+            zero.initializeMemory(as: UInt8.self, repeating: 0)
+            try state.pool.withUnsafeMutableBytes { pool in
+                try key.withUnsafeBytes { key in
+                    try base.withUnsafeBytes { base in
+                        try NowhereMorph.apply(
+                            UnsafeRawBufferPointer(zero),
+                            into: UnsafeMutableRawBufferPointer(rebasing: pool[..<count]),
+                            key: key,
+                            nonce: base,
+                            offset: offset
+                        )
                     }
                 }
             }
-            state.offset += UInt64(NowhereMorph.nonceSize)
         }
+        state.cursor = 0
+        state.filled = count
+        state.offset += UInt64(count)
     }
 
     private static func makeState(randomBytes: RandomBytes) throws -> State {
@@ -289,16 +320,21 @@ package nonisolated final class NowhereMorphPacketObfuscator: QUICPreludeCapable
         var handler: (@Sendable (Error) -> Void)?
     }
 
+    private struct Ciphers: @unchecked Sendable {
+        let send: NowhereMorphCrypto.AESCTR?
+        let receive: NowhereMorphCrypto.AESCTR?
+    }
+
     private let sendKey: Data
     private let receiveKey: Data
-    private let cipher: NowhereMorphCipher
     private let grade: NowhereMorphGrade
     private let nonceGenerator: NowhereMorphNonceGenerator
     private let prelude: NowhereMorphPrelude
     private let failureState = Mutex(FailureState())
+    private let ciphers: Mutex<Ciphers>
 
     package convenience init(sendKey: Data, receiveKey: Data, cipher: NowhereMorphCipher = .default, grade: NowhereMorphGrade = .default, prelude: NowhereMorphPrelude = .fade) throws {
-        self.init(
+        try self.init(
             sendKey: sendKey,
             receiveKey: receiveKey,
             nonceGenerator: try NowhereMorphNonceGenerator(),
@@ -315,13 +351,20 @@ package nonisolated final class NowhereMorphPacketObfuscator: QUICPreludeCapable
         cipher: NowhereMorphCipher = .default,
         grade: NowhereMorphGrade = .default,
         prelude: NowhereMorphPrelude = .fade
-    ) {
+    ) throws {
         self.sendKey = sendKey
         self.receiveKey = receiveKey
-        self.cipher = cipher
         self.grade = grade
         self.nonceGenerator = nonceGenerator
         self.prelude = prelude
+        if cipher == .aes {
+            ciphers = Mutex(Ciphers(
+                send: try NowhereMorphCrypto.AESCTR(key: Data(sendKey.prefix(16)), counter: Data(count: 16)),
+                receive: try NowhereMorphCrypto.AESCTR(key: Data(receiveKey.prefix(16)), counter: Data(count: 16))
+            ))
+        } else {
+            ciphers = Mutex(Ciphers(send: nil, receive: nil))
+        }
     }
 
     package func makePrelude() throws -> Data {
@@ -355,44 +398,43 @@ package nonisolated final class NowhereMorphPacketObfuscator: QUICPreludeCapable
         return sealed ? [output] : []
     }
 
-    package func open(_ datagram: Data) -> Data? {
-        let count = datagram.count - NowhereMorph.nonceSize
-        guard count > 0 else { return nil }
-        var output = Data(count: count)
-        let opened: Bool = datagram.withUnsafeBytes { raw in
-            output.withUnsafeMutableBytes { destination in
-                receiveKey.withUnsafeBytes { key in
-                    do {
-                        try applyPacket(
-                            UnsafeRawBufferPointer(rebasing: raw[NowhereMorph.nonceSize...]),
-                            into: destination,
-                            key: key,
-                            nonce: UnsafeRawBufferPointer(rebasing: raw[..<NowhereMorph.nonceSize]),
-                            opening: true
-                        )
-                        return true
-                    } catch {
-                        reportFailure(error)
-                        return false
-                    }
-                }
+    package func open(_ datagram: UnsafeMutableRawBufferPointer, deliver: (UnsafeRawBufferPointer) -> Void) {
+        guard datagram.count > NowhereMorph.nonceSize else { return }
+        let payload = UnsafeMutableRawBufferPointer(rebasing: datagram[NowhereMorph.nonceSize...])
+        let opened: Bool = receiveKey.withUnsafeBytes { key in
+            do {
+                try applyPacket(
+                    UnsafeRawBufferPointer(payload),
+                    into: payload,
+                    key: key,
+                    nonce: UnsafeRawBufferPointer(rebasing: datagram[..<NowhereMorph.nonceSize]),
+                    opening: true
+                )
+                return true
+            } catch {
+                reportFailure(error)
+                return false
             }
         }
-        return opened ? output : nil
+        if opened { deliver(UnsafeRawBufferPointer(payload)) }
     }
 
     private func applyPacket(
         _ input: UnsafeRawBufferPointer, into output: UnsafeMutableRawBufferPointer,
         key: UnsafeRawBufferPointer, nonce: UnsafeRawBufferPointer, opening: Bool
     ) throws {
-        let aes: NowhereMorphCrypto.AESCTR?
-        if cipher == .aes {
-            var counter = Data(nonce)
-            counter.append(contentsOf: [0, 0, 0, 0])
-            aes = try NowhereMorphCrypto.AESCTR(key: Data(key.prefix(16)), counter: counter)
-        } else {
-            aes = nil
+        try ciphers.withLock { ciphers in
+            let aes = opening ? ciphers.receive : ciphers.send
+            aes?.restart(nonce: nonce)
+            try applyPacket(input, into: output, key: key, nonce: nonce, opening: opening, aes: aes)
         }
+    }
+
+    private func applyPacket(
+        _ input: UnsafeRawBufferPointer, into output: UnsafeMutableRawBufferPointer,
+        key: UnsafeRawBufferPointer, nonce: UnsafeRawBufferPointer, opening: Bool,
+        aes: NowhereMorphCrypto.AESCTR?
+    ) throws {
         func mask(_ range: Range<Int>) throws {
             let source = UnsafeRawBufferPointer(rebasing: input[range])
             let target = UnsafeMutableRawBufferPointer(rebasing: output[range])
@@ -413,9 +455,11 @@ package nonisolated final class NowhereMorphPacketObfuscator: QUICPreludeCapable
             return
         }
         let tail = input.count - 16
-        UnsafeMutableRawBufferPointer(rebasing: output[25..<tail]).copyMemory(
-            from: UnsafeRawBufferPointer(rebasing: input[25..<tail])
-        )
+        if input.baseAddress != UnsafeRawPointer(output.baseAddress) {
+            UnsafeMutableRawBufferPointer(rebasing: output[25..<tail]).copyMemory(
+                from: UnsafeRawBufferPointer(rebasing: input[25..<tail])
+            )
+        }
         try mask(tail..<input.count)
     }
 

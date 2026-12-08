@@ -48,6 +48,20 @@ package nonisolated final class AsyncInbox<Element: Sendable>: Sendable {
         waiter?.resume()
     }
     
+    package func yield<S: Sequence>(contentsOf elements: S, compactingAbove depth: Int, _ compact: (Element) -> Element) where S.Element == Element {
+        let waiter: CheckedContinuation<Void, Never>? = state.withLock { s in
+            guard !s.finished else { return nil }
+            for element in elements {
+                if let capacity, s.buffer.count >= capacity { break }
+                s.buffer.append(s.buffer.count >= depth ? compact(element) : element)
+            }
+            let waiter = s.waiter
+            s.waiter = nil
+            return waiter
+        }
+        waiter?.resume()
+    }
+
     package func finish() {
         finish(error: nil)
     }

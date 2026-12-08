@@ -20,18 +20,34 @@ extension QUICConnectionCore {
             events.removeAll(keepingCapacity: true)
             eventBuffer = events
         }
+        var pending: (streamId: Int64, chunks: [Data], fin: Bool)?
+        func deliverPending() {
+            guard let delivery = pending else { return }
+            pending = nil
+            deliverStreamData(streamId: delivery.streamId, chunks: delivery.chunks, fin: delivery.fin)
+        }
         while phase != .closed {
             engine.drainEvents(into: &events)
             if events.isEmpty { break }
             for event in events {
                 guard phase != .closed else { break }
+                if case .streamData(let id, let data, let fin) = event {
+                    let streamId = Int64(id.rawValue)
+                    if pending?.streamId == streamId, pending?.fin == false {
+                        pending?.chunks.append(data)
+                        pending?.fin = fin
+                    } else {
+                        deliverPending()
+                        pending = (streamId, [data], fin)
+                    }
+                    continue
+                }
+                deliverPending()
                 switch event {
-                case .handshakeCompleted, .handshakeConfirmed, .streamOpened:
+                case .handshakeCompleted, .handshakeConfirmed, .streamOpened, .streamData:
                     break
                 case .peerVerificationRequested(let certificates):
                     verifyPeer(certificates: certificates)
-                case .streamData(let id, let data, let fin):
-                    deliverStreamData(streamId: Int64(id.rawValue), data: data, fin: fin)
                 case .datagramReceived(let data):
                     deliverDatagram(data)
                 case .streamWritable:
@@ -57,6 +73,7 @@ extension QUICConnectionCore {
                     performTeardown(error: connectionError(reason))
                 }
             }
+            deliverPending()
         }
         if phase == .handshaking, engine.state == .established, engine.isHandshakeComplete {
             handleHandshakeCompleted()
@@ -82,9 +99,9 @@ extension QUICConnectionCore {
         code == 0x00 || code == 0x100
     }
 
-    package func deliverStreamData(streamId: Int64, data: Data, fin: Bool) {
+    package func deliverStreamData(streamId: Int64, chunks: [Data], fin: Bool) {
         let handler = handlers.withLock { $0.streamData }
-        publish { handler?(streamId, data, fin) }
+        publish { handler?(streamId, chunks, fin) }
     }
 
     package func deliverDatagram(_ data: Data) {

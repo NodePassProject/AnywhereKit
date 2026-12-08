@@ -139,8 +139,11 @@ package nonisolated final class HysteriaSession: Sendable {
                 return
             }
             quic.handlers.withLock { handlers in
-                handlers.streamData = { [weak self] sid, data, fin in
-                    self?.handleStreamData(sid: sid, data: data, fin: fin)
+                handlers.streamData = { [weak self] sid, chunks, fin in
+                    guard let self else { return }
+                    for (index, data) in chunks.enumerated() {
+                        self.handleStreamData(sid: sid, data: data, fin: fin && index == chunks.count - 1)
+                    }
                 }
                 handlers.streamTermination = { [weak self] sid, error, cause in
                     self?.handleStreamTermination(sid: sid, error: error, cause: cause)

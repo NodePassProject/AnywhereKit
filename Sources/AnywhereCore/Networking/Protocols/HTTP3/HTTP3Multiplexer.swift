@@ -344,8 +344,11 @@ package nonisolated final class HTTP3Multiplexer: Multiplexer, Sendable {
             handlers.connectionClosed = { [weak self] error in
                 self?.failSession(error)
             }
-            handlers.streamData = { [weak self] streamID, data, fin in
-                self?.handleStreamData(streamID: streamID, data: data, fin: fin)
+            handlers.streamData = { [weak self] streamID, chunks, fin in
+                guard let self else { return }
+                for (index, data) in chunks.enumerated() {
+                    self.handleStreamData(streamID: streamID, data: data, fin: fin && index == chunks.count - 1)
+                }
             }
             handlers.streamTermination = { [weak self] streamID, error, cause in
                 self?.handleStreamTermination(streamID: streamID, error: error, cause: cause)

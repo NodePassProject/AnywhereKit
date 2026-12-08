@@ -126,18 +126,20 @@ extension QUICConnectionCore {
     ) async {
         do {
             while true {
-                guard let data = try await transport.receiveDatagram() else {
+                guard var datagram = try await transport.receiveDatagram() else {
                     host.value?.update { $0.handleTransportClosed(nil) }
                     return
                 }
-                guard !data.isEmpty else { continue }
-                var packet = data
-                if let obfuscator {
-                    guard let opened = obfuscator.open(data) else { continue }
-                    packet = opened
+                guard !datagram.isEmpty else { continue }
+                datagram.withUnsafeMutableBytes { raw in
+                    if let obfuscator {
+                        obfuscator.open(raw) { packet in
+                            host.value?.update { $0.handleReceivedPacket(packet, localAddr: localAddr) }
+                        }
+                    } else {
+                        host.value?.update { $0.handleReceivedPacket(UnsafeRawBufferPointer(raw), localAddr: localAddr) }
+                    }
                 }
-                let datagram = packet
-                host.value?.update { $0.handleReceivedPacket(datagram, localAddr: localAddr) }
             }
         } catch {
             host.value?.update { $0.handleTransportClosed(error) }

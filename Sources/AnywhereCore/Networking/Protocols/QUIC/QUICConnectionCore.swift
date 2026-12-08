@@ -15,7 +15,7 @@ nonisolated private let logger = AnywhereLogger(category: "QUICConnection")
 
 package nonisolated protocol QUICPacketObfuscator: AnyObject, Sendable {
     func seal(_ packet: UnsafeRawBufferPointer) -> [Data]
-    func open(_ datagram: Data) -> Data?
+    func open(_ datagram: UnsafeMutableRawBufferPointer, deliver: (UnsafeRawBufferPointer) -> Void)
 }
 
 package nonisolated protocol QUICPreludeCapable: QUICPacketObfuscator {
@@ -93,6 +93,8 @@ package nonisolated final class QUICConnectionCore: QUICPublishingState {
     package var eventBuffer: [QUICEvent] = []
 
     package var flushScheduled = false
+
+    package var eventDrainScheduled = false
 
     package var carrier: QUICDatagramCarrier? {
         didSet { receiveDelayBudget = nil }
@@ -280,8 +282,8 @@ package nonisolated final class QUICConnectionCore: QUICPublishingState {
             used = 0
             for entry in staged {
                 let datagram = data[entry.range]
-                if let last = runs.last, last.carrier === entry.carrier {
-                    runs[runs.count - 1].datagrams.append(datagram)
+                if let index = runs.indices.last, runs[index].carrier === entry.carrier {
+                    runs[index].datagrams.append(datagram)
                 } else {
                     runs.append((entry.carrier, [datagram]))
                 }

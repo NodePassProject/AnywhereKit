@@ -132,10 +132,8 @@ package actor NowhereConnection {
 
     // MARK: - Demux feed
 
-    package nonisolated func feedStreamData(_ data: Data, fin: Bool) {
-        if !data.isEmpty {
-            rawInbox.yield(data, compactingAbove: Self.inboxCompactionDepth) { Data($0) }
-        }
+    package nonisolated func feedStreamData(_ chunks: [Data], fin: Bool) {
+        rawInbox.yield(contentsOf: chunks.lazy.filter { !$0.isEmpty }, compactingAbove: Self.inboxCompactionDepth) { Data($0) }
         if fin { rawInbox.finish() }
     }
 

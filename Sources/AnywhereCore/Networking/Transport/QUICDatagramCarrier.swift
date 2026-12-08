@@ -24,7 +24,7 @@ package nonisolated struct QUICDatagramEngineSink: Sendable {
         carrier?.update { $0.deliverError(code) }
     }
 
-    package func packet(_ datagram: Data) {
+    package func packet(_ datagram: UnsafeRawBufferPointer) {
         carrier?.deliverPacket(datagram)
     }
 
@@ -56,7 +56,7 @@ package nonisolated final class QUICDatagramCarrier: Sendable {
         }
         localAddr = try result.get()
     }
-    package func startReceiving(onPacket: @escaping @Sendable (Data) -> Void, onError: @escaping @Sendable (Int32) -> Void) {
+    package func startReceiving(onPacket: @escaping @Sendable (UnsafeRawBufferPointer) -> Void, onError: @escaping @Sendable (Int32) -> Void) {
         update { $0.startReceiving(onPacket: onPacket, onError: onError) }
     }
     package func send(_ datagrams: [Data]) {
@@ -68,7 +68,7 @@ package nonisolated final class QUICDatagramCarrier: Sendable {
     }
     package func close() { update { $0.close() } }
 
-    fileprivate func deliverPacket(_ packet: Data) {
+    fileprivate func deliverPacket(_ packet: UnsafeRawBufferPointer) {
         state.read { $0.receivingPacketHandler }?(packet)
     }
 }
@@ -134,7 +134,7 @@ package nonisolated final class QUICDatagramCarrierCore: QUICPublishingState {
     }
     private var phase: Phase = .idle
 
-    private var packetHandler: (@Sendable (Data) -> Void)?
+    private var packetHandler: (@Sendable (UnsafeRawBufferPointer) -> Void)?
     private var receiveErrorHandler: (@Sendable (Int32) -> Void)?
 
     package var onPathDown: (@Sendable () -> Void)?
@@ -152,7 +152,7 @@ package nonisolated final class QUICDatagramCarrierCore: QUICPublishingState {
 
     package var sendingEngine: QUICDatagramEngine? { phase.engine }
 
-    package var receivingPacketHandler: (@Sendable (Data) -> Void)? {
+    package var receivingPacketHandler: (@Sendable (UnsafeRawBufferPointer) -> Void)? {
         switch phase {
         case .connecting, .ready: packetHandler
         case .idle, .failed, .finished, .closed: nil
@@ -182,7 +182,7 @@ package nonisolated final class QUICDatagramCarrierCore: QUICPublishingState {
     // MARK: - Receive
 
     package func startReceiving(
-        onPacket: @escaping @Sendable (Data) -> Void,
+        onPacket: @escaping @Sendable (UnsafeRawBufferPointer) -> Void,
         onError: @escaping @Sendable (Int32) -> Void
     ) {
         let deadCode: Int32?
@@ -412,13 +412,11 @@ package nonisolated final class QUICDatagramEngine: Sendable {
                 received += 1
                 if count >= DatagramReceiveCoalescing.bulkDatagram { bulk += 1 }
                 guard count > 0 else { continue }
-                let content = Data(bytes: base, count: count)
+                let datagram = UnsafeMutableRawBufferPointer(start: base, count: count)
                 if let obfuscator {
-                    if let opened = obfuscator.open(content) {
-                        sink.packet(opened)
-                    }
+                    obfuscator.open(datagram) { sink.packet($0) }
                 } else {
-                    sink.packet(content)
+                    sink.packet(UnsafeRawBufferPointer(datagram))
                 }
             }
             return (received, bulk)
