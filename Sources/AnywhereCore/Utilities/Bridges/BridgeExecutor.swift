@@ -47,9 +47,9 @@ package nonisolated final class BridgeDeadlineTimer: @unchecked Sendable {
     private let timer: DispatchSourceTimer
     private let cancelled = OneShotLatch()
 
-    package init(queue: DispatchQueue, handler: @escaping @Sendable () -> Void) {
+    package init(queue: DispatchQueue, handlerFlags: DispatchWorkItemFlags = [], handler: @escaping @Sendable () -> Void) {
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.setEventHandler(handler: handler)
+        timer.setEventHandler(flags: handlerFlags, handler: handler)
         self.timer = timer
         timer.schedule(deadline: .distantFuture, leeway: .nanoseconds(0))
         timer.resume()

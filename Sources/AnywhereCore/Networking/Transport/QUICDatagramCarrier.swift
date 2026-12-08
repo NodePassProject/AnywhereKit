@@ -458,6 +458,7 @@ package nonisolated final class QUICDatagramEngine: Sendable {
         let socket = SocketReadinessBridge(
             descriptor: descriptor,
             queue: executor.queue,
+            handlerFlags: .assignCurrentContext,
             onReadable: { receiver.handleReadable() },
             onWritable: {},
             onPathLost: {
@@ -466,7 +467,7 @@ package nonisolated final class QUICDatagramEngine: Sendable {
         )
         receiver.attach(
             socket: socket,
-            timer: BridgeDeadlineTimer(queue: executor.queue) { [weak receiver] in receiver?.handlePoll() }
+            timer: BridgeDeadlineTimer(queue: executor.queue, handlerFlags: .assignCurrentContext) { [weak receiver] in receiver?.handlePoll() }
         )
         self.socket = socket
         self.receiver = receiver

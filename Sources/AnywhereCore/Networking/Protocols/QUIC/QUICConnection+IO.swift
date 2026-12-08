@@ -125,7 +125,7 @@ extension QUICConnectionCore {
     // MARK: Timer
 
     package func makeRetransmitTimer() -> BridgeDeadlineTimer {
-        BridgeDeadlineTimer(queue: executor.queue) { [weak owner] in
+        BridgeDeadlineTimer(queue: executor.queue, handlerFlags: .assignCurrentContext) { [weak owner] in
             owner?.update { $0.handleTimerFired() }
         }
     }

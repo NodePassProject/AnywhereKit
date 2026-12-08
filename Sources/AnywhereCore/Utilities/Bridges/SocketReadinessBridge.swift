@@ -45,6 +45,7 @@ package nonisolated final class SocketReadinessBridge: @unchecked Sendable {
     package init(
         descriptor: Int32,
         queue: DispatchQueue,
+        handlerFlags: DispatchWorkItemFlags = [],
         onReadable: @escaping @Sendable () -> Void,
         onWritable: @escaping @Sendable () -> Void,
         onPathLost: @escaping @Sendable () -> Void
@@ -52,10 +53,10 @@ package nonisolated final class SocketReadinessBridge: @unchecked Sendable {
         self.descriptor = descriptor
         let owner = Descriptor(descriptor)
         readSource = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
-        readSource.setEventHandler(handler: onReadable)
+        readSource.setEventHandler(flags: handlerFlags, handler: onReadable)
         readSource.setCancelHandler { owner.sourceCancelled() }
         writeSource = DispatchSource.makeWriteSource(fileDescriptor: descriptor, queue: queue)
-        writeSource.setEventHandler(handler: onWritable)
+        writeSource.setEventHandler(flags: handlerFlags, handler: onWritable)
         writeSource.setCancelHandler { owner.sourceCancelled() }
         pathEnrollment = PathLedger.shared.enroll(descriptor: descriptor, queue: queue, onPathLost: onPathLost)
     }
