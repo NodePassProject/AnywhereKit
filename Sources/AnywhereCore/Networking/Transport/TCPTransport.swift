@@ -302,6 +302,12 @@ package nonisolated final class TCPTransportEngine: Sendable {
     private static let minimumPenalty: UInt64 = 4_000_000
     private static let maximumPenalty: UInt64 = 1_000_000_000
     private static let writeVectorLimit = 128
+    private static let socketBufferSize: Int32 = {
+        var value: UInt32 = 0
+        var size = MemoryLayout<UInt32>.size
+        guard sysctlbyname("kern.ipc.maxsockbuf", &value, &size, nil, 0) == 0, value > 0 else { return 8 * 1024 * 1024 }
+        return Int32(clamping: value)
+    }()
 
     private let state: Mutex<State>
     private let queue = DispatchQueue(label: "com.argsment.Anywhere.TCPTransport", qos: .userInitiated)
@@ -487,6 +493,8 @@ package nonisolated final class TCPTransportEngine: Sendable {
                 continue
             }
             SocketAddress.setOption(descriptor, IPPROTO_TCP, TCP_NODELAY, 1)
+            SocketAddress.setOption(descriptor, SOL_SOCKET, SO_RCVBUF, Self.socketBufferSize)
+            SocketAddress.setOption(descriptor, SOL_SOCKET, SO_SNDBUF, Self.socketBufferSize)
             #if os(macOS)
             SocketAddress.setOption(descriptor, SOL_SOCKET, SO_KEEPALIVE, 1)
             SocketAddress.setOption(descriptor, IPPROTO_TCP, TCP_KEEPALIVE, 30)
