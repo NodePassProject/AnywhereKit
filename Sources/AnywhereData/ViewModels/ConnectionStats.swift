@@ -48,7 +48,7 @@ package class ConnectionStats {
         statsTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard await self?.pollStats() != nil else { break }
-                try? await Task.sleep(for: .seconds(1), precision: .relaxed)
+                try? await Task.sleep(for: .seconds(2), precision: .relaxed)
             }
         }
     }
