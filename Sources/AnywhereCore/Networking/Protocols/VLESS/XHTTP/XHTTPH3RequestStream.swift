@@ -239,8 +239,9 @@ package nonisolated final class XHTTPH3RequestStream: Sendable {
                 state.frameBufferOffset += consumed
 
                 if !state.headersReceived {
-                    outcome = Self.processResponseHeaders(frame, state: &state)
                     controlBytes += consumed
+                    guard HTTP3FrameType(rawValue: frame.type) != nil else { continue }
+                    outcome = Self.processResponseHeaders(frame, state: &state)
                     if case .failed = outcome { break }
                     if case .missingStatus = outcome { break }
                 } else if frame.type == HTTP3FrameType.data.rawValue {

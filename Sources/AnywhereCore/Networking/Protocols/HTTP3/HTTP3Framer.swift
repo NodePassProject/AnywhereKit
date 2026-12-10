@@ -91,9 +91,6 @@ package nonisolated enum HTTP3Framer {
         payload.append(contentsOf: QUICVarInt.encode(HTTP3SettingsID.enableConnectProtocol.rawValue))
         payload.append(contentsOf: QUICVarInt.encode(1))
 
-        payload.append(contentsOf: QUICVarInt.encode(HTTP3SettingsID.h3Datagram.rawValue))
-        payload.append(contentsOf: QUICVarInt.encode(1))
-
         var frame = Data()
         frame.append(contentsOf: QUICVarInt.encode(HTTP3FrameType.settings.rawValue))
         frame.append(contentsOf: QUICVarInt.encode(UInt64(payload.count)))
