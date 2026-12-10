@@ -62,6 +62,7 @@ package nonisolated struct StatsResponse: Codable, Sendable {
     package var handshakeMs: Int?
     package var avgDialMs: Int?
     package var avgHandshakeMs: Int?
+    package var proxyMode: ProxyMode?
 
     package init(
         bytesIn: Int64,
@@ -75,7 +76,8 @@ package nonisolated struct StatsResponse: Codable, Sendable {
         dialMs: Int? = nil,
         handshakeMs: Int? = nil,
         avgDialMs: Int? = nil,
-        avgHandshakeMs: Int? = nil
+        avgHandshakeMs: Int? = nil,
+        proxyMode: ProxyMode? = nil
     ) {
         self.bytesIn = bytesIn
         self.bytesOut = bytesOut
@@ -89,6 +91,7 @@ package nonisolated struct StatsResponse: Codable, Sendable {
         self.handshakeMs = handshakeMs
         self.avgDialMs = avgDialMs
         self.avgHandshakeMs = avgHandshakeMs
+        self.proxyMode = proxyMode
     }
     
     package init(from decoder: any Decoder) throws {
@@ -105,6 +108,7 @@ package nonisolated struct StatsResponse: Codable, Sendable {
         handshakeMs = try c.decodeIfPresent(Int.self, forKey: .handshakeMs)
         avgDialMs = try c.decodeIfPresent(Int.self, forKey: .avgDialMs)
         avgHandshakeMs = try c.decodeIfPresent(Int.self, forKey: .avgHandshakeMs)
+        proxyMode = (try? c.decodeIfPresent(ProxyMode.self, forKey: .proxyMode)) ?? nil
     }
 }
 

@@ -35,6 +35,8 @@ package class ConnectionStats {
     package private(set) var uploadBytesPerSecond: Int64?
     package private(set) var downloadBytesPerSecond: Int64?
 
+    package private(set) var proxyMode: ProxyMode?
+
     @ObservationIgnored private var statsTask: Task<Void, Never>?
     @ObservationIgnored private var send: (@Sendable (Data) async -> Data?)?
     @ObservationIgnored private var lastRateSample: (bytesIn: Int64, bytesOut: Int64, at: ContinuousClock.Instant)?
@@ -45,18 +47,19 @@ package class ConnectionStats {
         guard statsTask == nil else { return }
         statsTask = Task { [weak self] in
             while !Task.isCancelled {
+                guard await self?.pollStats() != nil else { break }
                 try? await Task.sleep(for: .seconds(1), precision: .relaxed)
-                guard let self, !Task.isCancelled else { break }
-                await self.pollStats()
             }
         }
     }
 
     package func stopPolling() {
+        generation &+= 1
         statsTask?.cancel()
         statsTask = nil
         send = nil
         lastRateSample = nil
+        proxyMode = nil
     }
 
     package func reset() {
@@ -121,6 +124,7 @@ package class ConnectionStats {
         self.handshakeMs = stats.handshakeMs
         self.avgDialMs = stats.avgDialMs
         self.avgHandshakeMs = stats.avgHandshakeMs
+        self.proxyMode = stats.proxyMode
     }
 
     private func updateRates(bytesIn: Int64, bytesOut: Int64) {

@@ -326,12 +326,12 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
             return encodeReply(response)
 
         case .fetchStats:
-            return encodeReply(statsRecorder.snapshot())
+            return encodeReply(await statsSnapshot())
 
         case .resetStats:
             tunnelStack.resetByteCounts()
             statsRecorder.reset()
-            return encodeReply(statsRecorder.snapshot())
+            return encodeReply(await statsSnapshot())
 
         case .fetchLogs:
             return encodeReply(LogsResponse(logs: tunnelStack.fetchLogs()))
@@ -354,6 +354,12 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
             tunnelStack.disarmThroughputTest()
             return encodeReply(throughputTestResponse())
         }
+    }
+
+    private func statsSnapshot() async -> StatsResponse {
+        var stats = statsRecorder.snapshot()
+        stats.proxyMode = await tunnelStack.proxyMode
+        return stats
     }
 
     private func throughputTestResponse() -> ThroughputTestResponse {

@@ -7,7 +7,7 @@
 
 import Foundation
 
-package nonisolated enum ProxyMode: String, CaseIterable {
+package nonisolated enum ProxyMode: String, CaseIterable, Codable {
     case strictGlobal
     case global
     case routed
