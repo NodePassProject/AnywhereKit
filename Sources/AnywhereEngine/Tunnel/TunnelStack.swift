@@ -500,9 +500,6 @@ package actor TunnelStack {
         )
     }
 
-    private let _reflectionEnabled = Atomic<Bool>(false)
-    package nonisolated var reflectionEnabled: Bool { _reflectionEnabled.load(ordering: .relaxed) }
-
     package func publishOutboundRoutingContext(configuration: ProxyConfiguration?) {
         let hostPolicy = hostPolicy
         OutboundConnector.setRoutingContext(OutboundConnector.RoutingContext(
@@ -514,10 +511,6 @@ package actor TunnelStack {
             defaultConfiguration: configuration,
             preventDNSLeak: hostPolicy.preventDNSLeak
         ))
-    }
-
-    package func publishReflectionEnabled() {
-        _reflectionEnabled.store(settings.reflectionEnabled, ordering: .relaxed)
     }
 
     private let _gatewayEnabled = Atomic<Bool>(false)
@@ -642,7 +635,6 @@ package actor TunnelStack {
         ConnectionMetrics.shared.setDefaultServer(configuration.id)
 
         publishUDPConfig()
-        publishReflectionEnabled()
         publishGatewayEnabled()
         publishOutboundRoutingContext(configuration: configuration)
 

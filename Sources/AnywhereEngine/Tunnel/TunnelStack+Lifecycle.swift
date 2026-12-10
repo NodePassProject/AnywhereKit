@@ -342,9 +342,6 @@ extension TunnelStack {
         if new.preventDNSLeak != old.preventDNSLeak {
             publishOutboundRoutingContext(configuration: configuration)
         }
-        if new.reflectionEnabled != old.reflectionEnabled {
-            publishReflectionEnabled()
-        }
         if new.gatewayEnabled != old.gatewayEnabled
             || new.gatewayMITMProfileServerEnabled != old.gatewayMITMProfileServerEnabled {
             publishGatewayEnabled()
@@ -352,7 +349,6 @@ extension TunnelStack {
         let tunnelRoutesChanged = new.tunnelIncludedRoutes != old.tunnelIncludedRoutes
             || new.tunnelExcludedRoutes != old.tunnelExcludedRoutes
             || new.hideVPNIcon != old.hideVPNIcon
-            || new.reflectionEnabled != old.reflectionEnabled
             || new.gatewayEnabled != old.gatewayEnabled
         if tunnelRoutesChanged {
             requestReapplyTunnelSettings()

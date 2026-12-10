@@ -240,15 +240,11 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: tunnelAddressIPv4)
 
         let hideVPNIcon = AWCore.getHideVPNIcon()
-        let reflectionEnabled = AWCore.getReflectionEnabled()
         let includedRoutes = Self.parseRoutes(AWCore.getTunnelIncludedRoutes())
         let excludedRoutes = Self.parseRoutes(AWCore.getTunnelExcludedRoutes())
 
         let ipv4Settings = NEIPv4Settings(addresses: [tunnelAddressIPv4], subnetMasks: [TunnelAddress.subnetMask])
         var includedIPv4Routes = [NEIPv4Route.default()] + includedRoutes
-        if reflectionEnabled {
-            includedIPv4Routes.append(NEIPv4Route(destinationAddress: TunnelAddress.reflection, subnetMask: "255.255.255.255"))
-        }
         if AWCore.getGatewayModeEnabled() {
             includedIPv4Routes.append(NEIPv4Route(destinationAddress: TunnelAddress.gatewayDNS, subnetMask: "255.255.255.255"))
         }

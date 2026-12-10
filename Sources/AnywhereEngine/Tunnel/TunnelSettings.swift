@@ -17,7 +17,6 @@ package nonisolated struct TunnelSettings: Equatable {
     package var quicPolicy: QUICPolicy = .blocked
     package var blockWebRTC = true
     package var preventDNSLeak = false
-    package var reflectionEnabled = false
     package var hideVPNIcon = false
     package var gatewayEnabled = false
     package var gatewayDeviceSettings: [GatewayDeviceSettings] = []
@@ -39,7 +38,6 @@ package nonisolated struct TunnelSettings: Equatable {
             quicPolicy: AWCore.getQUICPolicy(),
             blockWebRTC: AWCore.getBlockWebRTC(),
             preventDNSLeak: AWCore.getPreventDNSLeak(),
-            reflectionEnabled: AWCore.getReflectionEnabled(),
             hideVPNIcon: AWCore.getHideVPNIcon(),
             gatewayEnabled: AWCore.getGatewayModeEnabled(),
             gatewayDeviceSettings: AWCore.getGatewayDeviceSettings(),

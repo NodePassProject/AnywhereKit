@@ -176,20 +176,8 @@ extension TunnelStack {
     }
 
     private nonisolated func processInbound(_ packets: [InboundPacket]) {
-        var batch = packets
-        if reflectionEnabled {
-            batch = []
-            batch.reserveCapacity(packets.count)
-            for packet in packets {
-                if let reflected = Reflector.reflect(packet.bytes) {
-                    enqueueOutbound(reflected)
-                    continue
-                }
-                batch.append(packet)
-            }
-        }
-        if !batch.isEmpty, let ipStack = liveIPStack.withLock({ $0 }), !asleep.load(ordering: .relaxed) {
-            ipStack.input(batch)
+        if let ipStack = liveIPStack.withLock({ $0 }), !asleep.load(ordering: .relaxed) {
+            ipStack.input(packets)
         }
     }
     

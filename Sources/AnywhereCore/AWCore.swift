@@ -166,7 +166,6 @@ package nonisolated enum AWCore {
         case proxyDNSUDPServer
         case proxyMode
         case quicPolicy
-        case reflectionEnabled
         case remnawaveHWID
         case remnawaveHWIDEnabled
         case ruleSetAssignments
@@ -750,14 +749,6 @@ package nonisolated enum AWCore {
 
     package static func setHideVPNIcon(_ value: Bool) {
         store.set(value, forKey: .hideVPNIcon)
-    }
-
-    package static func getReflectionEnabled() -> Bool {
-        store.bool(forKey: .reflectionEnabled)
-    }
-
-    package static func setReflectionEnabled(_ value: Bool) {
-        store.set(value, forKey: .reflectionEnabled)
     }
 
     package static func getRemnawaveHWIDEnabled() -> Bool {
