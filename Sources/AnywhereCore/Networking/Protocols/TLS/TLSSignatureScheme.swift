@@ -59,7 +59,7 @@ package nonisolated enum TLS13CertificateVerifier {
         keyDerivation: TLS13KeyDerivation?
     ) -> Error? {
         guard let keyDerivation else {
-            return AnywhereError.tls(.handshakeFailed(detail: "internal: key schedule unavailable"))
+            return AnywhereError.tls(.handshakeFailed(detail: "key schedule unavailable"))
         }
 
         guard let transcript = transcriptBeforeCertVerify,
@@ -89,7 +89,7 @@ package nonisolated enum TLS13CertificateVerifier {
 
         guard isValid else {
             let message = error?.takeRetainedValue().localizedDescription ?? "Signature verification failed"
-            return AnywhereError.tls(.certificateValidationFailed(detail: "CertificateVerify failed: \(message)"))
+            return AnywhereError.tls(.certificateValidationFailed(detail: "CertificateVerify failed (\(message))"))
         }
 
         return nil
@@ -103,7 +103,7 @@ package nonisolated enum TLS13CertificateVerifier {
         keyDerivation: TLS13KeyDerivation?
     ) -> Error? {
         guard let keyDerivation else {
-            return AnywhereError.tls(.handshakeFailed(detail: "internal: key schedule unavailable"))
+            return AnywhereError.tls(.handshakeFailed(detail: "key schedule unavailable"))
         }
 
         guard let transcript = transcriptBeforeCertVerify, let signature else {

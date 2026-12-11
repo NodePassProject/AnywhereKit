@@ -332,7 +332,7 @@ nonisolated extension AnywhereError.DNS {
     package var failureDescription: String {
         switch self {
         case .resolutionFailed(let host, let detail):
-            "resolution failed" + (host.map { " for \($0)" } ?? "") + (detail.map { ": \($0)" } ?? "")
+            "resolution failed" + (host.map { " for \($0)" } ?? "") + (detail.map { " (\($0))" } ?? "")
         case .noAddresses(let host): "no addresses found for \(host)"
         case .malformedResponse: "server returned a malformed response"
         case .timedOut(let host): "resolution timed out for \(host)"
@@ -343,10 +343,10 @@ nonisolated extension AnywhereError.DNS {
 nonisolated extension AnywhereError.Transport {
     package var failureDescription: String {
         switch self {
-        case .posix(let op, let errno): "\(op.rawValue) failed: \(String(cString: strerror(errno)))"
+        case .posix(let op, let errno): "\(AnywhereError.posixMessage(errno)) while \(op.activity)"
         case .notConnected: "connection is not open"
         case .connectionFailed(let endpoint, let detail):
-            "connect" + (endpoint.map { " to \($0)" } ?? "") + " failed: \(detail)"
+            detail + (endpoint.map { " (\($0))" } ?? "")
         case .timedOut(let op, let endpoint, let detail):
             "timed out \(op.activity)" + (endpoint.map { " \(op.preposition) \($0)" } ?? "") + (detail.map { " (\($0))" } ?? "")
         case .terminated: "transport terminated"
@@ -378,11 +378,11 @@ nonisolated extension AnywhereError.Transport.Operation {
 nonisolated extension AnywhereError.TLS {
     package var failureDescription: String {
         switch self {
-        case .handshakeFailed(let detail): "handshake failed: \(detail)"
-        case .certificateValidationFailed(let detail): "certificate validation failed: \(detail)"
+        case .handshakeFailed(let detail): detail
+        case .certificateValidationFailed(let detail): detail
         case .unsupportedVersion: "unsupported protocol version"
         case .alert(let level, let code):
-            "peer sent \(level == 2 ? "a fatal alert" : "an alert"): \(TLSRecordCrypto.alertName(code)) (\(code))"
+            "peer sent \(level == 2 ? "fatal alert" : "alert") \(TLSRecordCrypto.alertName(code)) (\(code))"
         case .unexpectedAlert: "peer sent an alert that could not be read"
         case .helloRetryRequest: "server requested hello retry"
         case .record(let f): f.failureDescription
@@ -404,7 +404,7 @@ nonisolated extension AnywhereError.TLS.Record {
         case .ivGenerationFailed: "IV generation failed"
         case .authenticationFailed: "record authentication failed"
         case .macVerificationFailed: "record MAC verification failed"
-        case .malformed(let detail): "malformed record: \(detail)"
+        case .malformed(let detail): detail
         case .connectionUnavailable: "underlying connection is no longer available"
         }
     }
@@ -417,7 +417,7 @@ nonisolated extension AnywhereError.TLS.ClientHello {
         case .notHandshake: "not a handshake record"
         case .notClientHello: "not a ClientHello"
         case .lengthMismatch: "ClientHello length mismatch"
-        case .malformed(let detail): "malformed ClientHello: \(detail)"
+        case .malformed(let detail): detail
         }
     }
 }
@@ -456,9 +456,9 @@ nonisolated extension AnywhereError.TLS.Reality {
 nonisolated extension AnywhereError.QUIC {
     package var failureDescription: String {
         switch self {
-        case .connectionFailed(let detail): "connection failed: \(detail)"
-        case .handshakeFailed(let detail): "handshake failed: \(detail)"
-        case .streamFailed(let detail): "stream failed: \(detail)"
+        case .connectionFailed(let detail): detail
+        case .handshakeFailed(let detail): detail
+        case .streamFailed(let detail): "stream failed (\(detail))"
         case .streamReset(let code): "stream reset by peer (application code \(code))"
         case .streamClosedWithError(let code): "stream closed with an error (application code \(code))"
         case .datagramTooLarge(let limit): "datagram exceeds \(limit) bytes"
@@ -472,31 +472,29 @@ nonisolated extension AnywhereError.QUIC {
 nonisolated extension AnywhereError.Proxy {
     package var failureDescription: String {
         switch self {
-        case .invalidConfiguration(let detail): "invalid configuration: \(detail)"
+        case .invalidConfiguration(let detail): detail
         case .notReady: "connection is not ready"
-        case .handshakeFailed(let detail): "handshake failed: \(detail)"
+        case .handshakeFailed(let detail): detail
         case .authenticationRequired: "server requires authentication"
         case .authenticationRejected(let status, let detail):
-            "authentication rejected"
-                + (status.map { " (status \($0))" } ?? "")
-                + (detail.map { ": \($0)" } ?? "")
-        case .tunnelRejected(let detail): "tunnel rejected: \(detail)"
-        case .protocolViolation(let detail): "protocol violation: \(detail)"
-        case .upgradeFailed(let detail): "upgrade failed: \(detail)"
+            "authentication rejected" + AnywhereError.qualifier(status.map { "status \($0)" }, detail)
+        case .tunnelRejected(let detail): "tunnel rejected (\(detail))"
+        case .protocolViolation(let detail): detail
+        case .upgradeFailed(let detail): detail
         case .rpcFailed(let status, let method, let message):
-            "RPC \(method) failed (status \(status))" + (message.map { ": \($0)" } ?? "")
+            "RPC \(method) failed" + AnywhereError.qualifier("status \(status)", message)
         case .streamClosed: "stream closed"
         case .connectionClosed(let detail):
-            "connection closed" + (detail.map { ": \($0)" } ?? "")
+            detail ?? "connection closed"
         case .webSocketClosed(let code, let reason):
-            "closed by peer (code \(code))" + (reason.isEmpty ? "" : ": \(reason)")
+            "closed by peer" + AnywhereError.qualifier("code \(code)", reason.isEmpty ? nil : reason)
         case .streamReset(let code): "stream reset (code \(code))"
         case .goaway: "server is closing the connection (GOAWAY)"
         case .streamIDsExhausted: "stream IDs exhausted"
         case .flowRejected(let code):
-            "server rejected the flow: \(NowhereProtocol.FlowRejectCode(rawValue: code)?.label ?? "unknown reason") (code \(code))"
+            "server rejected the flow" + AnywhereError.qualifier(NowhereProtocol.FlowRejectCode(rawValue: code)?.label, "code \(code)")
         case .openTimeout: "timed out opening a stream"
-        case .unsupported(let feature): "unsupported: \(feature)"
+        case .unsupported(let feature): "\(feature) is not supported"
         case .datagramTooLarge(let maxFrame, let headerSize):
             "destination too large for datagram (max frame \(maxFrame), header \(headerSize))"
         case .packetTooLarge: "packet exceeds datagram size limit"
@@ -508,7 +506,7 @@ nonisolated extension AnywhereError.Proxy {
 nonisolated extension AnywhereError.Proxy.Cipher {
     package var failureDescription: String {
         switch self {
-        case .unsupportedMethod(let name): "unsupported cipher method: \(name)"
+        case .unsupportedMethod(let name): "unsupported cipher method \(name)"
         case .invalidKey: "invalid key material"
         case .encryptionFailed: "encryption failed"
         case .decryptionFailed: "decryption failed"
@@ -522,7 +520,7 @@ nonisolated extension AnywhereError.Proxy.Cipher {
 nonisolated extension AnywhereError.Routing {
     package var failureDescription: String {
         switch self {
-        case .rejectedByRule(let host): "rejected by routing rule: \(host)"
+        case .rejectedByRule(let host): "\(host) rejected by routing rule"
         case .dropped: "dropped by routing policy"
         case .payloadCorrupted(let issue): "routing payload corrupted (\(issue.label))"
         }
@@ -548,7 +546,7 @@ nonisolated extension AnywhereError.MITM {
         case .scriptBudgetExceeded(let limit): "script body budget exceeded (\(limit) bytes)"
         case .scriptStoreCapacityExceeded: "script store capacity exceeded"
         case .scriptStoreWriteFailed: "script store write failed"
-        case .scriptMessageMalformed(let detail): "script bridge message malformed: \(detail)"
+        case .scriptMessageMalformed(let detail): "malformed script bridge message (\(detail))"
         case .invalidScriptRequest: "script request could not be serialized"
         case .upstreamHandshakeTimeout: "upstream TLS handshake timed out"
         case .requestHeadersTooLarge: "request headers too large"
@@ -562,18 +560,18 @@ nonisolated extension AnywhereError.MITM {
 nonisolated extension AnywhereError.Certificate {
     package var failureDescription: String {
         switch self {
-        case .keyGenerationFailed(let detail): "key generation failed: \(detail)"
+        case .keyGenerationFailed(let detail): "key generation failed (\(detail))"
         case .keychainWriteFailed(let status): "keychain write failed (OSStatus \(status))"
         case .keychainReadFailed(let status): "keychain read failed (OSStatus \(status))"
         case .missingCAComponents: "CA key or certificate missing"
-        case .buildFailed(let underlying): "certificate build failed: \(AnywhereError.describe(underlying))"
-        case .signingFailed(let detail): "signing failed: \(detail)"
+        case .buildFailed(let underlying): "certificate build failed (\(AnywhereError.describe(underlying)))"
+        case .signingFailed(let detail): "signing failed (\(detail))"
         case .publicKeyExportFailed: "public key export failed"
         case .invalidPublicKey: "invalid public key"
-        case .asn1ParseFailed(let detail): "ASN.1 parse failed: \(detail)"
+        case .asn1ParseFailed(let detail): "ASN.1 parse failed (\(detail))"
         case .importFailed(let status): "certificate import failed (OSStatus \(status))"
         case .incorrectPassword: "incorrect certificate password"
-        case .unusableAuthority(let detail): "certificate cannot be used as a certificate authority: \(detail)"
+        case .unusableAuthority(let detail): "certificate cannot be used as a certificate authority (\(detail))"
         case .privateKeyNotExportable: "private key cannot be exported"
         case .exportFailed(let status): "certificate export failed (status \(status))"
         }
@@ -584,13 +582,13 @@ nonisolated extension AnywhereError.Store {
     package var failureDescription: String {
         switch self {
         case .loadFailed(let resource, let underlying):
-            "failed to load \(resource.rawValue): \(AnywhereError.describe(underlying))"
+            "failed to load \(resource.rawValue) (\(AnywhereError.describe(underlying)))"
         case .saveFailed(let resource, let underlying):
-            "failed to save \(resource.rawValue): \(AnywhereError.describe(underlying))"
+            "failed to save \(resource.rawValue) (\(AnywhereError.describe(underlying)))"
         case .missing(let resource): "\(resource.rawValue) not found"
         case .corrupted(let resource, let detail):
-            "\(resource.rawValue) corrupted" + (detail.map { ": \($0)" } ?? "")
-        case .syncFailed(let underlying): "sync failed: \(AnywhereError.describe(underlying))"
+            "\(resource.rawValue) corrupted" + (detail.map { " (\($0))" } ?? "")
+        case .syncFailed(let underlying): "sync failed (\(AnywhereError.describe(underlying)))"
         }
     }
 }
@@ -598,10 +596,10 @@ nonisolated extension AnywhereError.Store {
 nonisolated extension AnywhereError.Parse {
     package var failureDescription: String {
         switch self {
-        case .invalidURL(let string): "invalid URL: \(string)"
+        case .invalidURL(let string): "invalid URL (\(string))"
         case .proxyURI(let f): f.failureDescription
-        case .ajson(let detail): "AJSON: \(detail)"
-        case .yaml(let detail): "YAML: \(detail)"
+        case .ajson(let detail): "invalid AJSON (\(detail))"
+        case .yaml(let detail): "invalid YAML (\(detail))"
         case .clashConfigMissingProxies: "missing 'proxies' key"
         }
     }
@@ -611,9 +609,9 @@ nonisolated extension AnywhereError.Parse.ProxyURI {
     package var failureDescription: String {
         switch self {
         case .unsupportedScheme(let scheme):
-            "unsupported scheme" + (scheme.map { ": \($0)" } ?? "")
+            "unsupported scheme" + (scheme.map { " \($0)" } ?? "")
         case .missingFields: "required fields missing"
-        case .invalidValue(let field, let value): "invalid \(field): \(value)"
+        case .invalidValue(let field, let value): "invalid \(field) \(value)"
         case .noPublicKeys: "no public keys"
         }
     }
@@ -637,9 +635,9 @@ nonisolated extension AnywhereError.Tunnel {
         switch self {
         case .invalidConfiguration: "invalid or missing configuration"
         case .settingsApplyFailed(let underlying):
-            "failed to apply tunnel settings: \(AnywhereError.describe(underlying))"
+            "failed to apply tunnel settings (\(AnywhereError.describe(underlying)))"
         case .ipcFailed(let underlying):
-            "provider message failed: \(AnywhereError.describe(underlying))"
+            "provider message failed (\(AnywhereError.describe(underlying)))"
         case .sessionUnavailable: "tunnel session unavailable"
         }
     }
@@ -648,8 +646,20 @@ nonisolated extension AnywhereError.Tunnel {
 nonisolated extension AnywhereError.Diagnostics {
     package var failureDescription: String {
         switch self {
-        case .latencyProbeFailed(let status): "latency probe returned unexpected status: \(status)"
+        case .latencyProbeFailed(let status): "latency probe returned unexpected status \(status)"
         }
+    }
+}
+
+nonisolated extension AnywhereError {
+    package static func posixMessage(_ code: Int32) -> String {
+        let message = String(cString: strerror(code))
+        return message.prefix(1).lowercased() + message.dropFirst()
+    }
+
+    fileprivate static func qualifier(_ parts: String?...) -> String {
+        let present = parts.compactMap(\.self)
+        return present.isEmpty ? "" : " (\(present.joined(separator: ", ")))"
     }
 }
 
@@ -759,13 +769,15 @@ nonisolated extension AnywhereLogger {
         request: UUID? = nil
     ) {
         guard let level = AnywhereError.logLevel(of: error) else { return }
+        let cause = AnywhereError.cause(of: error)
         log(
             LogEvent(
                 level: min(level, ceiling),
                 scope: scope,
                 subject: subject(),
                 message: message(),
-                cause: AnywhereError.cause(of: error, reportedIn: scope),
+                cause: cause.text,
+                layer: cause.layer,
                 trace: AnywhereError.trace(of: error),
                 request: request
             )
@@ -774,12 +786,12 @@ nonisolated extension AnywhereLogger {
 }
 
 nonisolated extension AnywhereError {
-    package static func cause(of error: any Error, reportedIn scope: LogScope) -> String {
+    package static func cause(of error: any Error) -> (layer: LogScope?, text: String) {
         let root = (error as? TracedError)?.root ?? error
-        if let root = root as? AnywhereError, root.scope == scope {
-            return root.conciseDescription
+        if let root = root as? AnywhereError {
+            return (root.scope, root.conciseDescription)
         }
-        return logDescription(root)
+        return (nil, describe(root))
     }
 
     package static func trace(of error: any Error) -> [TracedError.Frame] {

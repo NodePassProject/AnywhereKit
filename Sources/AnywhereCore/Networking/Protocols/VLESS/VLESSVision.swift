@@ -475,7 +475,7 @@ package nonisolated final class VLESSVisionConnection: ProxyConnection {
         while true {
             let readerPhase = trafficState.withLock { $0.readerPhase }
             if readerPhase == .failed {
-                throw AnywhereError.proxy(.vless, .protocolViolation(detail: "Vision: invalid padding command"))
+                throw AnywhereError.proxy(.vless, .protocolViolation(detail: "invalid Vision padding command"))
             }
 
             if readerPhase == .direct {
@@ -491,7 +491,7 @@ package nonisolated final class VLESSVisionConnection: ProxyConnection {
                 (processReceiveData(&data, state: &state), state.readerPhase == .failed)
             }
             if failed {
-                throw AnywhereError.proxy(.vless, .protocolViolation(detail: "Vision: invalid padding command"))
+                throw AnywhereError.proxy(.vless, .protocolViolation(detail: "invalid Vision padding command"))
             }
 
             if processedData.isEmpty {

@@ -70,7 +70,7 @@ package actor VLESSVisionUDPStream {
             throw AnywhereError.proxy(.vless, .connectionClosed(detail: "mux stream closed"))
         }
         guard let multiplexer else {
-            throw AnywhereError.proxy(.vless, .connectionClosed(detail: "internal: mux multiplexer deallocated"))
+            throw AnywhereError.proxy(.vless, .connectionClosed(detail: "mux multiplexer deallocated"))
         }
         try await sendChain.run { [weak self] in
             guard let self else { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "mux stream closed")) }

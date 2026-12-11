@@ -990,7 +990,7 @@ nonisolated private struct ASN1Parser {
         }
         let tag = data[offset]
         if let expected = expectedTag, tag != expected {
-            throw AnywhereError.certificate(.asn1ParseFailed(detail: "tag mismatch: expected \(expected), got \(tag)"))
+            throw AnywhereError.certificate(.asn1ParseFailed(detail: "expected tag \(expected), got \(tag)"))
         }
         let start = offset
         let (length, lengthBytes) = try parseLength(at: offset + 1)

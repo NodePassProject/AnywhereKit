@@ -258,7 +258,7 @@ package actor NowhereTCPConnection: ProxyConnection {
         guard !receiveInProgress else {
             throw AnywhereError.proxy(
                 .nowhere,
-                .protocolViolation(detail: "internal: overlapping receive on TLS carrier")
+                .protocolViolation(detail: "overlapping receive on TLS carrier")
             )
         }
         receiveInProgress = true

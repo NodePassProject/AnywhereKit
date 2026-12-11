@@ -452,21 +452,21 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         if isNewStream { highestStreamID = streamID }
 
         guard MITMBridgeHeaders.pseudoHeadersValid(decoded, isRequest: true) else {
-            logger.warning(.mitm, "HTTP/2 client: Malformed pseudo-headers", subject: host)
+            logger.warning(.mitm, "HTTP/2 client", cause: "malformed pseudo-headers", subject: host)
             rstToClient(streamID, errorCode: Codec.ErrorCode.protocolError,
                         abortUpstream: requestStreams[streamID] != nil)
             return false
         }
 
         if let invalidOctet = HTTPHeader.firstInvalidOctet(decoded) {
-            logger.warning(.mitm, "HTTP/2 client: Invalid header: \(HTTPHeader.escapedForLog(invalidOctet.name)): \(invalidOctet.reason)", subject: host)
+            logger.warning(.mitm, "HTTP/2 client", cause: "invalid header \(HTTPHeader.escapedForLog(invalidOctet.name)) (\(invalidOctet.reason))", subject: host)
             rstToClient(streamID, errorCode: Codec.ErrorCode.protocolError,
                         abortUpstream: requestStreams[streamID] != nil)
             return false
         }
 
         guard MITMBridgeHeaders.h2ConnectionHeadersAbsent(decoded) else {
-            logger.warning(.mitm, "HTTP/2 client: Connection-specific header", subject: host)
+            logger.warning(.mitm, "HTTP/2 client", cause: "connection-specific header", subject: host)
             rstToClient(streamID, errorCode: Codec.ErrorCode.protocolError,
                         abortUpstream: requestStreams[streamID] != nil)
             return false
@@ -474,17 +474,17 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
 
         if HTTPHeader.firstValue(in: decoded, named: ":method") == nil {
             guard requestStreams[streamID] != nil else {
-                logger.warning(.mitm, "HTTP/2 client: Missing :method", subject: host)
+                logger.warning(.mitm, "HTTP/2 client", cause: "missing :method", subject: host)
                 rstToClient(streamID, errorCode: Codec.ErrorCode.protocolError, abortUpstream: false)
                 return false
             }
             guard endStream else {
-                logger.warning(.mitm, "HTTP/2 client: Trailers without END_STREAM", subject: host)
+                logger.warning(.mitm, "HTTP/2 client", cause: "trailers without END_STREAM", subject: host)
                 rstToClient(streamID, errorCode: Codec.ErrorCode.protocolError, abortUpstream: true)
                 return false
             }
             guard !decoded.contains(where: { $0.name.hasPrefix(":") }) else {
-                logger.warning(.mitm, "HTTP/2 client: Pseudo-header in trailers", subject: host)
+                logger.warning(.mitm, "HTTP/2 client", cause: "pseudo-header in trailers", subject: host)
                 rstToClient(streamID, errorCode: Codec.ErrorCode.protocolError, abortUpstream: true)
                 return false
             }
@@ -508,7 +508,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         }
 
         guard MITMBridgeHeaders.requestPseudoHeadersComplete(decoded) else {
-            logger.warning(.mitm, "HTTP/2 client: Incomplete pseudo-headers", subject: host)
+            logger.warning(.mitm, "HTTP/2 client", cause: "incomplete pseudo-headers", subject: host)
             rstToClient(streamID, errorCode: Codec.ErrorCode.protocolError, abortUpstream: false)
             return false
         }
@@ -675,7 +675,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         guard HTTPHeader.isValidName(method),
               HTTPHeader.isValidValue(path), !path.utf8.contains(0x20),
               HTTPHeader.isValidValue(authority) else {
-            logger.warning(.mitm, "HTTP/2 client: Malformed pseudo-headers", subject: host)
+            logger.warning(.mitm, "HTTP/2 client", cause: "malformed pseudo-headers", subject: host)
             return nil
         }
         return MITMRequestHead(
@@ -729,13 +729,13 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             }
             if let remaining {
                 guard body.count <= remaining else {
-                    logger.warning(.mitm, "HTTP/2 client: Body exceeds Content-Length", subject: host)
+                    logger.warning(.mitm, "HTTP/2 client", cause: "body exceeds Content-Length", subject: host)
                     rstToClient(id, errorCode: Codec.ErrorCode.protocolError, abortUpstream: true)
                     return false
                 }
                 let left = remaining - body.count
                 guard !(endStream && left != 0) else {
-                    logger.warning(.mitm, "HTTP/2 client: Body shorter than Content-Length", subject: host)
+                    logger.warning(.mitm, "HTTP/2 client", cause: "body shorter than Content-Length", subject: host)
                     rstToClient(id, errorCode: Codec.ErrorCode.protocolError, abortUpstream: true)
                     return false
                 }
@@ -779,7 +779,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         switch requestStreams[streamID] {
         case .streaming(let remaining):
             if let remaining, remaining != 0 {
-                logger.warning(.mitm, "HTTP/2 client: Body shorter than Content-Length", subject: host)
+                logger.warning(.mitm, "HTTP/2 client", cause: "body shorter than Content-Length", subject: host)
                 rstToClient(streamID, errorCode: Codec.ErrorCode.protocolError, abortUpstream: true)
                 return false
             }
@@ -948,11 +948,11 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     private func answerWithSynthesizedResponse(streamID: UInt32, response: MITMScriptEngine.SynthesizedResponse) {
         requestStreams[streamID] = .answeredWithSynthesizedResponse
         let sanitized = response.sanitizedHeaders(lowercaseNames: true) { name in
-            logger.warning(.script, "Anywhere.respond: Invalid header: \(name)")
+            logger.warning(.script, "Anywhere.respond", cause: "invalid header \(name)")
         }
         let headers = response.withDateStamp(sanitized, lowercaseName: true)
         let body = response.truncatedBody(cap: MITMBodyCodec.maxBufferedBodyBytes) {
-            logger.warning(.script, "Anywhere.respond: Body too large")
+            logger.warning(.script, "Anywhere.respond", cause: "body too large")
         }
         deliverResponseHead(streamID: streamID, status: response.status, headers: headers, endStream: body.isEmpty)
         if !body.isEmpty { deliverResponseData(streamID: streamID, body, endStream: true) }

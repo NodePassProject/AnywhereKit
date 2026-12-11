@@ -128,7 +128,7 @@ extension XHTTPConnection {
                 let isDownload = frame.streamId == 0 || frame.streamId == downloadStreamId
                 if isDownload {
                     if let rejection = Self.checkH2ResponseStatus(frame.payload) {
-                        throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "H2 response rejected: \(rejection)"))
+                        throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "H2 response rejected (\(rejection))"))
                     }
                     state.withLock { $0.h2ResponseReceived = true }
                 }

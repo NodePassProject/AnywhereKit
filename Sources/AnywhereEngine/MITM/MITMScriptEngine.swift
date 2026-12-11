@@ -411,7 +411,7 @@ package actor MITMScriptEngine {
             deliver(outcome(forDirective: directive, original: original, updated: updated), for: run)
         } else {
             if let reason {
-                logger.warning(.script, "process(ctx) rejected: \(Self.describe(reason))", subject: run.ruleSetName)
+                logger.warning(.script, "process(ctx) rejected", cause: Self.describe(reason), subject: run.ruleSetName)
             }
             deliver(.modified(original), for: run)
         }
@@ -644,11 +644,11 @@ package actor MITMScriptEngine {
                 continue
             }
             guard HTTPHeader.isValidName(name) else {
-                logger.warning(.script, "Invalid header name: \(name)")
+                logger.warning(.script, "Invalid header name \(name)")
                 continue
             }
             guard HTTPHeader.isValidValue(value) else {
-                logger.warning(.script, "Invalid header value: \(name)")
+                logger.warning(.script, "Invalid header value \(name)")
                 continue
             }
             result.append((name: name, value: value))
@@ -1311,11 +1311,11 @@ package actor MITMScriptEngine {
         let addBlock: @convention(block) (JSValue, String, JSValue) -> JSValue = { body, path, value in
             let context = JSContext.current()!
             guard let resolvedValue = Self.jsonValue(from: value, in: context) else {
-                logger.warning(.script, "Anywhere.json.add: Value is undefined")
+                logger.warning(.script, "Anywhere.json.add", cause: "value is undefined")
                 return Self.jsonPassthrough(body, in: context)
             }
             guard let segments = MITMJSONPatch.parseJSONPath(path) else {
-                logger.warning(.script, "Anywhere.json.add: Invalid path: \(path)")
+                logger.warning(.script, "Anywhere.json.add", cause: "invalid path \(path)")
                 return Self.jsonPassthrough(body, in: context)
             }
             return Self.runJSONOperation(body, in: context) { root in
@@ -1326,11 +1326,11 @@ package actor MITMScriptEngine {
         let replaceBlock: @convention(block) (JSValue, String, JSValue) -> JSValue = { body, path, value in
             let context = JSContext.current()!
             guard let resolvedValue = Self.jsonValue(from: value, in: context) else {
-                logger.warning(.script, "Anywhere.json.replace: Value is undefined")
+                logger.warning(.script, "Anywhere.json.replace", cause: "value is undefined")
                 return Self.jsonPassthrough(body, in: context)
             }
             guard let segments = MITMJSONPatch.parseJSONPath(path) else {
-                logger.warning(.script, "Anywhere.json.replace: Invalid path: \(path)")
+                logger.warning(.script, "Anywhere.json.replace", cause: "invalid path \(path)")
                 return Self.jsonPassthrough(body, in: context)
             }
             return Self.runJSONOperation(body, in: context) { root in
@@ -1341,7 +1341,7 @@ package actor MITMScriptEngine {
         let replaceRecursiveBlock: @convention(block) (JSValue, String, JSValue) -> JSValue = { body, key, value in
             let context = JSContext.current()!
             guard let resolvedValue = Self.jsonValue(from: value, in: context) else {
-                logger.warning(.script, "Anywhere.json.replaceRecursive: Value is undefined")
+                logger.warning(.script, "Anywhere.json.replaceRecursive", cause: "value is undefined")
                 return Self.jsonPassthrough(body, in: context)
             }
             return Self.runJSONOperation(body, in: context) { root in
@@ -1352,7 +1352,7 @@ package actor MITMScriptEngine {
         let deleteBlock: @convention(block) (JSValue, String) -> JSValue = { body, path in
             let context = JSContext.current()!
             guard let segments = MITMJSONPatch.parseJSONPath(path) else {
-                logger.warning(.script, "Anywhere.json.delete: Invalid path: \(path)")
+                logger.warning(.script, "Anywhere.json.delete", cause: "invalid path \(path)")
                 return Self.jsonPassthrough(body, in: context)
             }
             return Self.runJSONOperation(body, in: context) { root in
@@ -1370,7 +1370,7 @@ package actor MITMScriptEngine {
         let removeWhereKeyExistsBlock: @convention(block) (JSValue, String, String) -> JSValue = { body, path, key in
             let context = JSContext.current()!
             guard let segments = MITMJSONPatch.parseJSONPath(path) else {
-                logger.warning(.script, "Anywhere.json.removeWhereKeyExists: Invalid path: \(path)")
+                logger.warning(.script, "Anywhere.json.removeWhereKeyExists", cause: "invalid path \(path)")
                 return Self.jsonPassthrough(body, in: context)
             }
             return Self.runJSONOperation(body, in: context) { root in
@@ -1381,7 +1381,7 @@ package actor MITMScriptEngine {
         let removeWhereFieldInBlock: @convention(block) (JSValue, String, String, JSValue) -> JSValue = { body, path, field, valuesValue in
             let context = JSContext.current()!
             guard let segments = MITMJSONPatch.parseJSONPath(path) else {
-                logger.warning(.script, "Anywhere.json.removeWhereFieldIn: Invalid path: \(path)")
+                logger.warning(.script, "Anywhere.json.removeWhereFieldIn", cause: "invalid path \(path)")
                 return Self.jsonPassthrough(body, in: context)
             }
             let matchValues = Self.jsonArrayValues(from: valuesValue, in: context)
@@ -1408,7 +1408,7 @@ package actor MITMScriptEngine {
             return makeUint8Array(in: context, from: original)
         }
         guard let out = MITMJSONPatch.serialize(root) else {
-            logger.warning(.script, "Anywhere.json: Result not serializable")
+            logger.warning(.script, "Anywhere.json", cause: "result not serializable")
             return makeUint8Array(in: context, from: original)
         }
         return makeUint8Array(in: context, from: out)
@@ -1542,7 +1542,7 @@ package actor MITMScriptEngine {
             if (100...599).contains(raw) {
                 status = raw
             } else {
-                logger.warning(.script, "Anywhere.respond: Invalid status: \(statusDouble)")
+                logger.warning(.script, "Anywhere.respond", cause: "invalid status \(statusDouble)")
                 status = 200
             }
         } else {
@@ -1746,7 +1746,7 @@ package actor MITMScriptEngine {
         if value.isArray {
             return (headersFromValue(value) ?? []).filter { entry in
                 guard !Self.forbiddenRequestHeaders.contains(entry.name.lowercased()) else {
-                    logger.warning(.script, "Anywhere.http: Forbidden header: \(entry.name)")
+                    logger.warning(.script, "Anywhere.http", cause: "forbidden header \(entry.name)")
                     return false
                 }
                 return true
@@ -1765,15 +1765,15 @@ package actor MITMScriptEngine {
                   let value = valueElement.toString()
             else { continue }
             guard HTTPHeader.isValidName(name) else {
-                logger.warning(.script, "Anywhere.http: Invalid header name: \(name)")
+                logger.warning(.script, "Anywhere.http", cause: "invalid header name \(name)")
                 continue
             }
             guard HTTPHeader.isValidValue(value) else {
-                logger.warning(.script, "Anywhere.http: Invalid header value: \(name)")
+                logger.warning(.script, "Anywhere.http", cause: "invalid header value \(name)")
                 continue
             }
             guard !Self.forbiddenRequestHeaders.contains(name.lowercased()) else {
-                logger.warning(.script, "Anywhere.http: Forbidden header: \(name)")
+                logger.warning(.script, "Anywhere.http", cause: "forbidden header \(name)")
                 continue
             }
             out.append((name: name, value: value))
@@ -1866,11 +1866,11 @@ package actor MITMScriptEngine {
         var iterator = string.unicodeScalars.makeIterator()
         while let highScalar = iterator.next() {
             guard let lowScalar = iterator.next() else {
-                logger.warning(.script, "Anywhere.hex.decode: Odd-length input")
+                logger.warning(.script, "Anywhere.hex.decode", cause: "odd-length input")
                 return Data()
             }
             guard let high = hexNibble(highScalar), let low = hexNibble(lowScalar) else {
-                logger.warning(.script, "Anywhere.hex.decode: Invalid hex character")
+                logger.warning(.script, "Anywhere.hex.decode", cause: "invalid hex character")
                 return Data()
             }
             out.append((high << 4) | low)
@@ -2057,9 +2057,9 @@ package actor MITMScriptEngine {
                 }
                 entries.append(ProtobufEntry(field: UInt32(fieldNumber), wire: 5, value: .bytes(bytes)))
             case 3, 4:
-                throw AnywhereError.mitm(.scriptMessageMalformed(detail: "entry \(index).wire = \(wireType): deprecated group wire types not supported"))
+                throw AnywhereError.mitm(.scriptMessageMalformed(detail: "entry \(index).wire = \(wireType) uses a deprecated group wire type"))
             default:
-                throw AnywhereError.mitm(.scriptMessageMalformed(detail: "entry \(index).wire = \(wireType): unknown wire type"))
+                throw AnywhereError.mitm(.scriptMessageMalformed(detail: "entry \(index).wire = \(wireType) is an unknown wire type"))
             }
         }
         return entries

@@ -24,9 +24,9 @@ package nonisolated final class ConnectionFailureReporter {
         guard !reported else { return }
         reported = true
         guard AnywhereError.logLevel(of: error) != nil else { return }
-        let message = "\(operation) failed"
-        record.setCloseReason(.failed, detail: "\(message): \(AnywhereError.cause(of: error, reportedIn: scope))")
-        logger.report(scope, message, subject: endpoint(), error: error, request: record.id)
+        let cause = AnywhereError.cause(of: error)
+        record.setCloseReason(.failed, layer: cause.layer?.rawValue, detail: cause.text)
+        logger.report(scope, "\(operation) failed", subject: endpoint(), error: error, request: record.id)
     }
 
     package func markReported() {

@@ -36,6 +36,7 @@ package class RequestsModel {
         package let bytesIn: Int64
         package let bytesOut: Int64
         package let closeReason: TunnelRequestCloseReason?
+        package let closeLayer: String?
         package let closeDetail: String?
     }
 
@@ -91,6 +92,7 @@ package class RequestsModel {
                 bytesIn: entry.bytesIn,
                 bytesOut: entry.bytesOut,
                 closeReason: entry.closeReason,
+                closeLayer: entry.closeLayer,
                 closeDetail: entry.closeDetail
             )
         }

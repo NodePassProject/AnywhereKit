@@ -24,11 +24,11 @@ package nonisolated struct RealityConfiguration {
         guard params["security"] == "reality" else { return nil }
 
         guard let sni = params["sni"], !sni.isEmpty else {
-            throw AnywhereError.proxy(.vless, .invalidConfiguration(detail: "missing parameter: sni"))
+            throw AnywhereError.proxy(.vless, .invalidConfiguration(detail: "missing sni parameter"))
         }
 
         guard let pbkString = params["pbk"], !pbkString.isEmpty else {
-            throw AnywhereError.proxy(.vless, .invalidConfiguration(detail: "missing parameter: pbk (public key)"))
+            throw AnywhereError.proxy(.vless, .invalidConfiguration(detail: "missing pbk (public key) parameter"))
         }
 
         guard let publicKey = Data(base64URLEncoded: pbkString), publicKey.count == 32 else {

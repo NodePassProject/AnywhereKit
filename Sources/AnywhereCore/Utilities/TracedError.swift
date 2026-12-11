@@ -18,7 +18,7 @@ package nonisolated struct TracedError: Error {
         }
 
         package var description: String {
-            subject.map { "\(label) (\($0))" } ?? label
+            subject.map { label.isEmpty ? $0 : "\(label) (\($0))" } ?? label
         }
     }
 

@@ -698,7 +698,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
                 return
             }
             guard record.negotiatedALPN.isEmpty || record.negotiatedALPN == "http/1.1" else {
-                logger.warning(.mitm, "Unexpected upstream ALPN: \(record.negotiatedALPN)", subject: dstHost)
+                logger.warning(.mitm, "Unexpected upstream ALPN \(record.negotiatedALPN)", subject: dstHost)
                 cancel(error: nil)
                 return
             }
@@ -1202,7 +1202,7 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
         assumeIsolated { $0.handleClientLegFatalError(message) }
     }
     private func handleClientLegFatalError(_ message: String) {
-        logger.warning(.mitm, "HTTP/2 client: \(message)", subject: dstHost)
+        logger.warning(.mitm, "HTTP/2 client", cause: "\(message)", subject: dstHost)
         cancel(error: nil)
     }
 

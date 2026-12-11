@@ -78,7 +78,7 @@ nonisolated private final class VLESSEncryptionAEAD: Sendable {
     
     func open(_ sealed: Data, nonce: Data, additionalData: Data?) throws -> Data {
         guard sealed.count >= VLESSWire.aeadTagLength else {
-            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "framing: sealed buffer shorter than tag"))
+            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "sealed buffer shorter than tag"))
         }
         let ciphertext = sealed.prefix(sealed.count - VLESSWire.aeadTagLength)
         let tag = sealed.suffix(VLESSWire.aeadTagLength)
@@ -122,16 +122,16 @@ nonisolated private enum VLESSHeader {
 
     static func decode(_ header: [UInt8]) throws -> Int {
         guard header.count == VLESSWire.headerLength else {
-            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "framing: header is not 5 bytes"))
+            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "header is not 5 bytes"))
         }
         let length = (Int(header[3]) << 8) | Int(header[4])
         guard header[0] == VLESSWire.recordTypeApplicationData,
               header[1] == VLESSWire.recordVersionMajor,
               header[2] == VLESSWire.recordVersionMinor else {
-            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "framing: unexpected record prefix \(header[0..<3])"))
+            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "unexpected record prefix \(header[0..<3])"))
         }
         guard length >= VLESSWire.minRecordPayload, length <= VLESSWire.maxRecordPayload else {
-            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "framing: record length \(length) out of range"))
+            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "record length \(length) out of range"))
         }
         return length
     }
@@ -304,7 +304,7 @@ package nonisolated final class VLESSEncryptionClient {
             SecRandomCopyBytes(kSecRandomDefault, 16, pointer.baseAddress!)
         }
         guard status == errSecSuccess else {
-            throw AnywhereError.proxy(.vlessEncryption, .handshakeFailed(detail: "rng failure"))
+            throw AnywhereError.proxy(.vlessEncryption, .handshakeFailed(detail: "random generator failed"))
         }
         return iv
     }
@@ -589,7 +589,7 @@ package nonisolated final class VLESSEncryptionClient {
         let sealedLength = try await reader.readExact(VLESSWire.sealedLengthFrame)
         let lenBytes = try readAEAD.open(sealedLength, additionalData: nil)
         guard lenBytes.count >= 2 else {
-            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "framing: server sealed length frame too short: \(lenBytes.count) bytes"))
+            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "server sealed length frame too short (\(lenBytes.count) bytes)"))
         }
         let sealedPaddingBodySize = VLESSLength.decode(lenBytes)
         let leftover = reader.drain()

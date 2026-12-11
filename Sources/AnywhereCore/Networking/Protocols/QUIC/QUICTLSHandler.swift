@@ -272,7 +272,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
         actions.removeAll(keepingCapacity: true)
         if case .error = processCryptoData(data, level: level) {
             actions.removeAll(keepingCapacity: true)
-            throw handshakeError ?? AnywhereError.tls(.handshakeFailed(detail: "internal: failure reason unavailable"))
+            throw handshakeError ?? AnywhereError.tls(.handshakeFailed(detail: "handshake failed"))
         }
         let result = actions
         actions.removeAll(keepingCapacity: true)
@@ -360,7 +360,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
         case TLSHandshakeType.finished:            return processServerFinished(body)
         case TLSHandshakeType.newSessionTicket:    return processNewSessionTicket(body)
         default:
-            logger.warning(.quicTLS, "Unknown handshake message: \(msgType)")
+            logger.warning(.quicTLS, "Unknown handshake message \(msgType)")
             return .success
         }
     }
@@ -484,14 +484,14 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
             switch serverKeyShareGroup {
             case TLSNamedGroup.x25519:
                 guard let priv = privateKeyX25519 else {
-                    return fail("internal: X25519 private key unavailable")
+                    return fail("X25519 private key unavailable")
                 }
                 let serverKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: serverPublicKey)
                 let shared = try priv.sharedSecretFromKeyAgreement(with: serverKey)
                 sharedSecretData = shared.withUnsafeBytes { Data($0) }
             case TLSNamedGroup.secp256:
                 guard let priv = privateKeyP256 else {
-                    return fail("internal: P-256 private key unavailable")
+                    return fail("P-256 private key unavailable")
                 }
                 let serverKey = try P256.KeyAgreement.PublicKey(x963Representation: serverPublicKey)
                 let shared = try priv.sharedSecretFromKeyAgreement(with: serverKey)
@@ -572,7 +572,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
 
         if !alpn.isEmpty {
             guard let picked = negotiatedALPN, alpn.contains(picked) else {
-                return fail("ALPN mismatch: offered \(alpn), server selected \(negotiatedALPN ?? "nothing")")
+                return fail("server selected ALPN \(negotiatedALPN ?? "nothing"), offered \(alpn)")
             }
         }
 
@@ -586,7 +586,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
             return fail("Finished in phase \(phase)")
         }
         guard let keyDerivation, handshakeSecret != nil, clientHandshakeTrafficSecret != nil else {
-            return fail("internal: handshake secrets unavailable at server Finished")
+            return fail("handshake secrets unavailable at server Finished")
         }
 
         let allowInsecure = CertificatePolicy.allowInsecure
@@ -618,7 +618,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
 
         guard let serverHTS = serverHandshakeTrafficSecret,
               let preFinishedTranscript = transcriptBeforeServerFinished else {
-            return fail("internal: transcript unavailable at server Finished")
+            return fail("transcript unavailable at server Finished")
         }
         let expectedServerFinished = keyDerivation.serverFinishedPayload(
             serverTrafficSecret: serverHTS, transcript: preFinishedTranscript
@@ -637,7 +637,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
 
     package func completePeerVerification(error: (any Error)?) throws -> [QUICHandshakeAction] {
         guard isAwaitingPeerVerification else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: unexpected peer verification result"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "unexpected peer verification result"))
         }
         isAwaitingPeerVerification = false
         if let error {
@@ -647,7 +647,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
         actions.removeAll(keepingCapacity: true)
         if case .error = completeServerFinished() {
             actions.removeAll(keepingCapacity: true)
-            throw handshakeError ?? AnywhereError.tls(.handshakeFailed(detail: "internal: failure reason unavailable"))
+            throw handshakeError ?? AnywhereError.tls(.handshakeFailed(detail: "handshake failed"))
         }
         let result = actions
         actions.removeAll(keepingCapacity: true)
@@ -656,7 +656,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
 
     private func completeServerFinished() -> QUICTLSResult {
         guard let keyDerivation, let handshakeSecret, let clientHTS = clientHandshakeTrafficSecret else {
-            return fail("internal: handshake secrets unavailable at server Finished")
+            return fail("handshake secrets unavailable at server Finished")
         }
 
         let application = keyDerivation.deriveApplicationMaterial(

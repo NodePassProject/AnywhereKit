@@ -149,7 +149,7 @@ package actor NowhereUDPConnection {
 
     package func receiveDatagrams(upTo limit: Int) async throws -> [Data]? {
         guard !receiveInProgress else {
-            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "internal: overlapping receive on UDP flow"))
+            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "overlapping receive on UDP flow"))
         }
         receiveInProgress = true
         defer { receiveInProgress = false }

@@ -237,7 +237,7 @@ package nonisolated final class WebSocketConnection: Sendable {
                 return false
             }
             if overflow {
-                throw AnywhereError.proxy(.webSocket, .protocolViolation(detail: "invalid frame: Receive buffer exceeded limit"))
+                throw AnywhereError.proxy(.webSocket, .protocolViolation(detail: "receive buffer exceeded limit"))
             }
         }
     }

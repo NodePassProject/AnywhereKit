@@ -262,7 +262,7 @@ package actor TunnelStack {
         let old = phase
         guard TunnelPhase.transition(&phase, to: new) else {
             if new != .starting {
-                logger.error(.tunnelStack, "Invalid transition: \(old) → \(new)")
+                logger.error(.tunnelStack, "Invalid transition \(old) → \(new)")
             }
             return false
         }

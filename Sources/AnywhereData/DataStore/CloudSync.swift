@@ -164,7 +164,7 @@ package actor CloudSync {
         var deletes: [SyncItemRef] = []
         for modification in event.modifications {
             guard let item = Self.remoteItem(from: modification.record) else {
-                logger.error(.sync, "Unreadable record: \(modification.record.recordID.recordName)")
+                logger.error(.sync, "Unreadable record", subject: modification.record.recordID.recordName)
                 continue
             }
             saves.append(item)
@@ -208,13 +208,13 @@ package actor CloudSync {
                 engine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
             default:
                 if !Self.isTransient(failure.error) {
-                    logger.report(.sync, "\(recordID.recordName) save failed", error: failure.error)
+                    logger.report(.sync, "Save failed", subject: recordID.recordName, error: failure.error)
                 }
             }
         }
         store.storeSystemFields(fieldUpdates)
         for (recordID, error) in event.failedRecordDeletes where !Self.isTransient(error) {
-            logger.report(.sync, "\(recordID.recordName) delete failed", error: error)
+            logger.report(.sync, "Delete failed", subject: recordID.recordName, error: error)
         }
         guard !conflicts.isEmpty else { return }
         scheduleReload(store.applyRemote(saves: conflicts, deletes: []))

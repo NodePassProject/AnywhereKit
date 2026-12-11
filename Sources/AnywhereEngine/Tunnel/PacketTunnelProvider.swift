@@ -485,6 +485,6 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
         case .internalError: failure = "internal error"
         default: return
         }
-        logger.error(.vpn, "Tunnel stopped: \(failure)")
+        logger.error(.vpn, "Tunnel stopped", cause: failure)
     }
 }

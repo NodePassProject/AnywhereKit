@@ -54,7 +54,7 @@ extension QUICConnectionCore {
 
     package func setMigration(_ new: Migration) {
         guard Migration.canTransition(from: migration, to: new) else {
-            logger.error(.quic, "Invalid migration transition: \(migration.label) → \(new.label)", subject: host)
+            logger.error(.quic, "Invalid migration transition \(migration.label) → \(new.label)", subject: host)
             return
         }
         migration = new
@@ -84,7 +84,7 @@ extension QUICConnectionCore {
         } catch {
             newCarrier.close()
             migrationFailures += 1
-            close(error: AnywhereError.quic(.connectionFailed(detail: "migration rejected: \(AnywhereError.describe(error))")))
+            close(error: AnywhereError.quic(.connectionFailed(detail: "migration rejected (\(AnywhereError.describe(error)))")))
             return
         }
 

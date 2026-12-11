@@ -79,7 +79,7 @@ package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable
             if state.phase == .closed { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "mux client closed")) }
             if let existing = state.readyTask { return existing }
             let task = Task<Void, Error> { [weak self] in
-                guard let self else { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "internal: mux client released")) }
+                guard let self else { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "mux client released")) }
                 try await self.performConnect()
             }
             state.readyTask = task

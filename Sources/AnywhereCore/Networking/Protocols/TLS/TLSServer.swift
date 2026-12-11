@@ -358,7 +358,7 @@ package nonisolated final class TLSServer {
 
             guard let keys = handshake.handshakeKeys, let kd = handshake.keyDerivation,
                   let hsSecret = handshake.handshakeSecret else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake keys unavailable"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "handshake keys unavailable"))
             }
 
             let header = record.subdata(in: record.startIndex..<(record.startIndex + 5))

@@ -84,7 +84,7 @@ package actor TCPConnection: MITMSessionHost {
         let old = phase
         guard Phase.transition(&phase, to: new) else {
             if new != .closed {
-                logger.error(.tcp, "Invalid transition: \(old) → \(new)", subject: endpointDescription, request: requestRecord.id)
+                logger.error(.tcp, "Invalid transition \(old) → \(new)", subject: endpointDescription, request: requestRecord.id)
             }
             return false
         }
@@ -886,10 +886,10 @@ package actor TCPConnection: MITMSessionHost {
             || stack?.dataPlaneGeneration.load(ordering: .acquiring) != stackGeneration:
             break
         case .concurrentOperation, .bufferLimit:
-            requestRecord.setCloseReason(.failed, detail: "IPStack \(error)")
+            requestRecord.setCloseReason(.failed, layer: "IPStack", detail: "\(error)")
             logger.error(.tcp, "IPStack \(error)", subject: endpointDescription, request: requestRecord.id)
         case .aborted:
-            requestRecord.setCloseReason(.failed, detail: "IPStack aborted")
+            requestRecord.setCloseReason(.failed, layer: "IPStack", detail: "aborted")
             logger.warning(.tcp, "IPStack aborted", subject: endpointDescription, request: requestRecord.id)
         }
         failureReporter.markReported()

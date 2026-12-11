@@ -174,7 +174,7 @@ package actor NowhereConnection {
     package func receiveRaw() async throws -> Data? {
         try Task.checkCancellation()
         guard !receiveInProgress else {
-            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "internal: overlapping receive on stream"))
+            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "overlapping receive on stream"))
         }
         receiveInProgress = true
         defer { receiveInProgress = false }
@@ -300,7 +300,7 @@ package nonisolated final class NowhereTCPUDPConnection: ProxyConnection {
     package func receiveDatagrams(upTo limit: Int) async throws -> [Data]? {
         let begin = try state.withLock { state in
             guard !state.receiveInProgress else {
-                throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "internal: overlapping receive on UDP framing"))
+                throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "overlapping receive on UDP framing"))
             }
             guard !state.closed else { return false }
             state.receiveInProgress = true

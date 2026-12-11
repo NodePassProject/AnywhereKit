@@ -153,7 +153,7 @@ package nonisolated enum SOCKS5Handshake {
             if data[1] == SOCKS5.authNoMatch {
                 throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "server accepted none of the offered auth methods"))
             }
-            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "auth method mismatch: expected \(expectedMethod), got \(data[1])"))
+            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "expected auth method \(expectedMethod), got \(data[1])"))
         }
         if hasAuth {
             try await sendAuth(buffer: buffer, transport: transport, username: username!, password: password!)

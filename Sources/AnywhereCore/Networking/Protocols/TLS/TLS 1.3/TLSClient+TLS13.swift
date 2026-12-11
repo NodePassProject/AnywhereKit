@@ -25,7 +25,7 @@ extension TLSClient {
         clientHello: Data
     ) async throws -> TLSRecordConnection {
         guard let privateKey = ephemeralPrivateKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: ephemeral key unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "ephemeral key unavailable"))
         }
 
         do {
@@ -128,7 +128,7 @@ extension TLSClient {
 
         while true {
             guard let keys = tls13.handshakeKeys, let kd = tls13.keyDerivation else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake keys unavailable"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "handshake keys unavailable"))
             }
             
             var offset = startOffset
@@ -269,7 +269,7 @@ extension TLSClient {
                 return try await finishTLS13Handshake(fullTranscript: fullTranscript)
             } else {
                 guard let connection else {
-                    throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
+                    throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
                 }
                 switch try await connection.receive() {
                 case .bytes(let moreData):
@@ -359,7 +359,7 @@ extension TLSClient {
 
     private func finishTLS13Handshake(fullTranscript: Data) async throws -> TLSRecordConnection {
         guard let kd = tls13.keyDerivation, let hs = tls13.handshakeSecret else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake state unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "handshake state unavailable"))
         }
 
         let application = kd.deriveApplicationMaterial(
@@ -371,7 +371,7 @@ extension TLSClient {
         try await sendTLS13ClientFinished()
 
         guard let appKeys = self.tls13.applicationKeys else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: application keys unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "application keys unavailable"))
         }
 
         let tlsConnection = TLSRecordConnection(
@@ -399,7 +399,7 @@ extension TLSClient {
         guard let keys = tls13.handshakeKeys,
               let transcript = tls13.handshakeTranscript,
               let kd = tls13.keyDerivation else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake keys unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "handshake keys unavailable"))
         }
 
         var ccsRecord = Data([TLSContentType.changeCipherSpec, 0x03, 0x03, 0x00, 0x01, 0x01])
@@ -443,7 +443,7 @@ extension TLSClient {
         ccsRecord.append(finishedRecord)
 
         guard let connection else {
-            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
+            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
         }
         try await connection.send(ccsRecord)
     }
@@ -466,7 +466,7 @@ extension TLSClient {
         case 0x0001: compressionAlgorithm = COMPRESSION_ZLIB
         case 0x0002: compressionAlgorithm = COMPRESSION_BROTLI
         default:
-            logger.warning(.tls, "Unsupported certificate compression: 0x\(String(format: "%04x", algorithm))")
+            logger.warning(.tls, "Unsupported certificate compression 0x\(String(format: "%04x", algorithm))")
             return nil
         }
 
@@ -484,7 +484,7 @@ extension TLSClient {
             }
         }
         guard decodedSize == uncompressedLength else {
-            logger.warning(.tls, "Certificate decompression failed: 0x\(String(format: "%04x", algorithm))")
+            logger.warning(.tls, "Certificate decompression failed for 0x\(String(format: "%04x", algorithm))")
             return nil
         }
         return decompressed

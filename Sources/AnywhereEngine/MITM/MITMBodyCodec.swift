@@ -87,7 +87,7 @@ package nonisolated enum MITMBodyCodec {
             case .gzip:
                 let (decoded, failure) = gunzip(current)
                 guard let next = decoded else {
-                    logger.warning(.mitm, "gzip decode failed" + (failure.map { ": \($0)" } ?? ""), subject: host)
+                    logger.warning(.mitm, "gzip decode failed", cause: failure.map { "\($0)" }, subject: host)
                     return nil
                 }
                 current = next

@@ -35,7 +35,7 @@ extension TLSClient {
             }
 
             guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
+                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
             }
             switch try await connection.receive() {
             case .bytes(let moreData):
@@ -203,7 +203,7 @@ extension TLSClient {
         case TLSNamedGroup.x25519:
             let serverPubKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: serverPubKeyData)
             guard let privateKey = ephemeralPrivateKey else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "internal: ephemeral key unavailable"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "ephemeral key unavailable"))
             }
             let sharedSecret = try privateKey.sharedSecretFromKeyAgreement(with: serverPubKey)
             let preMasterSecret = sharedSecret.withUnsafeBytes { Data($0) }
@@ -270,7 +270,7 @@ extension TLSClient {
         }
 
         guard let clientRandom = clientRandom, let serverRandom = serverRandom else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake randoms unavailable for signature verification"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "handshake randoms unavailable for signature verification"))
         }
 
         var content = clientRandom
@@ -293,7 +293,7 @@ extension TLSClient {
             if CertificatePolicy.allowInsecure {
                 return
             }
-            throw AnywhereError.tls(.certificateValidationFailed(detail: "ServerKeyExchange signature verification failed: \(message)"))
+            throw AnywhereError.tls(.certificateValidationFailed(detail: "ServerKeyExchange signature verification failed (\(message))"))
         }
     }
 
@@ -322,7 +322,7 @@ extension TLSClient {
             &encryptError
         ) as Data? else {
             let message = encryptError?.takeRetainedValue().localizedDescription ?? "RSA encryption failed"
-            throw AnywhereError.tls(.handshakeFailed(detail: "RSA key exchange failed: \(message)"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "RSA key exchange failed (\(message))"))
         }
 
         var cke = Data()
@@ -342,7 +342,7 @@ extension TLSClient {
         remainingBuffer: Data?
     ) async throws -> TLSRecordConnection {
         guard let cRandom = clientRandom, let sRandom = serverRandom else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake randoms unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "handshake randoms unavailable"))
         }
 
         let useSHA384 = TLSCipherSuite.usesSHA384(tls12CipherSuite)
@@ -365,7 +365,7 @@ extension TLSClient {
         tls12Transcript?.append(ckeMessage)
 
         guard let transcript = tls12Transcript else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake transcript unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "handshake transcript unavailable"))
         }
 
         let masterSecret: Data
@@ -441,14 +441,14 @@ extension TLSClient {
                 clientMACKey: keys.clientMACKey
             )
         } catch {
-            throw AnywhereError.tls(.handshakeFailed(detail: "failed to encrypt Finished: \(error.localizedDescription)"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "failed to encrypt Finished (\(error.localizedDescription))"))
         }
         wireData.append(encryptedFinished)
 
         tls12Transcript?.append(finishedMessage)
 
         guard let connection else {
-            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
+            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
         }
         try await connection.send(wireData)
 
@@ -611,7 +611,7 @@ extension TLSClient {
             }
 
             guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
+                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
             }
             switch try await connection.receive() {
             case .bytes(let moreData):
@@ -667,7 +667,7 @@ extension TLSClient {
                     let verifyData = decrypted.subdata(in: 4..<16)
 
                     guard let ms = masterSecret, let transcript = transcriptThroughCCS else {
-                        return .failure(AnywhereError.tls(.handshakeFailed(detail: "internal: Finished verification state unavailable")))
+                        return .failure(AnywhereError.tls(.handshakeFailed(detail: "Finished verification state unavailable")))
                     }
 
                     let useSHA384 = TLSCipherSuite.usesSHA384(tls12CipherSuite)

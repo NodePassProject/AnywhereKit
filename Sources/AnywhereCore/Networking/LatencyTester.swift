@@ -41,7 +41,7 @@ package nonisolated enum LatencyTester {
             }
             return .failed
         } catch {
-            logger.report(.latency, "\(configuration.name)", error: error)
+            logger.report(.latency, subject: configuration.name, error: error)
             if case .tls(.certificateValidationFailed)? = AnywhereError.root(of: error) {
                 return .insecure
             }

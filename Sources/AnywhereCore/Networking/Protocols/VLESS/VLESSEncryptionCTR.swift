@@ -14,7 +14,7 @@ package nonisolated final class VLESSEncryptionCTR {
 
     package init(key: Data, iv: Data) throws {
         guard iv.count == 16 else {
-            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "framing: VLESS CTR IV must be 16 bytes, got \(iv.count)"))
+            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "CTR IV must be 16 bytes, got \(iv.count)"))
         }
         let derivedKey = BLAKE3.deriveKey(context: "VLESS", keyMaterial: key, outputByteCount: 32)
 
@@ -37,7 +37,7 @@ package nonisolated final class VLESSEncryptionCTR {
             }
         }
         guard status == kCCSuccess, let ref else {
-            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "framing: CCCryptorCreateWithMode failed: \(status)"))
+            throw AnywhereError.proxy(.vlessEncryption, .protocolViolation(detail: "CCCryptorCreateWithMode failed with status \(status)"))
         }
         self.cryptor = ref
     }

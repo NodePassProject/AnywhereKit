@@ -429,7 +429,7 @@ package nonisolated final class AnyTLSMultiplexer: Multiplexer, Sendable {
             }
             if !payload.isEmpty {
                 let message = String(data: payload, encoding: .utf8) ?? "<binary>"
-                stream?.deliverClose(error: AnywhereError.proxy(.anyTLS, .protocolViolation(detail: "server error: \(message)")))
+                stream?.deliverClose(error: AnywhereError.proxy(.anyTLS, .protocolViolation(detail: "server error (\(message))")))
                 state.withLock { $0.streams[sid] = nil }
             }
 
@@ -445,12 +445,12 @@ package nonisolated final class AnyTLSMultiplexer: Multiplexer, Sendable {
             if let v = map["v"], let parsed = UInt8(v) {
                 state.withLock { $0.peerVersion = parsed }
             } else {
-                logger.warning(.anyTLS, "Invalid server settings: \(map)")
+                logger.warning(.anyTLS, "Invalid server settings \(map)")
             }
 
         case AnyTLSProtocol.cmdAlert:
             let message = String(data: payload, encoding: .utf8) ?? "<binary>"
-            close(error: AnywhereError.proxy(.anyTLS, .protocolViolation(detail: "server alert: \(message)")))
+            close(error: AnywhereError.proxy(.anyTLS, .protocolViolation(detail: "server alert (\(message))")))
 
         case AnyTLSProtocol.cmdUpdatePaddingScheme:
             if let new = AnyTLSPaddingScheme.parse(payload) {
@@ -467,7 +467,7 @@ package nonisolated final class AnyTLSMultiplexer: Multiplexer, Sendable {
             break
 
         default:
-            logger.warning(.anyTLS, "Unknown command: \(cmd)")
+            logger.warning(.anyTLS, "Unknown command \(cmd)")
         }
     }
 

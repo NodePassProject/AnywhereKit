@@ -1123,7 +1123,7 @@ package nonisolated final class XHTTPH2Multiplexer: XHTTPXMUXMultiplexerPoolable
                 try? await transport.send(frame(type: XHTTPConnection.h2FramePing,
                                                 flags: XHTTPConnection.h2FlagAck, streamId: 0, payload: f.payload))
             case XHTTPConnection.h2FrameGoaway:
-                throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "shared H2: server GOAWAY"))
+                throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "server sent GOAWAY on shared H2"))
             default:
                 break
             }
@@ -1245,7 +1245,7 @@ package nonisolated final class XHTTPH2Multiplexer: XHTTPXMUXMultiplexerPoolable
             return state.withLock { state in
                 guard var stream = state.streams[streamId] else { return nil }
                 if stream.failure == nil {
-                    stream.failure = AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "shared H2 stream \(streamId): \(statusError)"))
+                    stream.failure = AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "shared H2 stream \(streamId) (\(statusError))"))
                 }
                 if flags & XHTTPConnection.h2FlagEndStream != 0 { stream.endRemote() }
                 wakeReceiverLocked(&stream)

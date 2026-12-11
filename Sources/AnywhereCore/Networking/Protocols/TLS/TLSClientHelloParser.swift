@@ -124,7 +124,7 @@ package nonisolated enum TLSClientHelloParser {
             }
             let (inserted, _) = observedExtensionTypes.insert(UInt16(extType))
             if !inserted {
-                throw AnywhereError.tls(.clientHello(.malformed(detail: "duplicate extension \(extType)")))
+                throw AnywhereError.tls(.clientHello(.malformed(detail: "duplicate ClientHello extension \(extType)")))
             }
             switch UInt16(extType) {
             case TLSExtensionType.serverName:

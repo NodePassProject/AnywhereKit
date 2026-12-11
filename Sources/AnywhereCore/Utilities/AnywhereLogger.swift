@@ -53,23 +53,17 @@ package nonisolated struct LogEvent: Sendable {
     package var subject: String?
     package var message: String?
     package var cause: String?
+    package var layer: LogScope?
     package var trace: [TracedError.Frame] = []
     package var request: UUID?
 
     package var line: String {
-        Self.line(scope: scope.rawValue, subject: subject, message: message, cause: cause)
-    }
-
-    package var tracedLine: String {
-        guard !trace.isEmpty else { return line }
-        let chain = (trace.reversed().map(\.description) + [cause].compactMap(\.self)).joined(separator: " ← ")
-        return Self.line(scope: scope.rawValue, subject: subject, message: message, cause: chain)
-    }
-
-    package static func line(scope: String?, subject: String?, message: String?, cause: String?) -> String {
-        let body = [subject, message, cause].compactMap { $0.flatMap { $0.isEmpty ? nil : $0 } }.joined(separator: ": ")
-        guard let scope, !scope.isEmpty else { return body }
-        return body.isEmpty ? "[\(scope)]" : "[\(scope)] \(body)"
+        guard let cause else {
+            return "\(scope.rawValue): " + TracedError.Frame(layer: LogScope(rawValue: ""), operation: message ?? "", subject: subject).description
+        }
+        let origin = TracedError.Frame(layer: scope, operation: message ?? "", subject: subject)
+        let root = layer.map { "\($0.rawValue): \(cause)" } ?? cause
+        return ([origin] + trace.reversed()).map(\.description).joined(separator: " ← ") + " ← " + root
     }
 }
 
@@ -109,23 +103,23 @@ package nonisolated struct AnywhereLogger {
 #endif
     }
 
-    package func info(_ scope: LogScope, _ message: @autoclosure () -> String, subject: @autoclosure () -> String? = nil, request: UUID? = nil) {
-        emit(LogEvent(level: .info, scope: scope, subject: subject(), message: message(), request: request))
+    package func info(_ scope: LogScope, _ message: @autoclosure () -> String, cause: @autoclosure () -> String? = nil, subject: @autoclosure () -> String? = nil, request: UUID? = nil) {
+        emit(LogEvent(level: .info, scope: scope, subject: subject(), message: message(), cause: cause(), request: request))
     }
 
-    package func warning(_ scope: LogScope, _ message: @autoclosure () -> String, subject: @autoclosure () -> String? = nil, request: UUID? = nil) {
-        emit(LogEvent(level: .warning, scope: scope, subject: subject(), message: message(), request: request))
+    package func warning(_ scope: LogScope, _ message: @autoclosure () -> String, cause: @autoclosure () -> String? = nil, subject: @autoclosure () -> String? = nil, request: UUID? = nil) {
+        emit(LogEvent(level: .warning, scope: scope, subject: subject(), message: message(), cause: cause(), request: request))
     }
 
-    package func error(_ scope: LogScope, _ message: @autoclosure () -> String, subject: @autoclosure () -> String? = nil, request: UUID? = nil) {
-        emit(LogEvent(level: .error, scope: scope, subject: subject(), message: message(), request: request))
+    package func error(_ scope: LogScope, _ message: @autoclosure () -> String, cause: @autoclosure () -> String? = nil, subject: @autoclosure () -> String? = nil, request: UUID? = nil) {
+        emit(LogEvent(level: .error, scope: scope, subject: subject(), message: message(), cause: cause(), request: request))
     }
 
     package func log(_ event: LogEvent) {
         switch event.level {
         case .debug:
 #if DEBUG
-            let line = event.tracedLine
+            let line = event.line
             logger.debug("\(line, privacy: .public)")
 #endif
         case .info, .warning, .error:
@@ -134,7 +128,7 @@ package nonisolated struct AnywhereLogger {
     }
 
     private func emit(_ event: LogEvent) {
-        let line = event.tracedLine
+        let line = event.line
         switch event.level {
         case .debug: break
         case .info: logger.info("\(line, privacy: .public)")

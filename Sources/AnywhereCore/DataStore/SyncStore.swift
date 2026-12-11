@@ -177,7 +177,7 @@ package nonisolated final class SyncStore: Sendable {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: file)
-            logger.error(.sync, "Undecodable \(key.rawValue) payload: \(file.lastPathComponent)")
+            logger.error(.sync, "Undecodable \(key.rawValue) payload \(file.lastPathComponent)")
         } catch {
             logger.report(.sync, "Quarantine write failed", error: error)
         }
@@ -195,7 +195,7 @@ package nonisolated final class SyncStore: Sendable {
 
     package func save(_ key: Key, items: [SyncPayloadItem], order: [String]) {
         for item in items where item.payload.count > Self.maxSyncedPayloadBytes {
-            logger.warning(.sync, "\(key.rawValue) \(item.id): Payload too large")
+            logger.warning(.sync, "Payload too large", subject: "\(key.rawValue) \(item.id)")
         }
         let changes = store.withLock { container -> [SyncChange] in
             guard let container else { return [] }
@@ -207,7 +207,7 @@ package nonisolated final class SyncStore: Sendable {
             do {
                 try context.save()
             } catch {
-                logger.report(.sync, "\(key.rawValue) save failed", error: error)
+                logger.report(.sync, "Save failed", subject: key.rawValue, error: error)
                 return []
             }
             var changes = changedIDs.map { SyncChange.save(SyncItemRef(key: key, itemID: $0)) }
@@ -547,7 +547,7 @@ package nonisolated enum SyncCodec {
                 let payload = try encoder.encode(item)
                 return SyncPayloadItem(id: item.id.uuidString, payload: payload, updatedAt: item.syncStamp, deletedAt: item.deletedAt)
             } catch {
-                logger.report(.sync, "\(T.self) \(item.id) encode failed", error: error)
+                logger.report(.sync, "Encode failed", subject: "\(T.self) \(item.id)", error: error)
                 return nil
             }
         }

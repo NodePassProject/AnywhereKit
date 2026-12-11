@@ -561,7 +561,7 @@ package actor MITMHTTP2UpstreamLeg {
         receiveBuffer = MITMByteBuffer()
         pending = nil
         refuseAllQueued()
-        logger.warning(.mitm, "HTTP/2 upstream: \(message)", subject: host)
+        logger.warning(.mitm, "HTTP/2 upstream", cause: "\(message)", subject: host)
         delegate?.upstreamLegFatalError(message)
     }
 
@@ -729,14 +729,14 @@ package actor MITMHTTP2UpstreamLeg {
         }
 
         if let invalidOctet = HTTPHeader.firstInvalidOctet(decoded) {
-            logger.warning(.mitm, "HTTP/2 upstream: Invalid header: \(HTTPHeader.escapedForLog(invalidOctet.name)): \(invalidOctet.reason)", subject: host)
+            logger.warning(.mitm, "HTTP/2 upstream", cause: "invalid header \(HTTPHeader.escapedForLog(invalidOctet.name)) (\(invalidOctet.reason))", subject: host)
             sink?.deliverResponseReset(streamID: clientID)
             releaseStream(clientID: clientID, resetOrigin: true)
             return false
         }
 
         guard MITMBridgeHeaders.h2ConnectionHeadersAbsent(decoded) else {
-            logger.warning(.mitm, "HTTP/2 upstream: Connection-specific header", subject: host)
+            logger.warning(.mitm, "HTTP/2 upstream", cause: "connection-specific header", subject: host)
             sink?.deliverResponseReset(streamID: clientID)
             releaseStream(clientID: clientID, resetOrigin: true)
             return false
@@ -744,13 +744,13 @@ package actor MITMHTTP2UpstreamLeg {
 
         if responseStreams[clientID] != nil {
             guard endStream else {
-                logger.warning(.mitm, "HTTP/2 upstream: Trailers without END_STREAM", subject: host)
+                logger.warning(.mitm, "HTTP/2 upstream", cause: "trailers without END_STREAM", subject: host)
                 sink?.deliverResponseReset(streamID: clientID)
                 releaseStream(clientID: clientID, resetOrigin: true)
                 return false
             }
             guard !decoded.contains(where: { $0.name.hasPrefix(":") }) else {
-                logger.warning(.mitm, "HTTP/2 upstream: Pseudo-header in trailers", subject: host)
+                logger.warning(.mitm, "HTTP/2 upstream", cause: "pseudo-header in trailers", subject: host)
                 sink?.deliverResponseReset(streamID: clientID)
                 releaseStream(clientID: clientID, resetOrigin: true)
                 return false

@@ -26,7 +26,7 @@ extension QUICConnectionCore {
                 guard let carrier else { return }
                 owner?.update { core in
                     guard core.carrier === carrier else { return }
-                    core.close(error: AnywhereError.quic(.connectionFailed(detail: "receive failed: \(String(cString: strerror(errno)))")))
+                    core.close(error: AnywhereError.quic(.connectionFailed(detail: "\(AnywhereError.posixMessage(errno)) while waiting for data")))
                 }
             }
         )

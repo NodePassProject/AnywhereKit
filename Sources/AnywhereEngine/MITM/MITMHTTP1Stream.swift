@@ -326,7 +326,7 @@ package actor MITMHTTP1Stream {
     }
 
     private func failClosedReentry(_ continuation: CheckedContinuation<Data, Never>) {
-        logger.error(.mitm, "\(messageKind): Reentrant transform", subject: host)
+        logger.error(.mitm, "\(messageKind)", cause: "reentrant transform", subject: host)
         continuation.resume(returning: Data())
     }
 
@@ -462,7 +462,7 @@ package actor MITMHTTP1Stream {
         let searchFrom = max(0, headScanned - (headTerminator.count - 1))
         guard let terminator = receiveBuffer.range(of: headTerminator, from: searchFrom) else {
             if receiveBuffer.count > Self.maxHeadBytes {
-                logger.warning(.mitm, "\(messageKind): Head too large", subject: host)
+                logger.warning(.mitm, "\(messageKind)", cause: "head too large", subject: host)
                 receiveBuffer.removeAll(keepingCapacity: false)
                 headScanned = 0
                 mode = .draining
@@ -475,7 +475,7 @@ package actor MITMHTTP1Stream {
         headScanned = 0
         let headEnd = terminator.upperBound
         guard headEnd <= Self.maxHeadBytes else {
-            logger.warning(.mitm, "\(messageKind): Head too large", subject: host)
+            logger.warning(.mitm, "\(messageKind)", cause: "head too large", subject: host)
             receiveBuffer.removeAll(keepingCapacity: false)
             mode = .draining
             delegate?.http1StreamFatalClose(self)
@@ -495,7 +495,7 @@ package actor MITMHTTP1Stream {
             return true
         case .smuggling:
             receiveBuffer.removeFirst(headEnd)
-            logger.warning(.mitm, "\(messageKind): Invalid message framing", subject: host)
+            logger.warning(.mitm, "\(messageKind)", cause: "invalid message framing", subject: host)
             mode = .draining
             delegate?.http1StreamFatalClose(self)
             return false
@@ -591,7 +591,7 @@ package actor MITMHTTP1Stream {
                     return true
                 }
                 if hasContentCodedTransferEncoding {
-                    logger.warning(.mitm, "\(messageKind): Unsupported Transfer-Encoding for rewrite", subject: host)
+                    logger.warning(.mitm, "\(messageKind)", cause: "unsupported Transfer-Encoding for rewrite", subject: host)
                 }
             }
             if direction == .httpRequest {
@@ -868,7 +868,7 @@ package actor MITMHTTP1Stream {
             return true
         }
         if buffersBody, hasContentCodedTransferEncoding {
-            logger.warning(.mitm, "\(messageKind): Unsupported Transfer-Encoding for rewrite", subject: host)
+            logger.warning(.mitm, "\(messageKind)", cause: "unsupported Transfer-Encoding for rewrite", subject: host)
         }
         if direction == .httpRequest {
             logRequest(startLine: rewrittenStartLine)
@@ -985,7 +985,7 @@ package actor MITMHTTP1Stream {
             return true
         case .malformed:
             if bridgeResetIfNeeded() { return false }
-            logger.warning(.mitm, "\(messageKind): Malformed chunked body", subject: host)
+            logger.warning(.mitm, "\(messageKind)", cause: "malformed chunked body", subject: host)
             receiveBuffer.removeAll(keepingCapacity: false)
             mode = .draining
             delegate?.http1StreamHardClose(self)
@@ -1045,7 +1045,7 @@ package actor MITMHTTP1Stream {
             return !parked
         case .malformed:
             if bridgeResetIfNeeded() { return false }
-            logger.warning(.mitm, "\(messageKind): Malformed chunked body", subject: host)
+            logger.warning(.mitm, "\(messageKind)", cause: "malformed chunked body", subject: host)
             mode = .draining
             delegate?.http1StreamFatalClose(self)
             return true
@@ -1082,7 +1082,7 @@ package actor MITMHTTP1Stream {
             case .sizeLine:
                 guard let lineEnd = receiveBuffer.firstCRLF(from: streaming.lineScanCursor) else {
                     if receiveBuffer.count > Self.maxChunkLineBytes {
-                        logger.warning(.mitm, "\(messageKind): Malformed chunked body", subject: host)
+                        logger.warning(.mitm, "\(messageKind)", cause: "malformed chunked body", subject: host)
                         receiveBuffer.removeAll(keepingCapacity: false)
                         mode = .draining
                         delegate?.http1StreamHardClose(self)
@@ -1096,7 +1096,7 @@ package actor MITMHTTP1Stream {
                 receiveBuffer.removeFirst(lineEnd + 2)
                 streaming.lineScanCursor = 0
                 guard let size = parsedSize else {
-                    logger.warning(.mitm, "\(messageKind): Malformed chunked body", subject: host)
+                    logger.warning(.mitm, "\(messageKind)", cause: "malformed chunked body", subject: host)
                     receiveBuffer.removeAll(keepingCapacity: false)
                     mode = .draining
                     delegate?.http1StreamHardClose(self)
@@ -1175,7 +1175,7 @@ package actor MITMHTTP1Stream {
                 guard receiveBuffer[0] == 0x0D,
                       receiveBuffer[1] == 0x0A
                 else {
-                    logger.warning(.mitm, "\(messageKind): Malformed chunked body", subject: host)
+                    logger.warning(.mitm, "\(messageKind)", cause: "malformed chunked body", subject: host)
                     receiveBuffer.removeAll(keepingCapacity: false)
                     mode = .draining
                     delegate?.http1StreamHardClose(self)
@@ -1186,7 +1186,7 @@ package actor MITMHTTP1Stream {
             case .trailerOrEnd:
                 guard let lineEnd = receiveBuffer.firstCRLF(from: streaming.lineScanCursor) else {
                     if receiveBuffer.count > Self.maxChunkLineBytes {
-                        logger.warning(.mitm, "\(messageKind): Malformed chunked body", subject: host)
+                        logger.warning(.mitm, "\(messageKind)", cause: "malformed chunked body", subject: host)
                         receiveBuffer.removeAll(keepingCapacity: false)
                         mode = .draining
                         delegate?.http1StreamHardClose(self)
@@ -1877,7 +1877,7 @@ package actor MITMHTTP1Stream {
         let safeHeaders = headers.filter { entry in
             guard !Self.containsCRorLF(entry.name),
                   !Self.containsCRorLF(entry.value) else {
-                logger.warning(.mitm, "\(messageKind): Invalid header: \(HTTPHeader.escapedForLog(entry.name))", subject: host)
+                logger.warning(.mitm, "\(messageKind)", cause: "invalid header \(HTTPHeader.escapedForLog(entry.name))", subject: host)
                 return false
             }
             return true
@@ -1903,10 +1903,10 @@ package actor MITMHTTP1Stream {
         let reason = canonicalReasonPhrase(for: response.status)
         let startLine = "HTTP/1.1 \(response.status) \(reason)"
         var headers = response.sanitizedHeaders(lowercaseNames: false) { name in
-            logger.warning(.script, "Anywhere.respond: Invalid header: \(name)")
+            logger.warning(.script, "Anywhere.respond", cause: "invalid header \(name)")
         }
         let body = response.truncatedBody(cap: Self.maxSynthesizedResponseBodyBytes) {
-            logger.warning(.script, "Anywhere.respond: Body too large")
+            logger.warning(.script, "Anywhere.respond", cause: "body too large")
         }
         headers = response.withDateStamp(headers, lowercaseName: false)
         headers.append((name: "Content-Length", value: String(body.count)))
@@ -2038,7 +2038,7 @@ package actor MITMHTTP1Stream {
             switch resolved {
             case .transparent(let replacement):
                 guard Self.isValidRequestTarget(replacement.requestTarget) else {
-                    logger.warning(.mitm, "rewrite: Invalid request target", subject: host)
+                    logger.warning(.mitm, "rewrite", cause: "invalid request target", subject: host)
                     continue
                 }
                 return .transparent(line: "\(method) \(replacement.requestTarget) \(version)",
@@ -2156,7 +2156,7 @@ package actor MITMHTTP1Stream {
                 return fallback
             }
             guard Self.isValidMethodToken(method) else {
-                logger.warning(.script, "Invalid method: \(method)")
+                logger.warning(.script, "Invalid method \(method)")
                 return fallback
             }
             let originalTarget = parts.count >= 2 ? String(parts[1]) : "/"

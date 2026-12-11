@@ -53,7 +53,7 @@ extension XHTTPConnection {
     @discardableResult
     private func openDownloadWithConcurrentUpload() async throws -> any ByteTransport {
         guard let factory = uploadConnectionFactory else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "internal: upload connection factory unavailable"))
+            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "upload connection factory unavailable"))
         }
         let request = buildDownloadGETRequest()
 

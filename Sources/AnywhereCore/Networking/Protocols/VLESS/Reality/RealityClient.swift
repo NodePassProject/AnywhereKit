@@ -42,7 +42,7 @@ package actor RealityClient {
     private func performConnect(host: String, port: UInt16) async throws -> TLSRecordConnection {
         ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
         guard let privateKey = ephemeralPrivateKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: ephemeral key unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "ephemeral key unavailable"))
         }
 
         let clientHello = try buildRealityClientHello(privateKey: privateKey)
@@ -64,7 +64,7 @@ package actor RealityClient {
     private func performConnect(overTunnel tunnel: ProxyConnection) async throws -> TLSRecordConnection {
         ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
         guard let privateKey = ephemeralPrivateKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: ephemeral key unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "ephemeral key unavailable"))
         }
         self.connection = TunneledTransport(tunnel: tunnel)
 
@@ -72,7 +72,7 @@ package actor RealityClient {
         storedClientHello = clientHello.subdata(in: 5..<clientHello.count)
 
         guard let connection = self.connection else {
-            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
+            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
         }
         try await connection.send(clientHello)
 
@@ -91,7 +91,7 @@ package actor RealityClient {
             return try await withDialDeadline(Self.handshakeDeadline, onExpiry: {
                 Task { await self.cancel() }
             }, error: {
-                AnywhereError.tls(.handshakeFailed(detail: "timed out"))
+                AnywhereError.tls(.handshakeFailed(detail: "handshake timed out"))
             }, discardingLateResult: { record in
                 record.cancel()
             }, operation: handshake)
@@ -191,7 +191,7 @@ package actor RealityClient {
         var buffer = buffer
         while buffer.count < 5 {
             guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
+                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
             }
             switch try await connection.receive() {
             case .bytes(let data):
@@ -217,7 +217,7 @@ package actor RealityClient {
         var buffer = buffer
         while !bufferContainsCompleteServerHello(buffer) {
             guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
+                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
             }
             switch try await connection.receive() {
             case .bytes(let moreData):
@@ -407,7 +407,7 @@ package actor RealityClient {
 
         while true {
             guard let keys = tls13State.handshakeKeys, let keyDerivation = tls13State.keyDerivation else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake keys unavailable"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "handshake keys unavailable"))
             }
             
             var offset = startOffset
@@ -508,7 +508,7 @@ package actor RealityClient {
                 }
                 
                 guard let appKeys = self.tls13State.applicationKeys else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "internal: application keys unavailable"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "application keys unavailable"))
                 }
                 
                 let realityConnection = TLSRecordConnection(
@@ -532,7 +532,7 @@ package actor RealityClient {
                 return realityConnection
             } else {
                 guard let connection else {
-                    throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
+                    throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
                 }
                 switch try await connection.receive() {
                 case .bytes(let moreData):
@@ -555,7 +555,7 @@ package actor RealityClient {
         guard let keys = tls13State.handshakeKeys,
               let transcript = tls13State.handshakeTranscript,
               let kd = tls13State.keyDerivation else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake keys unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "handshake keys unavailable"))
         }
 
         var ccsRecord = Data([TLSContentType.changeCipherSpec, 0x03, 0x03, 0x00, 0x01, 0x01])
@@ -579,7 +579,7 @@ package actor RealityClient {
         ccsRecord.append(finishedRecord)
 
         guard let connection else {
-            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
+            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
         }
         try await connection.send(ccsRecord)
     }
@@ -720,7 +720,7 @@ package actor RealityClient {
         case 0x0001: compressionAlgorithm = COMPRESSION_ZLIB
         case 0x0002: compressionAlgorithm = COMPRESSION_BROTLI
         default:
-            logger.warning(.reality, "Unsupported certificate compression: 0x\(String(format: "%04x", algorithm))")
+            logger.warning(.reality, "Unsupported certificate compression 0x\(String(format: "%04x", algorithm))")
             return nil
         }
 
@@ -738,7 +738,7 @@ package actor RealityClient {
             }
         }
         guard decodedSize == uncompressedLength else {
-            logger.warning(.reality, "Certificate decompression failed: 0x\(String(format: "%04x", algorithm))")
+            logger.warning(.reality, "Certificate decompression failed for 0x\(String(format: "%04x", algorithm))")
             return nil
         }
         return decompressed
@@ -768,7 +768,7 @@ package actor RealityClient {
     private func decapsulateMLKEM(ciphertext: Data) throws -> Data {
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
             guard let mlkemPrivateKey = mlkemPrivateKeyStorage as? CryptoKit.MLKEM768.PrivateKey else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "internal: ML-KEM private key unavailable"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM private key unavailable"))
             }
             let sharedSecret = try mlkemPrivateKey.decapsulate(ciphertext)
             return sharedSecret.withUnsafeBytes { Data($0) }

@@ -125,7 +125,7 @@ package nonisolated enum RFCProtocol {
         guard parts.count >= 2,
               parts[0].hasPrefix("HTTP/"),
               let status = Int(parts[1]), (100...599).contains(status) else {
-            throw AnywhereError.proxy(.http11, .handshakeFailed(detail: "malformed CONNECT status line: \(line)"))
+            throw AnywhereError.proxy(.http11, .handshakeFailed(detail: "malformed CONNECT status line (\(line))"))
         }
         let reason = parts.count > 2 ? String(parts[2]) : nil
         return (status, reason?.isEmpty == true ? nil : reason)

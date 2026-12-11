@@ -179,10 +179,10 @@ package nonisolated final class MITMScriptDiskStore: Sendable {
                 if let dictionary = object as? [String: Data] {
                     bucket = dictionary
                 } else {
-                    logger.report(.store, error: AnywhereError.store(.corrupted(.scripts, detail: "\(scope): unexpected plist shape")))
+                    logger.report(.store, error: AnywhereError.store(.corrupted(.scripts, detail: "unexpected plist shape in \(scope)")))
                 }
             } catch {
-                logger.report(.store, error: AnywhereError.store(.corrupted(.scripts, detail: "\(scope): \(AnywhereError.describe(error))")))
+                logger.report(.store, error: AnywhereError.store(.corrupted(.scripts, detail: "\(AnywhereError.describe(error)) in \(scope)")))
             }
         }
         let bucketBytes = bucket.reduce(0) { $0 + $1.key.utf8.count + $1.value.count }

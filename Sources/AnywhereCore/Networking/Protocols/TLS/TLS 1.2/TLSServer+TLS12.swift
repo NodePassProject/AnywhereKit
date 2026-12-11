@@ -222,7 +222,7 @@ nonisolated extension TLSServer {
         let clientPubData = body.subdata(in: (body.startIndex + 1)..<(body.startIndex + 1 + pubLen))
 
         guard let serverPriv = ephemeralKey12 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: server ephemeral key unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "server ephemeral key unavailable"))
         }
         let preMaster: Data
         do {
@@ -236,7 +236,7 @@ nonisolated extension TLSServer {
 
         guard let clientRandom = handshake12.clientRandom,
               let serverRandom = handshake12.serverRandom else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake randoms unavailable at ClientKeyExchange"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "handshake randoms unavailable at ClientKeyExchange"))
         }
 
         let useSHA384 = TLSCipherSuite.usesSHA384(chosenCipherSuite)
@@ -274,7 +274,7 @@ nonisolated extension TLSServer {
 
     private func handleClientFinished12(_ encryptedRecord: Data) throws {
         guard let keys = handshake12.keys, let ms = handshake12.masterSecret else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: TLS 1.2 keys unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "TLS 1.2 keys unavailable"))
         }
 
         let plaintext = try decryptTLS12HandshakeRecord(

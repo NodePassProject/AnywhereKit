@@ -240,7 +240,7 @@ package nonisolated final class MITMRewritePolicy: Sendable {
                 gate = cached
             } else {
                 guard let compiled = MITMGateRegex(pattern: rule.urlPattern) else {
-                    logger.warning(.mitm, "Invalid URL pattern: \(rule.urlPattern)", subject: set.name)
+                    logger.warning(.mitm, "Invalid URL pattern \(rule.urlPattern)", subject: set.name)
                     return nil
                 }
                 gate = compiled
@@ -265,7 +265,7 @@ package nonisolated final class MITMRewritePolicy: Sendable {
             if trie.insert(suffix: suffix, payload: payloadID) {
                 state.setCount += 1
             } else {
-                logger.warning(.mitm, "Duplicate domain suffix: \(suffix)", subject: set.name)
+                logger.warning(.mitm, "Duplicate domain suffix \(suffix)", subject: set.name)
             }
         }
         return compiledRules
@@ -301,35 +301,35 @@ package nonisolated final class MITMRewritePolicy: Sendable {
             return .rewrite(compiled)
         case .headerAdd(let name, let value):
             guard HTTPHeader.isValidName(name) else {
-                logger.warning(.mitm, "headerAdd: Invalid header name: \(name)", subject: ruleSet)
+                logger.warning(.mitm, "headerAdd", cause: "invalid header name \(name)", subject: ruleSet)
                 return nil
             }
             guard !Self.isFramingHeader(name) else {
-                logger.warning(.mitm, "headerAdd: Framing header: \(name)", subject: ruleSet)
+                logger.warning(.mitm, "headerAdd", cause: "framing header \(name)", subject: ruleSet)
                 return nil
             }
             guard HTTPHeader.isValidValue(value) else {
-                logger.warning(.mitm, "headerAdd: Invalid header value: \(name)", subject: ruleSet)
+                logger.warning(.mitm, "headerAdd", cause: "invalid header value \(name)", subject: ruleSet)
                 return nil
             }
             return .headerAdd(name: name, value: value)
         case .headerDelete(let name):
             guard HTTPHeader.isValidName(name) else {
-                logger.warning(.mitm, "headerDelete: Invalid header name: \(name)", subject: ruleSet)
+                logger.warning(.mitm, "headerDelete", cause: "invalid header name \(name)", subject: ruleSet)
                 return nil
             }
             return .headerDelete(nameLower: name.lowercased())
         case .headerReplace(let name, let value):
             guard HTTPHeader.isValidName(name) else {
-                logger.warning(.mitm, "headerReplace: Invalid header name: \(name)", subject: ruleSet)
+                logger.warning(.mitm, "headerReplace", cause: "invalid header name \(name)", subject: ruleSet)
                 return nil
             }
             guard !Self.isFramingHeader(name) else {
-                logger.warning(.mitm, "headerReplace: Framing header: \(name)", subject: ruleSet)
+                logger.warning(.mitm, "headerReplace", cause: "framing header \(name)", subject: ruleSet)
                 return nil
             }
             guard HTTPHeader.isValidValue(value) else {
-                logger.warning(.mitm, "headerReplace: Invalid header value: \(name)", subject: ruleSet)
+                logger.warning(.mitm, "headerReplace", cause: "invalid header value \(name)", subject: ruleSet)
                 return nil
             }
             return .headerReplace(name: name, value: value)
@@ -345,13 +345,13 @@ package nonisolated final class MITMRewritePolicy: Sendable {
             return .streamScript(source: source)
         case .bodyReplace(let search, let replacement):
             guard let compiled = MITMBodyReplace.compile(search: search, replacement: replacement) else {
-                logger.warning(.mitm, "bodyReplace: Invalid regex: \(search)", subject: ruleSet)
+                logger.warning(.mitm, "bodyReplace", cause: "invalid regex \(search)", subject: ruleSet)
                 return nil
             }
             return .bodyReplace(compiled)
         case .bodyJSON(let operation):
             guard let compiled = MITMJSONPatch.compile(operation) else {
-                logger.warning(.mitm, "bodyJSON: Invalid path: \(operation)", subject: ruleSet)
+                logger.warning(.mitm, "bodyJSON", cause: "invalid path \(operation)", subject: ruleSet)
                 return nil
             }
             return .bodyJSON(compiled)
@@ -360,11 +360,11 @@ package nonisolated final class MITMRewritePolicy: Sendable {
 
     private func decodeScript(_ scriptBase64: String, ruleSet: String, kind: String) -> String? {
         guard let raw = Data(base64Encoded: scriptBase64) else {
-            logger.warning(.mitm, "\(kind): Invalid base64", subject: ruleSet)
+            logger.warning(.mitm, "\(kind)", cause: "invalid base64", subject: ruleSet)
             return nil
         }
         guard let source = String(data: raw, encoding: .utf8) else {
-            logger.warning(.mitm, "\(kind): Invalid UTF-8", subject: ruleSet)
+            logger.warning(.mitm, "\(kind)", cause: "invalid UTF-8", subject: ruleSet)
             return nil
         }
         return source
@@ -401,11 +401,11 @@ package nonisolated final class MITMRewritePolicy: Sendable {
                 return .transparent(.templated(template))
             }
             guard let parsed = parseReplacementURL(url) else {
-                logger.warning(.mitm, "rewrite: Invalid URL: \(url)", subject: ruleSet)
+                logger.warning(.mitm, "rewrite", cause: "invalid URL \(url)", subject: ruleSet)
                 return nil
             }
             guard isValidRequestTargetReplacement(parsed.requestTarget) else {
-                logger.warning(.mitm, "rewrite: Invalid request target: \(url)", subject: ruleSet)
+                logger.warning(.mitm, "rewrite", cause: "invalid request target \(url)", subject: ruleSet)
                 return nil
             }
             return .transparent(.resolved(parsed))
@@ -416,7 +416,7 @@ package nonisolated final class MITMRewritePolicy: Sendable {
             }
             let trimmed = url.trimmingCharacters(in: .whitespaces)
             guard parseReplacementURL(trimmed) != nil, HTTPHeader.isValidValue(trimmed) else {
-                logger.warning(.mitm, "rewrite 302: Invalid URL: \(url)", subject: ruleSet)
+                logger.warning(.mitm, "rewrite 302", cause: "invalid URL \(url)", subject: ruleSet)
                 return nil
             }
             return .redirect302(.location(trimmed))
@@ -426,7 +426,7 @@ package nonisolated final class MITMRewritePolicy: Sendable {
             return .reject200Gif
         case .reject200Data(let base64):
             if !base64.isEmpty, Data(base64Encoded: base64) == nil {
-                logger.warning(.mitm, "rewrite reject-data: Invalid base64", subject: ruleSet)
+                logger.warning(.mitm, "rewrite reject-data", cause: "invalid base64", subject: ruleSet)
                 return nil
             }
             return .reject200Data(base64: base64)

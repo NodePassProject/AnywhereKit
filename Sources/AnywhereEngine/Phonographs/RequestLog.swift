@@ -31,6 +31,7 @@ package nonisolated final class RequestLog: Sendable {
             var state: TunnelRequestState
             var endedAt: CFAbsoluteTime?
             var closeReason: TunnelRequestCloseReason?
+            var closeLayer: String?
             var closeDetail: String?
         }
 
@@ -104,10 +105,11 @@ package nonisolated final class RequestLog: Sendable {
             device?.closeConnection()
         }
 
-        package func setCloseReason(_ reason: TunnelRequestCloseReason, detail: String? = nil) {
+        package func setCloseReason(_ reason: TunnelRequestCloseReason, layer: String? = nil, detail: String? = nil) {
             self.detail.withLock { state in
                 guard state.closeReason == nil else { return }
                 state.closeReason = reason
+                state.closeLayer = layer
                 state.closeDetail = detail
             }
         }
@@ -148,6 +150,7 @@ package nonisolated final class RequestLog: Sendable {
                 bytesIn: bytesIn.load(ordering: .relaxed),
                 bytesOut: bytesOut.load(ordering: .relaxed),
                 closeReason: detail.closeReason,
+                closeLayer: detail.closeLayer,
                 closeDetail: detail.closeDetail
             )
         }

@@ -50,7 +50,7 @@ nonisolated extension ProxyClient {
             encryptionConfig = try VLESSEncryptionConfig.parse(vlessEncryption)
         } catch {
             throw AnywhereError.proxy(.vless, .invalidConfiguration(
-                detail: "VLESS encryption: \(error.localizedDescription)"
+                detail: "VLESS encryption (\(error.localizedDescription))"
             ))
         }
         if let encryptionConfig {

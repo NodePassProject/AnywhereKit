@@ -161,7 +161,7 @@ package nonisolated final class GRPCConnection: Sendable {
             case Self.h2FrameHeaders:
                 if frame.streamId == Self.streamId {
                     if let rejection = checkH2ResponseStatus(frame.payload) {
-                        throw AnywhereError.proxy(.grpc, .handshakeFailed(detail: "gRPC response rejected: \(rejection)"))
+                        throw AnywhereError.proxy(.grpc, .handshakeFailed(detail: "gRPC response rejected (\(rejection))"))
                     }
                     if frame.flags & Self.h2FlagEndStream != 0 {
                         if let grpcError = Self.parseGRPCTrailer(frame.payload) {
@@ -844,7 +844,7 @@ nonisolated extension GRPCConnection {
 
         if let rejection = checkH2ResponseStatus(payload) {
             markClosed()
-            throw AnywhereError.proxy(.grpc, .protocolViolation(detail: "gRPC response rejected: \(rejection)"))
+            throw AnywhereError.proxy(.grpc, .protocolViolation(detail: "gRPC response rejected (\(rejection))"))
         }
         state.withLock { $0.h2ResponseReceived = true }
     }

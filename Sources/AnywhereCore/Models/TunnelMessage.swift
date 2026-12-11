@@ -187,6 +187,7 @@ package nonisolated struct TunnelLogEntry: Codable, Sendable, Hashable {
     package var subject: String?
     package var message: String
     package var cause: String?
+    package var layer: String?
     package var trace: [TracedError.Frame]?
     package var requestID: UUID?
 
@@ -198,6 +199,7 @@ package nonisolated struct TunnelLogEntry: Codable, Sendable, Hashable {
         subject: String? = nil,
         message: String,
         cause: String? = nil,
+        layer: String? = nil,
         trace: [TracedError.Frame]? = nil,
         requestID: UUID? = nil
     ) {
@@ -208,6 +210,7 @@ package nonisolated struct TunnelLogEntry: Codable, Sendable, Hashable {
         self.subject = subject
         self.message = message
         self.cause = cause
+        self.layer = layer
         self.trace = trace
         self.requestID = requestID
     }
@@ -225,32 +228,36 @@ package nonisolated struct TunnelLogEntry: Codable, Sendable, Hashable {
             subject: event.subject,
             message: event.message ?? "",
             cause: event.cause,
+            layer: event.layer?.rawValue,
             trace: event.trace.isEmpty ? nil : event.trace,
             requestID: event.request
         )
-    }
-
-    package var line: String {
-        LogEvent.line(scope: scope, subject: subject, message: message, cause: cause)
     }
 
     package var headline: String {
         cause ?? message
     }
 
+    package var origin: TracedError.Frame {
+        TracedError.Frame(layer: LogScope(rawValue: scope ?? ""), operation: cause == nil ? "" : message, subject: subject)
+    }
+
     package var stack: [TracedError.Frame] {
-        guard cause != nil else { return [] }
-        let origin = TracedError.Frame(layer: LogScope(rawValue: scope ?? ""), operation: message, subject: subject)
-        return (trace ?? []) + (message.isEmpty && subject == nil ? [] : [origin])
+        cause == nil ? [] : (trace ?? []) + [origin]
     }
 
     package var report: String {
-        ([line] + (trace ?? []).map { "    at \($0.description)" }).joined(separator: "\n")
+        guard let cause else {
+            let text = TracedError.Frame(layer: LogScope(rawValue: ""), operation: message, subject: subject).description
+            return scope.map { "\($0): \(text)" } ?? text
+        }
+        let root = layer.map { "\($0): \(cause)" } ?? cause
+        return ([root] + stack.map { "    at \($0.description)" }).joined(separator: "\n")
     }
 
     package func isRepeat(of other: TunnelLogEntry) -> Bool {
         level == other.level && scope == other.scope && subject == other.subject
-            && message == other.message && cause == other.cause && trace == other.trace
+            && message == other.message && cause == other.cause && layer == other.layer && trace == other.trace
     }
 }
 
@@ -276,6 +283,7 @@ package nonisolated struct TunnelRequestEntry: Codable, Sendable, Hashable {
     package var bytesIn: Int64 = 0
     package var bytesOut: Int64 = 0
     package var closeReason: TunnelRequestCloseReason? = nil
+    package var closeLayer: String? = nil
     package var closeDetail: String? = nil
 
     package init(
@@ -294,6 +302,7 @@ package nonisolated struct TunnelRequestEntry: Codable, Sendable, Hashable {
         bytesIn: Int64 = 0,
         bytesOut: Int64 = 0,
         closeReason: TunnelRequestCloseReason? = nil,
+        closeLayer: String? = nil,
         closeDetail: String? = nil
     ) {
         self.id = id
@@ -311,6 +320,7 @@ package nonisolated struct TunnelRequestEntry: Codable, Sendable, Hashable {
         self.bytesIn = bytesIn
         self.bytesOut = bytesOut
         self.closeReason = closeReason
+        self.closeLayer = closeLayer
         self.closeDetail = closeDetail
     }
 
@@ -331,6 +341,7 @@ package nonisolated struct TunnelRequestEntry: Codable, Sendable, Hashable {
         bytesIn = try c.decodeIfPresent(Int64.self, forKey: .bytesIn) ?? 0
         bytesOut = try c.decodeIfPresent(Int64.self, forKey: .bytesOut) ?? 0
         closeReason = (try? c.decodeIfPresent(TunnelRequestCloseReason.self, forKey: .closeReason)) ?? nil
+        closeLayer = try c.decodeIfPresent(String.self, forKey: .closeLayer)
         closeDetail = try c.decodeIfPresent(String.self, forKey: .closeDetail)
     }
 }

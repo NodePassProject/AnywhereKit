@@ -115,7 +115,7 @@ package actor TunneledHTTP1Exchange {
 
         while !headParsed {
             guard let chunk = try await receiveChunk() else {
-                throw AnywhereError.proxy(.http11, .connectionClosed(detail: "before response head"))
+                throw AnywhereError.proxy(.http11, .connectionClosed(detail: "connection closed before response head"))
             }
             inbound.append(chunk)
             if try parseHeadIfReady() { break }
@@ -166,14 +166,14 @@ package actor TunneledHTTP1Exchange {
                 case .needMore:
                     try appendBody(decoded)
                     guard let chunk = try await receiveChunk() else {
-                        throw AnywhereError.proxy(.http11, .connectionClosed(detail: "before final chunk"))
+                        throw AnywhereError.proxy(.http11, .connectionClosed(detail: "connection closed before final chunk"))
                     }
                     inbound.append(chunk)
                 case .done:
                     try appendBody(decoded)
                     return try finishSuccess()
                 case .error(let message):
-                    throw AnywhereError.proxy(.http11, .protocolViolation(detail: "chunked decode failed: \(message)"))
+                    throw AnywhereError.proxy(.http11, .protocolViolation(detail: "chunked decode failed (\(message))"))
                 }
             }
 
