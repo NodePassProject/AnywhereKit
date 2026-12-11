@@ -14,7 +14,7 @@ extension XHTTPConnection {
 
     package func performH3Setup() async throws {
         guard let multiplexer = h3Multiplexer else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "H3 setup without a multiplexer"))
+            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "internal: H3 setup without a multiplexer"))
         }
 
         switch role {

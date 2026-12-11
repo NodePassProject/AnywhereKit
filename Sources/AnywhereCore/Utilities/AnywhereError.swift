@@ -333,8 +333,8 @@ nonisolated extension AnywhereError.DNS {
         switch self {
         case .resolutionFailed(let host, let detail):
             "resolution failed" + (host.map { " for \($0)" } ?? "") + (detail.map { ": \($0)" } ?? "")
-        case .noAddresses(let host): "no addresses for \(host)"
-        case .malformedResponse: "malformed response"
+        case .noAddresses(let host): "no addresses found for \(host)"
+        case .malformedResponse: "server returned a malformed response"
         case .timedOut(let host): "resolution timed out for \(host)"
         }
     }
@@ -344,14 +344,33 @@ nonisolated extension AnywhereError.Transport {
     package var failureDescription: String {
         switch self {
         case .posix(let op, let errno): "\(op.rawValue) failed: \(String(cString: strerror(errno)))"
-        case .notConnected: "not connected"
+        case .notConnected: "connection is not open"
         case .connectionFailed(let endpoint, let detail):
             "connect" + (endpoint.map { " to \($0)" } ?? "") + " failed: \(detail)"
         case .timedOut(let op, let endpoint, let detail):
-            "\(op.rawValue) timed out" + (endpoint.map { ": \($0)" } ?? "") + (detail.map { " (\($0))" } ?? "")
+            "timed out \(op.activity)" + (endpoint.map { " \(op.preposition) \($0)" } ?? "") + (detail.map { " (\($0))" } ?? "")
         case .terminated: "transport terminated"
         case .writeFailed(let pending, let sndbuf):
-            "downlink write failed (pending \(pending), send buffer \(sndbuf))"
+            "downlink write failed (\(pending) bytes pending, send buffer \(sndbuf) bytes)"
+        }
+    }
+}
+
+nonisolated extension AnywhereError.Transport.Operation {
+    fileprivate var activity: String {
+        switch self {
+        case .connect: "connecting"
+        case .send: "sending data"
+        case .receive: "waiting for data"
+        case .close: "closing"
+        }
+    }
+
+    fileprivate var preposition: String {
+        switch self {
+        case .connect, .send: "to"
+        case .receive: "from"
+        case .close: "with"
         }
     }
 }
@@ -362,8 +381,9 @@ nonisolated extension AnywhereError.TLS {
         case .handshakeFailed(let detail): "handshake failed: \(detail)"
         case .certificateValidationFailed(let detail): "certificate validation failed: \(detail)"
         case .unsupportedVersion: "unsupported protocol version"
-        case .alert(let level, let code): "alert received (level \(level), code \(code))"
-        case .unexpectedAlert: "unexpected alert"
+        case .alert(let level, let code):
+            "peer sent \(level == 2 ? "a fatal alert" : "an alert"): \(TLSRecordCrypto.alertName(code)) (\(code))"
+        case .unexpectedAlert: "peer sent an alert that could not be read"
         case .helloRetryRequest: "server requested hello retry"
         case .record(let f): f.failureDescription
         case .clientHello(let f): f.failureDescription
@@ -385,7 +405,7 @@ nonisolated extension AnywhereError.TLS.Record {
         case .authenticationFailed: "record authentication failed"
         case .macVerificationFailed: "record MAC verification failed"
         case .malformed(let detail): "malformed record: \(detail)"
-        case .connectionUnavailable: "record connection unavailable"
+        case .connectionUnavailable: "underlying connection is no longer available"
         }
     }
 }
@@ -439,12 +459,12 @@ nonisolated extension AnywhereError.QUIC {
         case .connectionFailed(let detail): "connection failed: \(detail)"
         case .handshakeFailed(let detail): "handshake failed: \(detail)"
         case .streamFailed(let detail): "stream failed: \(detail)"
-        case .streamReset(let code): "stream reset (application code \(code))"
-        case .streamClosedWithError(let code): "stream closed (application code \(code))"
+        case .streamReset(let code): "stream reset by peer (application code \(code))"
+        case .streamClosedWithError(let code): "stream closed with an error (application code \(code))"
         case .datagramTooLarge(let limit): "datagram exceeds \(limit) bytes"
-        case .datagramQueueFull: "datagram queue full"
-        case .timedOut: "timed out"
-        case .closed(let graceful): graceful ? "closed" : "closed unexpectedly"
+        case .datagramQueueFull: "datagram send queue is full"
+        case .timedOut: "connection timed out"
+        case .closed(let graceful): graceful ? "connection closed" : "connection closed unexpectedly"
         }
     }
 }
@@ -453,9 +473,9 @@ nonisolated extension AnywhereError.Proxy {
     package var failureDescription: String {
         switch self {
         case .invalidConfiguration(let detail): "invalid configuration: \(detail)"
-        case .notReady: "session not ready"
+        case .notReady: "connection is not ready"
         case .handshakeFailed(let detail): "handshake failed: \(detail)"
-        case .authenticationRequired: "authentication required"
+        case .authenticationRequired: "server requires authentication"
         case .authenticationRejected(let status, let detail):
             "authentication rejected"
                 + (status.map { " (status \($0))" } ?? "")
@@ -468,12 +488,14 @@ nonisolated extension AnywhereError.Proxy {
         case .streamClosed: "stream closed"
         case .connectionClosed(let detail):
             "connection closed" + (detail.map { ": \($0)" } ?? "")
-        case .webSocketClosed(let code, let reason): "closed by peer (code \(code)): \(reason)"
+        case .webSocketClosed(let code, let reason):
+            "closed by peer (code \(code))" + (reason.isEmpty ? "" : ": \(reason)")
         case .streamReset(let code): "stream reset (code \(code))"
-        case .goaway: "GOAWAY received"
+        case .goaway: "server is closing the connection (GOAWAY)"
         case .streamIDsExhausted: "stream IDs exhausted"
-        case .flowRejected(let code): "flow rejected (code \(code))"
-        case .openTimeout: "flow open timed out"
+        case .flowRejected(let code):
+            "server rejected the flow: \(NowhereProtocol.FlowRejectCode(rawValue: code)?.label ?? "unknown reason") (code \(code))"
+        case .openTimeout: "timed out opening a stream"
         case .unsupported(let feature): "unsupported: \(feature)"
         case .datagramTooLarge(let maxFrame, let headerSize):
             "destination too large for datagram (max frame \(maxFrame), header \(headerSize))"
@@ -744,6 +766,7 @@ nonisolated extension AnywhereLogger {
                 subject: subject(),
                 message: message(),
                 cause: AnywhereError.cause(of: error, reportedIn: scope),
+                trace: AnywhereError.trace(of: error),
                 request: request
             )
         )
@@ -752,9 +775,14 @@ nonisolated extension AnywhereLogger {
 
 nonisolated extension AnywhereError {
     package static func cause(of error: any Error, reportedIn scope: LogScope) -> String {
-        if let error = error as? AnywhereError, error.scope == scope {
-            return error.conciseDescription
+        let root = (error as? TracedError)?.root ?? error
+        if let root = root as? AnywhereError, root.scope == scope {
+            return root.conciseDescription
         }
-        return logDescription(error)
+        return logDescription(root)
+    }
+
+    package static func trace(of error: any Error) -> [TracedError.Frame] {
+        (error as? TracedError)?.frames ?? []
     }
 }

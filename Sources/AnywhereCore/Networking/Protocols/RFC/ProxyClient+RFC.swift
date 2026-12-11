@@ -63,9 +63,11 @@ extension ProxyClient {
 
         case .http11:
             do {
-                let tunnel = try await RFCHTTP11Tunnel.establish(
-                    over: dialed.connection, authority: authority, credentials: credentials
-                )
+                let tunnel = try await traced(LogScope(.httpConnect), "CONNECT", subject: authority) {
+                    try await RFCHTTP11Tunnel.establish(
+                        over: dialed.connection, authority: authority, credentials: credentials
+                    )
+                }
                 guard !isCancelled else {
                     tunnel.cancel()
                     throw AnywhereError.transport(.terminated)
@@ -156,11 +158,13 @@ extension ProxyClient {
         credentials: String?,
         initialData: Data?
     ) async throws -> ProxyConnection {
-        let stream = try await multiplexer.openTunnel(
-            authority: authority,
-            credentials: credentials,
-            onEnd: onEnd
-        )
+        let stream = try await traced(LogScope(.httpConnect), "CONNECT", subject: authority) {
+            try await multiplexer.openTunnel(
+                authority: authority,
+                credentials: credentials,
+                onEnd: onEnd
+            )
+        }
         guard !isCancelled else {
             stream.cancel()
             throw AnywhereError.transport(.terminated)
@@ -185,7 +189,9 @@ extension ProxyClient {
         let multiplexer = RFCHTTP2Multiplexer(inner: connection)
         _ = multiplexer.tryReserveStream()
         do {
-            try await multiplexer.start()
+            try await traced(LogScope(.http2), "session start", subject: serverEndpoint) {
+                try await multiplexer.start()
+            }
             return try await openRFCTunnel(
                 on: multiplexer,
                 onEnd: { [weak multiplexer] in multiplexer?.close(error: nil) },

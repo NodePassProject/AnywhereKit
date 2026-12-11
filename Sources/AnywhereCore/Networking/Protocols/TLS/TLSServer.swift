@@ -148,7 +148,7 @@ package nonisolated final class TLSServer {
                 rxBuffer.removeFirst(record.count)
                 ccsBudget -= 1
                 guard ccsBudget > 0 else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "too many change_cipher_spec records"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "too many ChangeCipherSpec records"))
                 }
             }
         }
@@ -348,17 +348,17 @@ package nonisolated final class TLSServer {
             if contentType == TLSContentType.changeCipherSpec {
                 ccsBudget -= 1
                 guard ccsBudget > 0 else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "too many change_cipher_spec records"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "too many ChangeCipherSpec records"))
                 }
                 continue
             }
             guard contentType == TLSContentType.applicationData else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "expected encrypted handshake (got \(contentType))"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "expected an encrypted handshake record, got content type \(contentType)"))
             }
 
             guard let keys = handshake.handshakeKeys, let kd = handshake.keyDerivation,
                   let hsSecret = handshake.handshakeSecret else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "missing handshake keys"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake keys unavailable"))
             }
 
             let header = record.subdata(in: record.startIndex..<(record.startIndex + 5))
@@ -419,7 +419,7 @@ package nonisolated final class TLSServer {
                     diff |= expected[expected.startIndex + i] ^ received[received.startIndex + i]
                 }
                 guard diff == 0 else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "Client Finished verify failed"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "client Finished verification failed"))
                 }
 
                 let appKeys = kd.deriveApplicationKeys(
@@ -582,7 +582,7 @@ package nonisolated final class TLSServer {
             guard available - offset >= 5 else { return nil }
             let h = rxBuffer.index(base, offsetBy: offset)
             guard rxBuffer[h] == TLSContentType.handshake else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "Expected handshake record"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "expected a handshake record"))
             }
             let length = (Int(rxBuffer[rxBuffer.index(h, offsetBy: 3)]) << 8)
                     | Int(rxBuffer[rxBuffer.index(h, offsetBy: 4)])
@@ -598,14 +598,14 @@ package nonisolated final class TLSServer {
             if messageLength == nil, payload.count >= 4 {
                 let b = payload.startIndex
                 guard payload[b] == TLSHandshakeType.clientHello else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "Expected ClientHello"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "expected ClientHello"))
                 }
                 let bodyLen = (Int(payload[payload.index(b, offsetBy: 1)]) << 16)
                             | (Int(payload[payload.index(b, offsetBy: 2)]) << 8)
                             | Int(payload[payload.index(b, offsetBy: 3)])
                 let total = 4 + bodyLen
                 guard total <= Self.maxClientHelloBytes else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "ClientHello too large (\(total) B)"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "ClientHello too large (\(total) bytes)"))
                 }
                 messageLength = total
             }

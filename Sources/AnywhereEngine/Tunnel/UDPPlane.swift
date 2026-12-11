@@ -992,7 +992,7 @@ package actor UDPPlane {
         ssSessions.removeValue(forKey: configuration.id)
 
         guard case .shadowsocks(let shadowsocks) = configuration.outbound else {
-            return .failure(AnywhereError.proxy(.shadowsocks, .protocolViolation(detail: "Shadowsocks password not set")))
+            return .failure(AnywhereError.proxy(.shadowsocks, .invalidConfiguration(detail: "password not set")))
         }
         guard let cipher = shadowsocks.cipher else {
             return .failure(AnywhereError.proxy(.shadowsocks, .cipher(.unsupportedMethod(shadowsocks.method))))

@@ -170,7 +170,7 @@ nonisolated extension TLSServer {
                     try handleClientKeyExchange12(payload)
                     TLS12ServerHandshakeState.Flight.transition(&handshake12.flight, to: .awaitingChangeCipherSpec)
                 case .awaitingChangeCipherSpec:
-                    throw AnywhereError.tls(.handshakeFailed(detail: "handshake record between ClientKeyExchange and ChangeCipherSpec"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "unexpected handshake record between ClientKeyExchange and ChangeCipherSpec"))
                 case .awaitingFinished:
                     try handleClientFinished12(payload)
                 }
@@ -183,15 +183,15 @@ nonisolated extension TLSServer {
                 case .awaitingFinished:
                     handshake12.ccsBudget -= 1
                     guard handshake12.ccsBudget > 0 else {
-                        throw AnywhereError.tls(.handshakeFailed(detail: "too many change_cipher_spec records"))
+                        throw AnywhereError.tls(.handshakeFailed(detail: "too many ChangeCipherSpec records"))
                     }
                 }
             case TLSContentType.alert:
                 let level = payload.count > 0 ? payload[payload.startIndex] : 0
                 let description = payload.count > 1 ? payload[payload.startIndex + 1] : 0
-                throw AnywhereError.tls(.handshakeFailed(detail: "client TLS 1.2 alert level=\(level) desc=\(description) (\(TLSRecordCrypto.alertName(description)))"))
+                throw AnywhereError.tls(.alert(level: level, code: description))
             default:
-                throw AnywhereError.tls(.handshakeFailed(detail: "unexpected content type \(contentType) during TLS 1.2 handshake"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "unexpected content type \(contentType)"))
             }
         }
     }
@@ -202,7 +202,7 @@ nonisolated extension TLSServer {
         }
         let msgType = recordBody[recordBody.startIndex]
         guard msgType == TLSHandshakeType.clientKeyExchange else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "expected ClientKeyExchange, got \(msgType)"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "expected ClientKeyExchange, got message type \(msgType)"))
         }
         let length = (Int(recordBody[recordBody.startIndex + 1]) << 16)
                 | (Int(recordBody[recordBody.startIndex + 2]) << 8)
@@ -213,16 +213,16 @@ nonisolated extension TLSServer {
 
         let body = recordBody.subdata(in: (recordBody.startIndex + 4)..<(recordBody.startIndex + 4 + length))
         guard body.count >= 1 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ClientKeyExchange empty"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "ClientKeyExchange is empty"))
         }
         let pubLen = Int(body[body.startIndex])
         guard body.count >= 1 + pubLen else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ClientKeyExchange pubkey truncated"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "ClientKeyExchange public key truncated"))
         }
         let clientPubData = body.subdata(in: (body.startIndex + 1)..<(body.startIndex + 1 + pubLen))
 
         guard let serverPriv = ephemeralKey12 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "missing server ephemeral key"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: server ephemeral key unavailable"))
         }
         let preMaster: Data
         do {
@@ -236,7 +236,7 @@ nonisolated extension TLSServer {
 
         guard let clientRandom = handshake12.clientRandom,
               let serverRandom = handshake12.serverRandom else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "internal: missing randoms at ClientKeyExchange"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake randoms unavailable at ClientKeyExchange"))
         }
 
         let useSHA384 = TLSCipherSuite.usesSHA384(chosenCipherSuite)
@@ -274,7 +274,7 @@ nonisolated extension TLSServer {
 
     private func handleClientFinished12(_ encryptedRecord: Data) throws {
         guard let keys = handshake12.keys, let ms = handshake12.masterSecret else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "missing TLS 1.2 keys"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: TLS 1.2 keys unavailable"))
         }
 
         let plaintext = try decryptTLS12HandshakeRecord(
@@ -285,7 +285,7 @@ nonisolated extension TLSServer {
         )
 
         guard plaintext.count >= 16, plaintext[plaintext.startIndex] == TLSHandshakeType.finished else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "expected Finished message"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "expected Finished"))
         }
         let received = plaintext.subdata(in: (plaintext.startIndex + 4)..<(plaintext.startIndex + 16))
 
@@ -305,7 +305,7 @@ nonisolated extension TLSServer {
             diff |= expected[expected.startIndex + i] ^ received[received.startIndex + i]
         }
         guard diff == 0 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Client Finished verify failed"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "client Finished verification failed"))
         }
 
         let clientFinished = plaintext.subdata(in: plaintext.startIndex..<(plaintext.startIndex + 16))
@@ -442,7 +442,7 @@ nonisolated extension TLSServer {
         let explicitNonceLen = isChaCha ? 0 : 8
 
         guard ciphertext.count >= explicitNonceLen + 16 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "TLS 1.2 handshake ciphertext too short"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "handshake ciphertext too short"))
         }
 
         let explicitNonce = isChaCha ? Data() : Data(ciphertext.prefix(explicitNonceLen))

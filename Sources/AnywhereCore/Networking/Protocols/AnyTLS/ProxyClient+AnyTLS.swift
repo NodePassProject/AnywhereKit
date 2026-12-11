@@ -11,7 +11,7 @@ extension ProxyClient {
     package func connectWithAnyTLS(_ request: ProxyRequest) async throws -> ProxyConnection {
         guard let anytls = configuration.anytls, !anytls.password.isEmpty,
               let tlsConfig = anytls.tlsConfiguration else {
-            throw AnywhereError.proxy(.anyTLS, .protocolViolation(detail: "AnyTLS password not set"))
+            throw AnywhereError.proxy(.anyTLS, .invalidConfiguration(detail: "password not set"))
         }
 
         let directHost = directDialHost
@@ -52,14 +52,16 @@ extension ProxyClient {
                 multiplexer?.close(error: nil)
             }) else {
                 multiplexer.close(error: nil)
-                throw AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "Failed to open AnyTLS stream"))
+                throw AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "failed to open a stream"))
             }
             stream = opened
         } else {
             guard let pool = AnyTLSMultiplexerRegistry.shared.pool(for: configuration, dialOut: dialOut) else {
                 throw AnywhereError.proxy(.anyTLS, .notReady)
             }
-            stream = try await pool.acquireStream()
+            stream = try await traced(LogScope(.anyTLS), "stream open") {
+                try await pool.acquireStream()
+            }
         }
         guard !isCancelled else {
             stream.cancel()
@@ -76,7 +78,7 @@ extension ProxyClient {
                 try await stream.send(bootstrap)
             } catch {
                 stream.cancel()
-                throw error
+                throw error.traced(LogScope(.anyTLS), "request")
             }
             return stream
 
@@ -88,7 +90,7 @@ extension ProxyClient {
                 try await stream.send(bootstrap)
             } catch {
                 stream.cancel()
-                throw error
+                throw error.traced(LogScope(.anyTLS), "request")
             }
             return AnyTLSUDPConnection(inner: stream)
         }

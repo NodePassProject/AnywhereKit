@@ -9,7 +9,7 @@ import os.log
 import Foundation
 import Synchronization
 
-package nonisolated struct LogScope: RawRepresentable, Hashable, Sendable {
+package nonisolated struct LogScope: RawRepresentable, Hashable, Codable, Sendable {
     package let rawValue: String
 
     package init(rawValue: String) {
@@ -53,10 +53,17 @@ package nonisolated struct LogEvent: Sendable {
     package var subject: String?
     package var message: String?
     package var cause: String?
+    package var trace: [TracedError.Frame] = []
     package var request: UUID?
 
     package var line: String {
         Self.line(scope: scope.rawValue, subject: subject, message: message, cause: cause)
+    }
+
+    package var tracedLine: String {
+        guard !trace.isEmpty else { return line }
+        let chain = (trace.reversed().map(\.description) + [cause].compactMap(\.self)).joined(separator: " ← ")
+        return Self.line(scope: scope.rawValue, subject: subject, message: message, cause: chain)
     }
 
     package static func line(scope: String?, subject: String?, message: String?, cause: String?) -> String {
@@ -118,7 +125,7 @@ package nonisolated struct AnywhereLogger {
         switch event.level {
         case .debug:
 #if DEBUG
-            let line = event.line
+            let line = event.tracedLine
             logger.debug("\(line, privacy: .public)")
 #endif
         case .info, .warning, .error:
@@ -127,7 +134,7 @@ package nonisolated struct AnywhereLogger {
     }
 
     private func emit(_ event: LogEvent) {
-        let line = event.line
+        let line = event.tracedLine
         switch event.level {
         case .debug: break
         case .info: logger.info("\(line, privacy: .public)")

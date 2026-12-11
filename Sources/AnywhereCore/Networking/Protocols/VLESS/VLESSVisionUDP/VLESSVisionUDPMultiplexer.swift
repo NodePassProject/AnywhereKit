@@ -76,10 +76,10 @@ package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable
 
     private func ensureReady() async throws {
         let task: Task<Void, Error> = try state.withLock { state in
-            if state.phase == .closed { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "Mux client closed")) }
+            if state.phase == .closed { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "mux client closed")) }
             if let existing = state.readyTask { return existing }
             let task = Task<Void, Error> { [weak self] in
-                guard let self else { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "Mux client released")) }
+                guard let self else { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "internal: mux client released")) }
                 try await self.performConnect()
             }
             state.readyTask = task
@@ -96,7 +96,7 @@ package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable
             state.proxyClient = client
             return true
         }
-        guard live else { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "Mux client closed")) }
+        guard live else { throw AnywhereError.proxy(.vless, .connectionClosed(detail: "mux client closed")) }
 
         let connection: ProxyConnection
         do {
@@ -115,7 +115,7 @@ package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable
         }
         guard published else {
             connection.cancel()
-            throw AnywhereError.proxy(.vless, .connectionClosed(detail: "Mux client closed"))
+            throw AnywhereError.proxy(.vless, .connectionClosed(detail: "mux client closed"))
         }
         startSession(connection)
     }
@@ -168,7 +168,7 @@ package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable
         let isXUDP: Bool
         (stream, sessionID, isXUDP) = try state.withLock { state in
             guard state.phase != .closed else {
-                throw AnywhereError.proxy(.vless, .connectionClosed(detail: "Mux client closed"))
+                throw AnywhereError.proxy(.vless, .connectionClosed(detail: "mux client closed"))
             }
             let sessionID: UInt16
             let xudp: Bool
@@ -244,7 +244,7 @@ package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable
     package func writeFrame(_ data: Data) async throws {
         let pending: SerialSender.Pending = try state.withLock { state in
             guard state.phase != .closed, let connection = state.proxyConnection else {
-                throw AnywhereError.proxy(.vless, .connectionClosed(detail: "Mux client closed"))
+                throw AnywhereError.proxy(.vless, .connectionClosed(detail: "mux client closed"))
             }
             return sendChain.submit { try await connection.sendRaw(data) }
         }

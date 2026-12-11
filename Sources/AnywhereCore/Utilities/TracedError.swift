@@ -8,14 +8,17 @@
 import Foundation
 
 package nonisolated struct TracedError: Error {
-    package struct Frame: Sendable, Equatable {
+    package struct Frame: Sendable, Hashable, Codable {
         package let layer: LogScope
         package let operation: String
         package let subject: String?
 
+        package var label: String {
+            [layer.rawValue, operation].filter { !$0.isEmpty }.joined(separator: " ")
+        }
+
         package var description: String {
-            let label = "\(layer.rawValue) \(operation)"
-            return subject.map { "\(label) (\($0))" } ?? label
+            subject.map { "\(label) (\($0))" } ?? label
         }
     }
 
@@ -60,6 +63,19 @@ nonisolated extension Error {
             return traced.frames.last == frame ? traced : traced.adding(frame)
         }
         return TracedError(root: self, frame: frame)
+    }
+}
+
+package nonisolated func traced<T>(
+    _ layer: LogScope,
+    _ operation: @autoclosure () -> String,
+    subject: @autoclosure () -> String? = nil,
+    _ body: () async throws -> T
+) async throws -> T {
+    do {
+        return try await body()
+    } catch {
+        throw error.traced(layer, operation(), subject: subject())
     }
 }
 

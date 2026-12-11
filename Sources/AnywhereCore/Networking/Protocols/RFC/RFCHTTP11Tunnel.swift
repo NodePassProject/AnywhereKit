@@ -31,7 +31,7 @@ package nonisolated enum RFCHTTP11Tunnel {
             }
             guard let chunk = try await connection.receive() else {
                 throw AnywhereError.proxy(.http11, .handshakeFailed(
-                    detail: "Proxy closed before completing the CONNECT response"
+                    detail: "proxy closed before completing the CONNECT response"
                 ))
             }
             buffer.append(chunk)

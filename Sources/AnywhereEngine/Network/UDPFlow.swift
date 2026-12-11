@@ -251,7 +251,7 @@ package actor UDPFlow {
         }
         if case .proxy(.nowhere, let failure)? = root {
             switch failure {
-            case .authenticationRejected, .protocolViolation, .datagramTooLarge, .streamClosed,
+            case .authenticationRejected, .protocolViolation, .invalidConfiguration, .datagramTooLarge, .streamClosed,
                     .flowRejected, .openTimeout:
                 return true
             case .notReady, .connectionClosed, .packetTooLarge:

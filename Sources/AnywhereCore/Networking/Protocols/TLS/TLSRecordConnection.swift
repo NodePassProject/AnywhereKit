@@ -236,7 +236,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
     
     package func exportKeyingMaterial(label: String, context: Data, length: Int) throws -> Data {
         guard tlsVersion == 0x0304, let exporterMasterSecret, length > 0 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "TLS exporter unavailable"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "keying material exporter unavailable"))
         }
         return TLS13KeyDerivation(cipherSuite: cipherSuite).exportKeyingMaterial(
             exporterMasterSecret: exporterMasterSecret,

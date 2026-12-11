@@ -19,7 +19,7 @@ nonisolated extension ProxyClient {
 
     package func openNowhere(tcpTarget: NowhereProtocol.Target?, initialData: Data? = nil) async throws -> ProxyConnection {
         guard case .nowhere(let configuration) = self.configuration.outbound else {
-            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Invalid Nowhere configuration"))
+            throw AnywhereError.proxy(.nowhere, .invalidConfiguration(detail: "Nowhere outbound expected"))
         }
         let runtime = try NowhereRuntimeConfiguration(
             proxyHost: self.configuration.serverAddress,
@@ -48,10 +48,12 @@ nonisolated extension ProxyClient {
                     guard attempt.bind(carrier) else {
                         throw AnywhereError.proxy(.nowhere, .streamClosed)
                     }
-                    try await carrier.openFresh(
-                        request: tcpTarget.map(NowhereProtocol.encodeTCPRequest) ?? NowhereProtocol.encodeUDPRequest(),
-                        initialData: initialData
-                    )
+                    try await traced(LogScope(.nowhere), "carrier open", subject: "\(runtime.proxyHost):\(runtime.proxyPort)") {
+                        try await carrier.openFresh(
+                            request: tcpTarget.map(NowhereProtocol.encodeTCPRequest) ?? NowhereProtocol.encodeUDPRequest(),
+                            initialData: initialData
+                        )
+                    }
                     connection = tcpTarget != nil ? carrier : NowhereTCPUDPConnection(inner: carrier)
                 case .udp:
                     let client = try await acquireNowhereClient(configuration: runtime)

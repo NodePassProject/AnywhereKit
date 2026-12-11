@@ -157,7 +157,7 @@ extension XHTTPConnection {
                 continue
 
             case Self.h2FrameGoaway:
-                throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "Server sent GOAWAY"))
+                throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "server sent GOAWAY"))
 
             default:
                 continue

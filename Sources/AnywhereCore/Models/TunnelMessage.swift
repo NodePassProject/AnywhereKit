@@ -187,6 +187,7 @@ package nonisolated struct TunnelLogEntry: Codable, Sendable, Hashable {
     package var subject: String?
     package var message: String
     package var cause: String?
+    package var trace: [TracedError.Frame]?
     package var requestID: UUID?
 
     package init(
@@ -197,6 +198,7 @@ package nonisolated struct TunnelLogEntry: Codable, Sendable, Hashable {
         subject: String? = nil,
         message: String,
         cause: String? = nil,
+        trace: [TracedError.Frame]? = nil,
         requestID: UUID? = nil
     ) {
         self.id = id
@@ -206,6 +208,7 @@ package nonisolated struct TunnelLogEntry: Codable, Sendable, Hashable {
         self.subject = subject
         self.message = message
         self.cause = cause
+        self.trace = trace
         self.requestID = requestID
     }
 
@@ -222,6 +225,7 @@ package nonisolated struct TunnelLogEntry: Codable, Sendable, Hashable {
             subject: event.subject,
             message: event.message ?? "",
             cause: event.cause,
+            trace: event.trace.isEmpty ? nil : event.trace,
             requestID: event.request
         )
     }
@@ -230,9 +234,23 @@ package nonisolated struct TunnelLogEntry: Codable, Sendable, Hashable {
         LogEvent.line(scope: scope, subject: subject, message: message, cause: cause)
     }
 
+    package var headline: String {
+        cause ?? message
+    }
+
+    package var stack: [TracedError.Frame] {
+        guard cause != nil else { return [] }
+        let origin = TracedError.Frame(layer: LogScope(rawValue: scope ?? ""), operation: message, subject: subject)
+        return (trace ?? []) + (message.isEmpty && subject == nil ? [] : [origin])
+    }
+
+    package var report: String {
+        ([line] + (trace ?? []).map { "    at \($0.description)" }).joined(separator: "\n")
+    }
+
     package func isRepeat(of other: TunnelLogEntry) -> Bool {
         level == other.level && scope == other.scope && subject == other.subject
-            && message == other.message && cause == other.cause
+            && message == other.message && cause == other.cause && trace == other.trace
     }
 }
 

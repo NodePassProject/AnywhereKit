@@ -160,7 +160,7 @@ package nonisolated final class NowhereSession: Sendable, DeadlineSource {
         let morphObfuscator: NowhereMorphPacketObfuscator?
         if configuration.morph {
             guard let keys = configuration.morphKeys else {
-                throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Missing Morph keys"))
+                throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "missing Morph keys"))
             }
             morphObfuscator = try NowhereMorphPacketObfuscator(
                 sendKey: keys.udpClientToServer,
@@ -315,7 +315,7 @@ package nonisolated final class NowhereSession: Sendable, DeadlineSource {
                 connection.handleControlStreamData(data, fin: fin && index == chunks.count - 1)
             }
         case .violation:
-            failSession(AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Unexpected authentication data or business stream direction")))
+            failSession(AnywhereError.proxy(.nowhere, .protocolViolation(detail: "unexpected authentication data or business stream direction")))
         case .orphanData:
             quic.extendStreamOffset(sid, count: count)
         case .ignore:

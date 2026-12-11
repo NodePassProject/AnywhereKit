@@ -64,7 +64,7 @@ package nonisolated enum NowhereMorph {
         let count = network == .tcp ? tcpPreludeSize : udpPreludeSize
         var prelude = try NowhereMorphNonceGenerator.secureRandomBytes(count: count)
         guard prelude.count == count else {
-            throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Failed to generate Morph prelude"))
+            throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "failed to generate Morph prelude"))
         }
         switch policy {
         case .fade:
@@ -169,7 +169,7 @@ package nonisolated enum NowhereMorph {
                     base.cancel()
                     client.cancel()
                 }, error: {
-                    AnywhereError.tls(.handshakeFailed(detail: "Morph bootstrap or TLS handshake timed out"))
+                    AnywhereError.tls(.handshakeFailed(detail: "Morph bootstrap or handshake timed out"))
                 }, discardingLateResult: { record in
                     record.cancel()
                 }, operation: {
@@ -243,7 +243,7 @@ package nonisolated final class NowhereMorphNonceGenerator: Sendable {
         reseedByteLimit: UInt64 = NowhereMorph.byteLimit
     ) throws {
         guard reseedByteLimit >= UInt64(NowhereMorph.nonceSize) else {
-            throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Invalid Morph nonce limit"))
+            throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "invalid Morph nonce limit"))
         }
         self.randomBytes = randomBytes
         self.reseedByteLimit = reseedByteLimit
@@ -297,7 +297,7 @@ package nonisolated final class NowhereMorphNonceGenerator: Sendable {
     private static func makeState(randomBytes: RandomBytes) throws -> State {
         let seed = try randomBytes(44)
         guard seed.count == 44 else {
-            throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Failed to seed Morph nonce generator"))
+            throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "failed to seed Morph nonce generator"))
         }
         return State(key: Data(seed.prefix(32)), nonce: Data(seed.suffix(12)), offset: 0)
     }
@@ -308,7 +308,7 @@ package nonisolated final class NowhereMorphNonceGenerator: Sendable {
             SecRandomCopyBytes(kSecRandomDefault, count, $0.baseAddress!)
         }
         guard status == errSecSuccess else {
-            throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Failed to seed Morph nonce generator"))
+            throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "failed to seed Morph nonce generator"))
         }
         return bytes
     }
@@ -545,7 +545,7 @@ package nonisolated final class NowhereMorphTCPTransport: ByteTransport, Sendabl
 
     private init(inner: any ByteTransport, keys: NowhereMorph.Keys, nonce: Data, cipher: NowhereMorphCipher, grade: NowhereMorphGrade) throws {
         guard nonce.count == NowhereMorph.nonceSize else {
-            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Invalid Morph nonce"))
+            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "invalid Morph nonce"))
         }
         self.inner = inner
         clientToServerKey = keys.tcpClientToServer

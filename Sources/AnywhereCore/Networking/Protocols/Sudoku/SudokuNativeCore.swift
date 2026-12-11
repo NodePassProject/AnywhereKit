@@ -687,7 +687,7 @@ package nonisolated struct SudokuPureDecoder {
                     let value = SudokuTable.decodeHints(hintSets, hints[h], hints[h + 1], hints[h + 2], hints[h + 3])
                     guard value >= 0 else {
                         hintCount = 0
-                        throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "Sudoku decode failed"))
+                        throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "decode failed"))
                     }
                     output[written] = UInt8(truncatingIfNeeded: value)
                     written += 1

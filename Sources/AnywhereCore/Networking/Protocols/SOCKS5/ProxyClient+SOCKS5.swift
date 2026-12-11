@@ -12,7 +12,7 @@ extension ProxyClient {
         let destinationHost = request.host
         let destinationPort = request.port
         guard case .socks5(let socks5) = configuration.outbound else {
-            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 outbound expected"))
+            throw AnywhereError.proxy(.socks5, .invalidConfiguration(detail: "SOCKS5 outbound expected"))
         }
 
         let transport: any ByteTransport
@@ -28,17 +28,21 @@ extension ProxyClient {
         
         do {
             if request.network == .udp {
-                let relay = try await SOCKS5Handshake.performUDPAssociate(
-                    buffer: buffer,
-                    transport: transport,
-                    username: socks5.username,
-                    password: socks5.password,
-                    serverAddress: configuration.serverAddress
-                )
-                let relayConnection = try await openSOCKS5UDPRelay(
-                    relayHost: relay.host,
-                    relayPort: relay.port
-                )
+                let relay = try await traced(LogScope(.socks5), "UDP associate", subject: serverEndpoint) {
+                    try await SOCKS5Handshake.performUDPAssociate(
+                        buffer: buffer,
+                        transport: transport,
+                        username: socks5.username,
+                        password: socks5.password,
+                        serverAddress: configuration.serverAddress
+                    )
+                }
+                let relayConnection = try await traced(LogScope(.socks5), "UDP relay", subject: "\(relay.host):\(relay.port)") {
+                    try await openSOCKS5UDPRelay(
+                        relayHost: relay.host,
+                        relayPort: relay.port
+                    )
+                }
                 return SOCKS5UDPProxyConnection(
                     tcpTransport: transport,
                     relay: relayConnection,
@@ -46,14 +50,16 @@ extension ProxyClient {
                     destinationPort: destinationPort
                 )
             } else {
-                try await SOCKS5Handshake.perform(
-                    buffer: buffer,
-                    transport: transport,
-                    destinationHost: destinationHost,
-                    destinationPort: destinationPort,
-                    username: socks5.username,
-                    password: socks5.password
-                )
+                try await traced(LogScope(.socks5), "handshake", subject: serverEndpoint) {
+                    try await SOCKS5Handshake.perform(
+                        buffer: buffer,
+                        transport: transport,
+                        destinationHost: destinationHost,
+                        destinationPort: destinationPort,
+                        username: socks5.username,
+                        password: socks5.password
+                    )
+                }
                 let dataTransport: any ByteTransport
                 if let excess = buffer.remaining {
                     dataTransport = SOCKS5ReplayTransport(inner: transport, initialData: excess)

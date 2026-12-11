@@ -65,7 +65,7 @@ package nonisolated final class RFCHTTP2Stream: ProxyConnection, MultiplexerStre
             return state.multiplexer
         }
         guard let multiplexer else {
-            throw AnywhereError.proxy(.http2, .connectionClosed(detail: "RFC stream \(streamID) closed"))
+            throw AnywhereError.proxy(.http2, .connectionClosed(detail: "stream \(streamID) closed"))
         }
         try await multiplexer.sendData(streamID: streamID, data: data)
     }

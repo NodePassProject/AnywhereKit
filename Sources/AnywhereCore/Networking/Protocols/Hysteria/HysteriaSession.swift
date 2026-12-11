@@ -155,7 +155,7 @@ package nonisolated final class HysteriaSession: Sendable {
 
             let opened = self.openControlAndAuth()
             if !opened {
-                failSession(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Failed to open auth stream")))
+                failSession(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "failed to open auth stream")))
                 return
             }
             armAuthDeadline()
@@ -167,7 +167,7 @@ package nonisolated final class HysteriaSession: Sendable {
             guard let self else { return }
             let stalled = self.state.withLock { $0.phase == .authenticating }
             if stalled {
-                self.failSession(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Auth response timed out")))
+                self.failSession(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "auth response timed out")))
             }
         }
         let stale: DeadlineToken? = state.withLock { session in
@@ -289,30 +289,30 @@ package nonisolated final class HysteriaSession: Sendable {
             session.authBuffer.append(data)
             if session.authBuffer.count > Self.authBufferMaxBytes {
                 return .fail(AnywhereError.proxy(.hysteria, .connectionClosed(detail:
-                    "Auth response exceeded \(Self.authBufferMaxBytes)-byte buffer cap"
+                    "auth response exceeded \(Self.authBufferMaxBytes) bytes"
                 )))
             }
 
             guard let (frameType, payload, consumed) = Self.parseNextHTTP3Frame(session.authBuffer) else {
                 if fin {
-                    return .fail(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Auth stream ended before HEADERS frame")))
+                    return .fail(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "auth stream ended before HEADERS frame")))
                 }
                 return .needMore
             }
             session.authBuffer = Data(session.authBuffer.dropFirst(consumed))
 
             guard frameType == 0x01 else {
-                return .fail(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Auth response wasn't HEADERS")))
+                return .fail(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "auth response was not HEADERS")))
             }
             guard let headers = HysteriaHTTP3Codec.decodeHeaderBlock(payload) else {
-                return .fail(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Malformed auth QPACK block")))
+                return .fail(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "malformed auth QPACK block")))
             }
 
             session.authHeadersReceived = true
 
             let status = headers.first(where: { $0.name == ":status" })?.value
             guard let statusStr = status, let code = Int(statusStr) else {
-                return .fail(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Missing :status on auth response")))
+                return .fail(AnywhereError.proxy(.hysteria, .connectionClosed(detail: "missing :status on auth response")))
             }
             if code != HysteriaProtocol.authSuccessStatus {
                 return .fail(AnywhereError.proxy(.hysteria, .authenticationRejected(status: code, detail: nil)))
@@ -371,7 +371,7 @@ package nonisolated final class HysteriaSession: Sendable {
         let effect: Effect = state.withLock { session in
             if sid == session.authStreamID {
                 if session.phase != .ready {
-                    return .failAuth(error ?? AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Auth stream closed before completion")))
+                    return .failAuth(error ?? AnywhereError.proxy(.hysteria, .connectionClosed(detail: "auth stream closed before completion")))
                 }
                 return .none
             }
@@ -413,7 +413,7 @@ package nonisolated final class HysteriaSession: Sendable {
         case .notReady:
             throw AnywhereError.proxy(.hysteria, .notReady)
         case .openFailed:
-            throw AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Failed to open TCP stream"))
+            throw AnywhereError.proxy(.hysteria, .connectionClosed(detail: "failed to open TCP stream"))
         case .ok(let sid):
             updateIdleCloseTimer()
             return sid
@@ -508,7 +508,7 @@ package nonisolated final class HysteriaSession: Sendable {
     private func closeIfStillIdle() {
         performTeardown(
             readyError: AnywhereError.proxy(.hysteria, .streamClosed),
-            connectionError: AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Session closed")),
+            connectionError: AnywhereError.proxy(.hysteria, .connectionClosed(detail: "session closed")),
             onlyIfIdle: true
         )
     }
@@ -526,7 +526,7 @@ package nonisolated final class HysteriaSession: Sendable {
     package func close() {
         performTeardown(
             readyError: AnywhereError.proxy(.hysteria, .streamClosed),
-            connectionError: AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Session closed"))
+            connectionError: AnywhereError.proxy(.hysteria, .connectionClosed(detail: "session closed"))
         )
     }
 

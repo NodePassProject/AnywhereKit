@@ -108,12 +108,12 @@ package actor NowhereConnection {
         var buffer = Data()
         while true {
             guard let chunk = try await nextChunk() else {
-                throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Stream closed before complete READY"))
+                throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "stream closed before complete READY"))
             }
             buffer.append(chunk)
             guard buffer.count >= NowhereProtocol.flowResultSize else { continue }
             guard let result = NowhereProtocol.decodeFlowResult(buffer) else {
-                throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Invalid flow result"))
+                throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "invalid flow result"))
             }
             session.consumeTCPBytes(sid, count: NowhereProtocol.flowResultSize)
             switch result {
@@ -174,7 +174,7 @@ package actor NowhereConnection {
     package func receiveRaw() async throws -> Data? {
         try Task.checkCancellation()
         guard !receiveInProgress else {
-            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Overlapping receive on Nowhere stream"))
+            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "internal: overlapping receive on stream"))
         }
         receiveInProgress = true
         defer { receiveInProgress = false }
@@ -300,7 +300,7 @@ package nonisolated final class NowhereTCPUDPConnection: ProxyConnection {
     package func receiveDatagrams(upTo limit: Int) async throws -> [Data]? {
         let begin = try state.withLock { state in
             guard !state.receiveInProgress else {
-                throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Overlapping receive on Nowhere UDP framing"))
+                throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "internal: overlapping receive on UDP framing"))
             }
             guard !state.closed else { return false }
             state.receiveInProgress = true
@@ -335,7 +335,7 @@ package nonisolated final class NowhereTCPUDPConnection: ProxyConnection {
                 }
                 cancel()
                 if truncated {
-                    throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Truncated UoT packet"))
+                    throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "truncated UoT packet"))
                 }
                 return nil
             }

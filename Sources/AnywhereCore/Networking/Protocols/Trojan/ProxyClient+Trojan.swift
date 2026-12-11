@@ -11,7 +11,7 @@ extension ProxyClient {
     package func connectWithTrojan(_ request: ProxyRequest) async throws -> ProxyConnection {
         guard case .trojan(let trojan) = configuration.outbound, !trojan.password.isEmpty,
               let tlsConfig = trojan.tlsConfiguration else {
-            throw AnywhereError.proxy(.trojan, .protocolViolation(detail: "Trojan password not set"))
+            throw AnywhereError.proxy(.trojan, .invalidConfiguration(detail: "password not set"))
         }
 
         let tlsClient = TLSClient(configuration: tlsConfig)
@@ -44,7 +44,7 @@ extension ProxyClient {
                 try await trojan.send(request.initialData ?? Data())
             } catch {
                 trojan.cancel()
-                throw error
+                throw error.traced(LogScope(.trojan), "request")
             }
             return trojan
         case .udp:

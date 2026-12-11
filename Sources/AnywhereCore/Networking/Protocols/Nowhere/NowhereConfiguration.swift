@@ -146,7 +146,7 @@ package nonisolated struct NowhereRuntimeConfiguration: Hashable, Sendable {
         configuration: NowhereConfiguration
     ) throws {
         guard proxyPort != 0 else {
-            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Invalid Nowhere port"))
+            throw AnywhereError.proxy(.nowhere, .invalidConfiguration(detail: "port must not be 0"))
         }
         self.proxyHost = proxyHost
         self.connectHost = connectHost

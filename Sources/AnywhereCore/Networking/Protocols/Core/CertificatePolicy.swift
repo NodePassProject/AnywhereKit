@@ -63,7 +63,7 @@ package nonisolated enum CertificatePolicy {
                         continuation.resume(returning: outcome(trusted: trusted, error: error))
                     }
                     if status != errSecSuccess, resumed.claim() {
-                        continuation.resume(returning: .rejected(reason: "Certificate evaluation could not start (\(status))"))
+                        continuation.resume(returning: .rejected(reason: "certificate evaluation could not start (\(status))"))
                     }
                 }
             }
@@ -94,7 +94,7 @@ package nonisolated enum CertificatePolicy {
         }
 
         guard let leaf = chain.first else {
-            return .decided(.rejected(reason: "No server certificates received"))
+            return .decided(.rejected(reason: "no server certificates received"))
         }
 
         if isPinned(leaf) {
@@ -110,7 +110,7 @@ package nonisolated enum CertificatePolicy {
         let policy = SecPolicyCreateSSL(true, serverName as CFString)
         guard SecTrustCreateWithCertificates(chain as CFArray, policy, &trust) == errSecSuccess,
               let trust else {
-            return .decided(.rejected(reason: "Failed to create trust object"))
+            return .decided(.rejected(reason: "failed to create trust object"))
         }
         return .evaluate(trust, key)
     }
@@ -179,7 +179,7 @@ package nonisolated enum CertificatePolicy {
         if trusted {
             return .trusted
         }
-        let message = (error as Error?)?.localizedDescription ?? "Certificate evaluation failed"
+        let message = (error as Error?)?.localizedDescription ?? "certificate evaluation failed"
         return .rejected(reason: message)
     }
 

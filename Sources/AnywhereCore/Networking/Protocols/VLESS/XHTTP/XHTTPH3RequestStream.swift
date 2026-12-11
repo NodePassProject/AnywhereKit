@@ -102,7 +102,7 @@ package nonisolated final class XHTTPH3RequestStream: Sendable {
             if Task.isCancelled {
                 error = CancellationError()
             } else if multiplexer.isRetired {
-                error = AnywhereError.proxy(.http3, .connectionClosed(detail: "Session retiring"))
+                error = AnywhereError.proxy(.http3, .connectionClosed(detail: "session retiring"))
             } else {
                 error = AnywhereError.proxy(.http3, .streamIDsExhausted)
             }
@@ -273,7 +273,7 @@ package nonisolated final class XHTTPH3RequestStream: Sendable {
             responseSignal.yield(status)
             responseSignal.finish()
         case .missingStatus:
-            responseSignal.finish(throwing: AnywhereError.proxy(.http3, .connectionClosed(detail: "Response missing :status")))
+            responseSignal.finish(throwing: AnywhereError.proxy(.http3, .connectionClosed(detail: "response missing :status")))
         case .failed(let error):
             handleStreamError(error)
         }
@@ -288,10 +288,10 @@ package nonisolated final class XHTTPH3RequestStream: Sendable {
 
     private static func processResponseHeaders(_ frame: HTTP3Framer.Frame, state: inout State) -> HeadersOutcome {
         guard frame.type == HTTP3FrameType.headers.rawValue else {
-            return .failed(AnywhereError.proxy(.http3, .connectionClosed(detail: "Expected HEADERS, got type \(frame.type)")))
+            return .failed(AnywhereError.proxy(.http3, .connectionClosed(detail: "expected HEADERS, got type \(frame.type)")))
         }
         guard let headers = QPACKEncoder.decodeHeaders(from: frame.payload) else {
-            return .failed(AnywhereError.proxy(.http3, .connectionClosed(detail: "Malformed QPACK header block")))
+            return .failed(AnywhereError.proxy(.http3, .connectionClosed(detail: "malformed QPACK header block")))
         }
 
         let statusValue = headers.first(where: { $0.name == ":status" })?.value

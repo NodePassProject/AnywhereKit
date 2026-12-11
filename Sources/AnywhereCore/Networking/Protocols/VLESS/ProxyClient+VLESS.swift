@@ -22,8 +22,8 @@ nonisolated extension ProxyClient {
     
     package func connectVLESSMultiplexerCarrier() async throws -> ProxyConnection {
         guard configuration.outboundProtocol == .vless else {
-            throw AnywhereError.proxy(configuration.outboundProtocol.wire, .protocolViolation(
-                detail: "Mux is not supported with \(configuration.outboundProtocol.name)"
+            throw AnywhereError.proxy(configuration.outboundProtocol.wire, .invalidConfiguration(
+                detail: "mux is not supported with \(configuration.outboundProtocol.name)"
             ))
         }
         return try await dial(.vlessMultiplexerCarrier)
@@ -49,13 +49,13 @@ nonisolated extension ProxyClient {
         do {
             encryptionConfig = try VLESSEncryptionConfig.parse(vlessEncryption)
         } catch {
-            throw AnywhereError.proxy(.vless, .protocolViolation(
-                detail: "Invalid VLESS encryption: \(error.localizedDescription)"
+            throw AnywhereError.proxy(.vless, .invalidConfiguration(
+                detail: "VLESS encryption: \(error.localizedDescription)"
             ))
         }
         if let encryptionConfig {
             guard #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) else {
-                throw AnywhereError.proxy(.vless, .protocolViolation(
+                throw AnywhereError.proxy(.vless, .invalidConfiguration(
                     detail: "VLESS encryption requires iOS 26 / macOS 26 / tvOS 26 or later"
                 ))
             }
@@ -139,7 +139,7 @@ nonisolated extension ProxyClient {
             return nil
         }
         guard let version = connection.outerTLSVersion else {
-            return AnywhereError.proxy(.vless, .protocolViolation(detail: "Vision requires outer TLS or REALITY transport"))
+            return AnywhereError.proxy(.vless, .invalidConfiguration(detail: "Vision requires outer TLS or REALITY transport"))
         }
         if version != .tls13 {
             return AnywhereError.proxy(.vless, .protocolViolation(detail: "Vision requires outer TLS 1.3, found \(version)"))

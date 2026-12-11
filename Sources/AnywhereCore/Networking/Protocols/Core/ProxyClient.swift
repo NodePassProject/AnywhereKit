@@ -57,6 +57,10 @@ package nonisolated final class ProxyClient: Sendable {
         useResolvedAddressForDirectDial ? configuration.connectAddress : configuration.serverAddress
     }
 
+    package var serverEndpoint: String {
+        "\(directDialHost):\(configuration.serverPort)"
+    }
+
     package var isCancelled: Bool {
         state.withLock { if case .cancelled = $0.phase { true } else { false } }
     }
@@ -169,8 +173,8 @@ package nonisolated final class ProxyClient: Sendable {
         }
 
         guard let lastDeliver = configuration.upstreamNetwork(for: network) else {
-            throw AnywhereError.proxy(configuration.outboundProtocol.wire, .protocolViolation(
-                detail: "\(configuration.outboundProtocol.name) doesn't support \(network)"
+            throw AnywhereError.proxy(configuration.outboundProtocol.wire, .invalidConfiguration(
+                detail: "\(configuration.outboundProtocol.name) does not support \(network)"
             ))
         }
 
@@ -199,8 +203,8 @@ package nonisolated final class ProxyClient: Sendable {
         guard !chain.isEmpty else { return .success([]) }
 
         guard let lastDeliver = outerProtocol.upstreamNetwork(for: outerNetwork) else {
-            return .failure(AnywhereError.proxy(outerProtocol.wire, .protocolViolation(
-                detail: "\(outerProtocol.name) doesn't support \(outerNetwork)"
+            return .failure(AnywhereError.proxy(outerProtocol.wire, .invalidConfiguration(
+                detail: "\(outerProtocol.name) does not support \(outerNetwork)"
             )))
         }
 
@@ -221,8 +225,8 @@ package nonisolated final class ProxyClient: Sendable {
                 let nextHop = chain[i + 1]
                 let downstream = networks[i + 1]
                 guard let upstream = nextHop.upstreamNetwork(for: downstream) else {
-                    return .failure(AnywhereError.proxy(nextHop.outboundProtocol.wire, .protocolViolation(
-                        detail: "Chain hop \(nextHop.outboundProtocol.name) doesn't support \(downstream) downstream — needed by the hop above it"
+                    return .failure(AnywhereError.proxy(nextHop.outboundProtocol.wire, .invalidConfiguration(
+                        detail: "chain hop \(nextHop.outboundProtocol.name) does not support \(downstream) downstream, needed by the hop above it"
                     )))
                 }
                 networks[i] = upstream
@@ -349,7 +353,7 @@ package nonisolated final class ProxyClient: Sendable {
             throw error
         }
         guard let tunnel = currentTunnel else {
-            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Empty proxy chain"))
+            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "empty proxy chain"))
         }
         return tunnel
     }

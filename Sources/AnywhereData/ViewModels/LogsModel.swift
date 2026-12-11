@@ -26,6 +26,9 @@ package class LogsModel {
         package let timestamp: Date
         package let level: LogLevel
         package let message: String
+        package let headline: String
+        package let stack: [TracedError.Frame]
+        package let report: String
     }
 
     package private(set) var logs: [LogEntry] = []
@@ -57,7 +60,10 @@ package class LogsModel {
                 id: entry.id,
                 timestamp: Date(timeIntervalSinceReferenceDate: entry.timestamp),
                 level: LogLevel(rawValue: entry.level.rawValue) ?? .info,
-                message: entry.line
+                message: entry.line,
+                headline: entry.headline,
+                stack: entry.stack,
+                report: entry.report
             )
         }
     }

@@ -89,7 +89,7 @@ extension QUICConnectionCore {
         case .tlsError(let error):
             return error
         case .handshakeTimeout:
-            return AnywhereError.quic(.handshakeFailed(detail: "QUIC handshake timed out"))
+            return AnywhereError.quic(.handshakeFailed(detail: "timed out"))
         default:
             return AnywhereError.quic(.connectionFailed(detail: String(describing: reason)))
         }

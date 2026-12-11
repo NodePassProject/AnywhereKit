@@ -82,7 +82,7 @@ package nonisolated final class QUICConnection: Sendable, DeadlineSource {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             update { core in
                 guard core.phase == .idle else {
-                    continuation.resume(throwing: AnywhereError.quic(.connectionFailed(detail: "Invalid state")))
+                    continuation.resume(throwing: AnywhereError.quic(.connectionFailed(detail: "connect called on a connection that was already started")))
                     return
                 }
                 core.transition(to: .connecting)

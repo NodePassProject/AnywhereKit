@@ -38,16 +38,28 @@ extension ProxyClient {
             let connection: ProxyConnection
             switch request.network {
             case .tcp where client.shouldUseNativeMux:
-                let multiplexer = try await client.openMux()
-                let stream = try await multiplexer.dialTCP(host: destinationHost, port: destinationPort)
-                try await ProxyClient.sendSudokuInitialData(initialData, to: stream)
+                let multiplexer = try await traced(LogScope(.sudoku), "mux open", subject: serverEndpoint) {
+                    try await client.openMux()
+                }
+                let stream = try await traced(LogScope(.sudoku), "mux dial") {
+                    try await multiplexer.dialTCP(host: destinationHost, port: destinationPort)
+                }
+                try await traced(LogScope(.sudoku), "request") {
+                    try await ProxyClient.sendSudokuInitialData(initialData, to: stream)
+                }
                 connection = SudokuMuxTCPProxyConnection(client: multiplexer, stream: stream)
             case .tcp:
-                let stream = try await client.openTCP(host: destinationHost, port: destinationPort)
-                try await stream.sendInitialDataIfNeeded(initialData)
+                let stream = try await traced(LogScope(.sudoku), "handshake", subject: serverEndpoint) {
+                    try await client.openTCP(host: destinationHost, port: destinationPort)
+                }
+                try await traced(LogScope(.sudoku), "request") {
+                    try await stream.sendInitialDataIfNeeded(initialData)
+                }
                 connection = SudokuTCPProxyConnection(stream: stream)
             case .udp:
-                let stream = try await client.openUoT()
+                let stream = try await traced(LogScope(.sudoku), "UoT handshake", subject: serverEndpoint) {
+                    try await client.openUoT()
+                }
                 connection = SudokuUDPProxyConnection(
                     stream: stream,
                     destinationHost: destinationHost,
@@ -75,12 +87,14 @@ extension ProxyClient {
             throw AnywhereError.proxy(.sudoku, .notReady)
         }
 
-        let (multiplexer, stream) = try await pool.dialTCP(host: destinationHost, port: destinationPort)
+        let (multiplexer, stream) = try await traced(LogScope(.sudoku), "mux dial", subject: serverEndpoint) {
+            try await pool.dialTCP(host: destinationHost, port: destinationPort)
+        }
         do {
             try await ProxyClient.sendSudokuInitialData(initialData, to: stream)
         } catch {
             stream.close()
-            throw error
+            throw error.traced(LogScope(.sudoku), "request")
         }
         return SudokuMuxTCPProxyConnection(
             client: multiplexer,

@@ -111,12 +111,12 @@ package actor HysteriaConnection {
         var buffer = Data()
         while true {
             guard let chunk = try await nextChunk() else {
-                throw AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Stream closed before response"))
+                throw AnywhereError.proxy(.hysteria, .connectionClosed(detail: "stream closed before response"))
             }
             buffer.append(chunk)
             guard let parsed = HysteriaProtocol.parseTCPResponse(from: buffer) else {
                 if buffer.count > Self.maxTCPResponseLength {
-                    throw AnywhereError.proxy(.hysteria, .connectionClosed(detail: "Malformed TCP response"))
+                    throw AnywhereError.proxy(.hysteria, .connectionClosed(detail: "malformed TCP response"))
                 }
                 continue
             }

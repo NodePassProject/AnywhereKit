@@ -160,7 +160,7 @@ package nonisolated final class MITMCertificateStore: Sendable {
 
         guard let leafCertificate = SecCertificateCreateWithData(nil, leafDER as CFData),
               let caCertificate = SecCertificateCreateWithData(nil, ca.certificateDER as CFData) else {
-            throw AnywhereError.certificate(.asn1ParseFailed(detail: "Certificate could not be decoded"))
+            throw AnywhereError.certificate(.asn1ParseFailed(detail: "certificate could not be decoded"))
         }
 
         var trust: SecTrust?

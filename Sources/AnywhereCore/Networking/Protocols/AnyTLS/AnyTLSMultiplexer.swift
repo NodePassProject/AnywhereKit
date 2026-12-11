@@ -275,7 +275,7 @@ package nonisolated final class AnyTLSMultiplexer: Multiplexer, Sendable {
 
         switch action {
         case .rejected:
-            throw AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "AnyTLS multiplexer closed"))
+            throw AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "multiplexer closed"))
         case .buffered:
             return
         case .send(let pending):
@@ -358,7 +358,7 @@ package nonisolated final class AnyTLSMultiplexer: Multiplexer, Sendable {
     }
 
     private func handleTransportEOF() {
-        close(error: AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "AnyTLS session closed by peer")))
+        close(error: AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "session closed by peer")))
     }
 
     private func handleTransportFailure(_ error: Error) {
@@ -429,7 +429,7 @@ package nonisolated final class AnyTLSMultiplexer: Multiplexer, Sendable {
             }
             if !payload.isEmpty {
                 let message = String(data: payload, encoding: .utf8) ?? "<binary>"
-                stream?.deliverClose(error: AnywhereError.proxy(.anyTLS, .protocolViolation(detail: "AnyTLS remote: \(message)")))
+                stream?.deliverClose(error: AnywhereError.proxy(.anyTLS, .protocolViolation(detail: "server error: \(message)")))
                 state.withLock { $0.streams[sid] = nil }
             }
 
@@ -450,7 +450,7 @@ package nonisolated final class AnyTLSMultiplexer: Multiplexer, Sendable {
 
         case AnyTLSProtocol.cmdAlert:
             let message = String(data: payload, encoding: .utf8) ?? "<binary>"
-            close(error: AnywhereError.proxy(.anyTLS, .protocolViolation(detail: "AnyTLS alert: \(message)")))
+            close(error: AnywhereError.proxy(.anyTLS, .protocolViolation(detail: "server alert: \(message)")))
 
         case AnyTLSProtocol.cmdUpdatePaddingScheme:
             if let new = AnyTLSPaddingScheme.parse(payload) {

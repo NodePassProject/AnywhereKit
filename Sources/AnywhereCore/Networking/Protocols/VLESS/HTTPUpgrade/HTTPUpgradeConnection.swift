@@ -100,7 +100,7 @@ package nonisolated final class HTTPUpgradeConnection: Sendable {
         request += "\r\n"
 
         guard let requestData = request.data(using: .utf8) else {
-            throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "Failed to encode upgrade request"))
+            throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "failed to encode upgrade request"))
         }
 
         do {
@@ -122,7 +122,7 @@ package nonisolated final class HTTPUpgradeConnection: Sendable {
             }
 
             guard case .bytes(let data) = chunk, !data.isEmpty else {
-                throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "Empty response from server"))
+                throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "empty response from server"))
             }
 
             let headerData: Data? = try state.withLock { state in
@@ -147,16 +147,16 @@ package nonisolated final class HTTPUpgradeConnection: Sendable {
             }
 
             guard let headerString = String(data: headerData, encoding: .utf8) else {
-                throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "Cannot decode response headers"))
+                throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "response headers could not be decoded"))
             }
 
             let lines = headerString.split(separator: "\r\n")
             guard let statusLine = lines.first else {
-                throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "Empty response"))
+                throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "empty response from server"))
             }
 
             guard statusLine.contains("101") else {
-                throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "Expected HTTP 101, got: \(statusLine)"))
+                throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "expected HTTP 101, got \(statusLine)"))
             }
 
             var hasUpgradeWebSocket = false
@@ -175,7 +175,7 @@ package nonisolated final class HTTPUpgradeConnection: Sendable {
             }
 
             guard hasUpgradeWebSocket && hasConnectionUpgrade else {
-                throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "Missing Upgrade/Connection headers in 101 response"))
+                throw AnywhereError.proxy(.httpUpgrade, .upgradeFailed(detail: "missing Upgrade/Connection headers in 101 response"))
             }
 
             let opened: Bool = state.withLock { $0.transition(to: .open) }

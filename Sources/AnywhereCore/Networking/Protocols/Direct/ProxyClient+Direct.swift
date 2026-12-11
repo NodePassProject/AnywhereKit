@@ -12,7 +12,7 @@ extension ProxyClient {
         guard tunnel == nil else {
             throw AnywhereError.proxy(
                 .direct,
-                .protocolViolation(
+                .invalidConfiguration(
                     detail: "Direct has no server for the previous chain hop to reach"
                 )
             )

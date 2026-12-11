@@ -70,7 +70,7 @@ package actor AnyTLSStream {
 
     package func sendRaw(_ data: Data) async throws {
         guard isConnected, let multiplexer else {
-            throw AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "AnyTLS stream closed"))
+            throw AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "stream closed"))
         }
         try await multiplexer.writeData(sid: sid, data: data)
     }

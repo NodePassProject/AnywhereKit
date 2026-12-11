@@ -155,7 +155,7 @@ package nonisolated final class RFCHTTP2Multiplexer: Multiplexer, Sendable {
             guard let self else { return }
             do {
                 try await self.readLoop()
-                self.close(error: AnywhereError.proxy(.http2, .connectionClosed(detail: "RFC session closed by peer")))
+                self.close(error: AnywhereError.proxy(.http2, .connectionClosed(detail: "session closed by peer")))
             } catch {
                 self.close(error: error)
             }
@@ -189,7 +189,7 @@ package nonisolated final class RFCHTTP2Multiplexer: Multiplexer, Sendable {
 
         for open in teardown.pending {
             open.watchdog?.cancel()
-            open.inbox.finish(throwing: error ?? AnywhereError.proxy(.http2, .connectionClosed(detail: "RFC session closed")))
+            open.inbox.finish(throwing: error ?? AnywhereError.proxy(.http2, .connectionClosed(detail: "session closed")))
         }
         for stream in teardown.streams {
             stream.deliverClose(error: error)
@@ -260,7 +260,7 @@ package nonisolated final class RFCHTTP2Multiplexer: Multiplexer, Sendable {
         let status: Int
         do {
             guard let awaited = try await opened.handshake.next() else {
-                throw AnywhereError.proxy(.http2, .connectionClosed(detail: "RFC session closed during CONNECT"))
+                throw AnywhereError.proxy(.http2, .connectionClosed(detail: "session closed during CONNECT"))
             }
             status = awaited
         } catch {
@@ -331,7 +331,7 @@ package nonisolated final class RFCHTTP2Multiplexer: Multiplexer, Sendable {
         while true {
             let outcome: Outcome = state.withLock { state in
                 guard state.phase != .closed else {
-                    return .failed(AnywhereError.proxy(.http2, .connectionClosed(detail: "RFC session closed")))
+                    return .failed(AnywhereError.proxy(.http2, .connectionClosed(detail: "session closed")))
                 }
                 guard let flow = state.flow[streamID] else {
                     return .failed(AnywhereError.proxy(.http2, .streamClosed))
@@ -460,7 +460,7 @@ nonisolated extension RFCHTTP2Multiplexer {
                 while let declaredLength = HTTP2Framer.declaredPayloadLength(in: state.receiveBuffer) {
                     guard declaredLength <= RFCProtocol.http2MaxFrameSize else {
                         throw AnywhereError.proxy(.http2, .protocolViolation(
-                            detail: "Frame of \(declaredLength) bytes exceeds SETTINGS_MAX_FRAME_SIZE"
+                            detail: "frame of \(declaredLength) bytes exceeds SETTINGS_MAX_FRAME_SIZE"
                         ))
                     }
                     let typeByte = state.receiveBuffer[state.receiveBuffer.startIndex + 3]
@@ -511,7 +511,7 @@ nonisolated extension RFCHTTP2Multiplexer {
             guard let stream = state.streams[frame.streamID] else { return nil }
             let unconsumed = (state.flow[frame.streamID]?.unconsumed ?? 0) + flowBytes
             guard unconsumed <= Int(RFCProtocol.http2StreamWindowSize) else {
-                throw AnywhereError.proxy(.http2, .protocolViolation(detail: "Peer exceeded the stream flow-control window"))
+                throw AnywhereError.proxy(.http2, .protocolViolation(detail: "peer exceeded the stream flow-control window"))
             }
             state.flow[frame.streamID]?.unconsumed = unconsumed
             return stream
@@ -549,7 +549,7 @@ nonisolated extension RFCHTTP2Multiplexer {
         if frame.hasFlag(HTTP2FrameFlags.padded) {
             guard let padLength = payload.first.map({ Int($0) }),
                   payload.count >= padLength + 1 else {
-                throw AnywhereError.proxy(.http2, .protocolViolation(detail: "Padding longer than frame payload"))
+                throw AnywhereError.proxy(.http2, .protocolViolation(detail: "padding longer than frame payload"))
             }
             payload = Data(payload.dropFirst().dropLast(padLength))
         }
@@ -607,10 +607,10 @@ nonisolated extension RFCHTTP2Multiplexer {
         case .pending:
             return
         case .unexpected:
-            throw AnywhereError.proxy(.http2, .protocolViolation(detail: "Unexpected CONTINUATION on stream \(frame.streamID)"))
+            throw AnywhereError.proxy(.http2, .protocolViolation(detail: "unexpected CONTINUATION on stream \(frame.streamID)"))
         case .oversize:
             throw AnywhereError.proxy(.http2, .protocolViolation(
-                detail: "Header block exceeded \(HPACKDecoder.maxDecodedHeaderListSize) bytes"
+                detail: "header block exceeded \(HPACKDecoder.maxDecodedHeaderListSize) bytes"
             ))
         case .complete(let streamID, let endStream, let block):
             try completeHeaders(streamID: streamID, endStream: endStream, block: block, decoder: decoder)
@@ -619,7 +619,7 @@ nonisolated extension RFCHTTP2Multiplexer {
     
     private func completeHeaders(streamID: UInt32, endStream: Bool, block: Data, decoder: HPACKDecoder) throws {
         guard let decoded = decoder.decodeHeaders(from: block) else {
-            throw AnywhereError.proxy(.http2, .protocolViolation(detail: "Undecodable HPACK header block"))
+            throw AnywhereError.proxy(.http2, .protocolViolation(detail: "undecodable HPACK header block"))
         }
 
         let pending: PendingOpen? = state.withLock { $0.pendingOpens.removeValue(forKey: streamID) }
@@ -778,7 +778,7 @@ nonisolated extension RFCHTTP2Multiplexer {
             return
         case .overflow:
             guard frame.streamID != 0 else {
-                throw AnywhereError.proxy(.http2, .protocolViolation(detail: "Connection send window overflowed"))
+                throw AnywhereError.proxy(.http2, .protocolViolation(detail: "connection send window overflowed"))
             }
             resetStream(streamID: frame.streamID, errorCode: RFCProtocol.HTTP2ErrorCode.cancel)
         }

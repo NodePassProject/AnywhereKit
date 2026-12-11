@@ -254,7 +254,7 @@ package nonisolated final class HysteriaClient: Sendable {
                 session = try await acquireSession()
             } catch {
                 if retriesLeft > 0, Self.isStaleSessionError(error) { retriesLeft -= 1; continue }
-                throw error
+                throw error.traced(LogScope(.hysteria), "session", subject: "\(configuration.proxyHost):\(configuration.proxyPort)")
             }
             let connection = HysteriaConnection(session: session, destination: destination)
             do {
@@ -263,7 +263,7 @@ package nonisolated final class HysteriaClient: Sendable {
             } catch {
                 connection.cancel()
                 if retriesLeft > 0, Self.isStaleSessionError(error) { retriesLeft -= 1; continue }
-                throw error
+                throw error.traced(LogScope(.hysteria), "TCP open", subject: destination)
             }
         }
     }
@@ -276,7 +276,7 @@ package nonisolated final class HysteriaClient: Sendable {
                 session = try await acquireSession()
             } catch {
                 if retriesLeft > 0, Self.isStaleSessionError(error) { retriesLeft -= 1; continue }
-                throw error
+                throw error.traced(LogScope(.hysteria), "session", subject: "\(configuration.proxyHost):\(configuration.proxyPort)")
             }
             let connection = HysteriaUDPConnection(session: session, destination: destination)
             do {
@@ -285,7 +285,7 @@ package nonisolated final class HysteriaClient: Sendable {
             } catch {
                 connection.cancel()
                 if retriesLeft > 0, Self.isStaleSessionError(error) { retriesLeft -= 1; continue }
-                throw error
+                throw error.traced(LogScope(.hysteria), "UDP open", subject: destination)
             }
         }
     }

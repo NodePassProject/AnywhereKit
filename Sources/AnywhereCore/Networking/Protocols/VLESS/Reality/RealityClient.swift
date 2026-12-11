@@ -42,7 +42,7 @@ package actor RealityClient {
     private func performConnect(host: String, port: UInt16) async throws -> TLSRecordConnection {
         ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
         guard let privateKey = ephemeralPrivateKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "No ephemeral key"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: ephemeral key unavailable"))
         }
 
         let clientHello = try buildRealityClientHello(privateKey: privateKey)
@@ -64,7 +64,7 @@ package actor RealityClient {
     private func performConnect(overTunnel tunnel: ProxyConnection) async throws -> TLSRecordConnection {
         ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
         guard let privateKey = ephemeralPrivateKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "No ephemeral key"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: ephemeral key unavailable"))
         }
         self.connection = TunneledTransport(tunnel: tunnel)
 
@@ -72,7 +72,7 @@ package actor RealityClient {
         storedClientHello = clientHello.subdata(in: 5..<clientHello.count)
 
         guard let connection = self.connection else {
-            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
         }
         try await connection.send(clientHello)
 
@@ -91,7 +91,7 @@ package actor RealityClient {
             return try await withDialDeadline(Self.handshakeDeadline, onExpiry: {
                 Task { await self.cancel() }
             }, error: {
-                AnywhereError.tls(.handshakeFailed(detail: "Reality handshake timed out"))
+                AnywhereError.tls(.handshakeFailed(detail: "timed out"))
             }, discardingLateResult: { record in
                 record.cancel()
             }, operation: handshake)
@@ -118,7 +118,7 @@ package actor RealityClient {
     private func buildRealityClientHello(privateKey: Curve25519.KeyAgreement.PrivateKey) throws -> Data {
         var random = Data(count: 32)
         guard random.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }) == errSecSuccess else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Failed to generate random bytes"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "failed to generate random bytes"))
         }
         
         var sessionId = Data(count: 32)
@@ -147,7 +147,7 @@ package actor RealityClient {
         authKey = deriveKey(sharedSecret: sharedSecret, salt: salt, info: info, outputLength: 32)
 
         guard let authKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Failed to derive auth key"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "failed to derive the REALITY auth key"))
         }
 
         var mlkemEncapsulationKey: Data?
@@ -191,13 +191,13 @@ package actor RealityClient {
         var buffer = buffer
         while buffer.count < 5 {
             guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
             }
             switch try await connection.receive() {
             case .bytes(let data):
                 buffer.append(data)
             case .end:
-                throw AnywhereError.tls(.handshakeFailed(detail: "No server response"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "no response from server"))
             }
         }
 
@@ -207,9 +207,9 @@ package actor RealityClient {
         } else if contentType == TLSContentType.alert {
             let alertLevel = buffer.count > 5 ? buffer[buffer.startIndex + 5] : 0
             let alertDesc = buffer.count > 6 ? buffer[buffer.startIndex + 6] : 0
-            throw AnywhereError.tls(.handshakeFailed(detail: "TLS Alert: level=\(alertLevel), desc=\(alertDesc)"))
+            throw AnywhereError.tls(.alert(level: alertLevel, code: alertDesc))
         } else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Unexpected content type: \(contentType)"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "unexpected content type \(contentType)"))
         }
     }
 
@@ -217,16 +217,16 @@ package actor RealityClient {
         var buffer = buffer
         while !bufferContainsCompleteServerHello(buffer) {
             guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
             }
             switch try await connection.receive() {
             case .bytes(let moreData):
                 buffer.append(moreData)
                 guard buffer.count <= Self.maxHandshakeBufferSize else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "Handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
                 }
             case .end:
-                throw AnywhereError.tls(.handshakeFailed(detail: "Connection closed before ServerHello"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "connection closed before ServerHello"))
             }
         }
 
@@ -237,7 +237,7 @@ package actor RealityClient {
         guard let (serverKeyShare, keyShareGroup, cipherSuite) = parseServerHello(data: buffer),
               let privateKey = ephemeralPrivateKey,
               let clientHello = storedClientHello else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Failed to parse ServerHello"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "failed to parse ServerHello"))
         }
 
         do {
@@ -269,7 +269,7 @@ package actor RealityClient {
             tls13State.handshakeKeys = keys
             tls13State.handshakeTranscript = transcript
         } catch {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Key derivation failed"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "key derivation failed"))
         }
 
         return try await consumeRemainingHandshake(buffer: buffer)
@@ -407,7 +407,7 @@ package actor RealityClient {
 
         while true {
             guard let keys = tls13State.handshakeKeys, let keyDerivation = tls13State.keyDerivation else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "Missing handshake keys"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake keys unavailable"))
             }
             
             var offset = startOffset
@@ -467,7 +467,7 @@ package actor RealityClient {
                                 )
                                 guard hsBody.count == expectedVerifyData.count,
                                       Self.constantTimeEqual(hsBody, expectedVerifyData) else {
-                                    throw AnywhereError.tls(.handshakeFailed(detail: "Server Finished verification failed"))
+                                    throw AnywhereError.tls(.handshakeFailed(detail: "server Finished verification failed"))
                                 }
                                 fullTranscript.append(hsMessage)
                                 foundServerFinished = true
@@ -480,9 +480,9 @@ package actor RealityClient {
                         }
                     } catch let error as AnywhereError {
                         if case .tls(.handshakeFailed) = error { throw error }
-                        throw AnywhereError.tls(.handshakeFailed(detail: "Record decryption failed"))
+                        throw AnywhereError.tls(.handshakeFailed(detail: "record decryption failed"))
                     } catch {
-                        throw AnywhereError.tls(.handshakeFailed(detail: "Record decryption failed"))
+                        throw AnywhereError.tls(.handshakeFailed(detail: "record decryption failed"))
                     }
                 }
                 
@@ -504,11 +504,11 @@ package actor RealityClient {
                 do {
                     try await sendClientFinished()
                 } catch {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "Failed to send Client Finished"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "failed to send client Finished"))
                 }
                 
                 guard let appKeys = self.tls13State.applicationKeys else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "Application keys not available"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "internal: application keys unavailable"))
                 }
                 
                 let realityConnection = TLSRecordConnection(
@@ -532,18 +532,18 @@ package actor RealityClient {
                 return realityConnection
             } else {
                 guard let connection else {
-                    throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+                    throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
                 }
                 switch try await connection.receive() {
                 case .bytes(let moreData):
                     buffer.append(moreData)
                     guard buffer.count <= Self.maxHandshakeBufferSize else {
-                        throw AnywhereError.tls(.handshakeFailed(detail: "Handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
+                        throw AnywhereError.tls(.handshakeFailed(detail: "handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
                     }
                     startOffset = processedOffset
                     continue
                 case .end:
-                    throw AnywhereError.tls(.handshakeFailed(detail: "Connection closed before Server Finished"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "connection closed before server Finished"))
                 }
             }
         }
@@ -555,7 +555,7 @@ package actor RealityClient {
         guard let keys = tls13State.handshakeKeys,
               let transcript = tls13State.handshakeTranscript,
               let kd = tls13State.keyDerivation else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Missing handshake keys"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake keys unavailable"))
         }
 
         var ccsRecord = Data([TLSContentType.changeCipherSpec, 0x03, 0x03, 0x00, 0x01, 0x01])
@@ -579,7 +579,7 @@ package actor RealityClient {
         ccsRecord.append(finishedRecord)
 
         guard let connection else {
-            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
         }
         try await connection.send(ccsRecord)
     }
@@ -768,12 +768,12 @@ package actor RealityClient {
     private func decapsulateMLKEM(ciphertext: Data) throws -> Data {
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
             guard let mlkemPrivateKey = mlkemPrivateKeyStorage as? CryptoKit.MLKEM768.PrivateKey else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM private key not available"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "internal: ML-KEM private key unavailable"))
             }
             let sharedSecret = try mlkemPrivateKey.decapsulate(ciphertext)
             return sharedSecret.withUnsafeBytes { Data($0) }
         }
-        throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM not supported on this platform"))
+        throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM is not supported on this platform"))
     }
 
     private func deriveKey(sharedSecret: SharedSecret, salt: Data, info: Data, outputLength: Int) -> Data? {

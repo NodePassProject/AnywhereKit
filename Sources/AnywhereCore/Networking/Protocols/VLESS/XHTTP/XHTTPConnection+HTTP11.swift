@@ -32,7 +32,7 @@ extension XHTTPConnection {
         request += "\r\n"
 
         guard let requestData = request.data(using: .utf8) else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "Failed to encode stream-one request"))
+            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "failed to encode stream-one request"))
         }
 
         do {
@@ -53,12 +53,12 @@ extension XHTTPConnection {
     @discardableResult
     private func openDownloadWithConcurrentUpload() async throws -> any ByteTransport {
         guard let factory = uploadConnectionFactory else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "No upload connection factory"))
+            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "internal: upload connection factory unavailable"))
         }
         let request = buildDownloadGETRequest()
 
         guard let requestData = request.data(using: .utf8) else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "Failed to encode GET request"))
+            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "failed to encode GET request"))
         }
 
         async let pendingUpload = factory()
@@ -126,7 +126,7 @@ extension XHTTPConnection {
 
         let postRequest = buildStreamUpPOSTRequest()
         guard let postData = postRequest.data(using: .utf8) else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "Failed to encode stream-up POST request"))
+            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "failed to encode stream-up POST request"))
         }
         do {
             try await closures.send(postData)
@@ -140,7 +140,7 @@ extension XHTTPConnection {
     package func performDownloadOnlyHTTP11Setup() async throws {
         let request = buildDownloadGETRequest()
         guard let requestData = request.data(using: .utf8) else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "Failed to encode GET request"))
+            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "failed to encode GET request"))
         }
         do {
             try await download.send(requestData)
@@ -159,7 +159,7 @@ extension XHTTPConnection {
         if mode == .streamUp {
             let postRequest = buildStreamUpPOSTRequest()
             guard let postData = postRequest.data(using: .utf8) else {
-                throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "Failed to encode stream-up POST request"))
+                throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "failed to encode stream-up POST request"))
             }
             do {
                 try await download.send(postData)
@@ -222,7 +222,7 @@ extension XHTTPConnection {
                 throw error.traced(LogScope(.xhttp), "response read")
             }
             guard case .bytes(let data) = chunk, !data.isEmpty else {
-                throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "Empty response from server"))
+                throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "empty response from server"))
             }
 
             let headerData: Data? = try state.withLock { state in
@@ -242,11 +242,11 @@ extension XHTTPConnection {
             guard let headerData else { continue }
 
             guard let headerString = String(data: headerData, encoding: .utf8) else {
-                throw AnywhereError.proxy(.xhttp, .protocolViolation(detail: "Cannot decode response headers"))
+                throw AnywhereError.proxy(.xhttp, .protocolViolation(detail: "response headers could not be decoded"))
             }
             let firstLine = headerString.split(separator: "\r\n", maxSplits: 1).first ?? ""
             guard firstLine.contains("200") else {
-                throw AnywhereError.proxy(.xhttp, .protocolViolation(detail: "Expected HTTP 200, got: \(firstLine)"))
+                throw AnywhereError.proxy(.xhttp, .protocolViolation(detail: "expected HTTP 200, got \(firstLine)"))
             }
             return
         }
@@ -260,14 +260,14 @@ extension XHTTPConnection {
 
     package func sendStreamUp(data: Data) async throws {
         guard let upload = state.withLock({ $0.uploadTransport }) else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "Upload connection not established"))
+            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "upload connection is not established"))
         }
         try await upload.send(ChunkedTransferEncoder.encode(data))
     }
 
     package func sendPacketUpHTTP11(data: Data) async throws {
         guard let upload = state.withLock({ $0.uploadTransport }) else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "Upload connection not established"))
+            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "upload connection is not established"))
         }
         let seq = state.withLock { state -> Int64 in let s = state.nextSeq; state.nextSeq += 1; return s }
         try await sendSinglePost(data: data, seq: seq, upload: upload)
@@ -309,7 +309,7 @@ extension XHTTPConnection {
         request += "\r\n"
 
         guard var requestData = request.data(using: .utf8) else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "Failed to encode POST request"))
+            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "failed to encode POST request"))
         }
         requestData.append(bodyData)
 

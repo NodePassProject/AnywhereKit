@@ -35,16 +35,16 @@ extension TLSClient {
             }
 
             guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
             }
             switch try await connection.receive() {
             case .bytes(let moreData):
                 buffer.append(moreData)
                 guard buffer.count <= Self.maxHandshakeBufferSize else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "Handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
                 }
             case .end:
-                throw AnywhereError.tls(.handshakeFailed(detail: "Connection closed before TLS 1.2 handshake completed"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "connection closed before the TLS 1.2 handshake completed"))
             }
         }
     }
@@ -163,7 +163,7 @@ extension TLSClient {
 
         if TLSCipherSuite.isECDHE(self.tls12CipherSuite) {
             guard let ske = messages.serverKeyExchange else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "ECDHE cipher suite but no ServerKeyExchange"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "ECDHE cipher suite without ServerKeyExchange"))
             }
             try self.verifyServerKeyExchange(ske, certificates: messages.certificates)
             (preMasterSecret, clientKeyExchangeBody) = try self.processECDHEServerKeyExchange(ske)
@@ -188,7 +188,7 @@ extension TLSClient {
 
         let curveType = body[0]
         guard curveType == 0x03 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Unsupported curve type: \(curveType)"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "unsupported curve type \(curveType)"))
         }
 
         let namedCurve = UInt16(body[1]) << 8 | UInt16(body[2])
@@ -203,7 +203,7 @@ extension TLSClient {
         case TLSNamedGroup.x25519:
             let serverPubKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: serverPubKeyData)
             guard let privateKey = ephemeralPrivateKey else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "No ephemeral key"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "internal: ephemeral key unavailable"))
             }
             let sharedSecret = try privateKey.sharedSecretFromKeyAgreement(with: serverPubKey)
             let preMasterSecret = sharedSecret.withUnsafeBytes { Data($0) }
@@ -238,13 +238,13 @@ extension TLSClient {
             return (preMasterSecret, cke)
 
         default:
-            throw AnywhereError.tls(.handshakeFailed(detail: "Unsupported ECDHE curve: 0x\(String(format: "%04x", namedCurve))"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "unsupported ECDHE curve 0x\(String(format: "%04x", namedCurve))"))
         }
     }
 
     private func verifyServerKeyExchange(_ body: Data, certificates: [SecCertificate]) throws {
         guard let serverCert = certificates.first else {
-            throw AnywhereError.tls(.certificateValidationFailed(detail: "No server certificate for ServerKeyExchange verification"))
+            throw AnywhereError.tls(.certificateValidationFailed(detail: "no server certificate for ServerKeyExchange verification"))
         }
 
         guard body.count >= 4 else {
@@ -266,11 +266,11 @@ extension TLSClient {
         let signature = body.subdata(in: (paramsEnd + 4)..<(paramsEnd + 4 + sigLen))
 
         guard let serverPublicKey = SecCertificateCopyKey(serverCert) else {
-            throw AnywhereError.tls(.certificateValidationFailed(detail: "Failed to extract public key"))
+            throw AnywhereError.tls(.certificateValidationFailed(detail: "failed to extract the public key from the certificate"))
         }
 
         guard let clientRandom = clientRandom, let serverRandom = serverRandom else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Missing randoms for signature verification"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake randoms unavailable for signature verification"))
         }
 
         var content = clientRandom
@@ -293,7 +293,7 @@ extension TLSClient {
             if CertificatePolicy.allowInsecure {
                 return
             }
-            throw AnywhereError.tls(.certificateValidationFailed(detail: "ServerKeyExchange signature failed: \(message)"))
+            throw AnywhereError.tls(.certificateValidationFailed(detail: "ServerKeyExchange signature verification failed: \(message)"))
         }
     }
 
@@ -302,7 +302,7 @@ extension TLSClient {
     private func processRSAKeyExchange(certificates: [SecCertificate]) throws -> (preMasterSecret: Data, clientKeyExchange: Data) {
         guard let serverCert = certificates.first,
               let serverPublicKey = SecCertificateCopyKey(serverCert) else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "No server certificate for RSA key exchange"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "no server certificate for RSA key exchange"))
         }
 
         var preMasterSecret = Data(count: 48)
@@ -311,7 +311,7 @@ extension TLSClient {
         guard preMasterSecret.withUnsafeMutableBytes({ pointer in
             SecRandomCopyBytes(kSecRandomDefault, 46, pointer.baseAddress! + 2)
         }) == errSecSuccess else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Failed to generate pre-master secret"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "failed to generate pre-master secret"))
         }
 
         var encryptError: Unmanaged<CFError>?
@@ -342,7 +342,7 @@ extension TLSClient {
         remainingBuffer: Data?
     ) async throws -> TLSRecordConnection {
         guard let cRandom = clientRandom, let sRandom = serverRandom else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Missing randoms"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake randoms unavailable"))
         }
 
         let useSHA384 = TLSCipherSuite.usesSHA384(tls12CipherSuite)
@@ -365,7 +365,7 @@ extension TLSClient {
         tls12Transcript?.append(ckeMessage)
 
         guard let transcript = tls12Transcript else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Missing transcript"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: handshake transcript unavailable"))
         }
 
         let masterSecret: Data
@@ -441,14 +441,14 @@ extension TLSClient {
                 clientMACKey: keys.clientMACKey
             )
         } catch {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Failed to encrypt Finished: \(error.localizedDescription)"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "failed to encrypt Finished: \(error.localizedDescription)"))
         }
         wireData.append(encryptedFinished)
 
         tls12Transcript?.append(finishedMessage)
 
         guard let connection else {
-            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
         }
         try await connection.send(wireData)
 
@@ -554,7 +554,7 @@ extension TLSClient {
 
             var iv = Data(count: blockSize)
             guard iv.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, blockSize, $0.baseAddress!) }) == errSecSuccess else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "Failed to generate IV"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "failed to generate IV"))
             }
 
             var encrypted = Data(count: data.count)
@@ -611,16 +611,16 @@ extension TLSClient {
             }
 
             guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
             }
             switch try await connection.receive() {
             case .bytes(let moreData):
                 buffer.append(moreData)
                 guard buffer.count <= Self.maxHandshakeBufferSize else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "Handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
                 }
             case .end:
-                throw AnywhereError.tls(.handshakeFailed(detail: "Connection closed before server Finished"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "connection closed before server Finished"))
             }
         }
     }
@@ -661,13 +661,13 @@ extension TLSClient {
                     )
 
                     guard decrypted.count >= 16, decrypted[0] == TLSHandshakeType.finished else {
-                        return .failure(AnywhereError.tls(.handshakeFailed(detail: "Invalid server Finished")))
+                        return .failure(AnywhereError.tls(.handshakeFailed(detail: "invalid server Finished")))
                     }
 
                     let verifyData = decrypted.subdata(in: 4..<16)
 
                     guard let ms = masterSecret, let transcript = transcriptThroughCCS else {
-                        return .failure(AnywhereError.tls(.handshakeFailed(detail: "Missing state for Finished verification")))
+                        return .failure(AnywhereError.tls(.handshakeFailed(detail: "internal: Finished verification state unavailable")))
                     }
 
                     let useSHA384 = TLSCipherSuite.usesSHA384(tls12CipherSuite)
@@ -679,7 +679,7 @@ extension TLSClient {
 
                     guard verifyData.count == expectedVerifyData.count,
                           constantTimeEqual(verifyData, expectedVerifyData) else {
-                        return .failure(AnywhereError.tls(.handshakeFailed(detail: "Server Finished verification failed")))
+                        return .failure(AnywhereError.tls(.handshakeFailed(detail: "server Finished verification failed")))
                     }
 
                     offset += 5 + recordLen
@@ -713,7 +713,7 @@ extension TLSClient {
             let explicitNonceLen = isChaCha ? 0 : 8
 
             guard ciphertext.count >= explicitNonceLen + 16 else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "Ciphertext too short"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "ciphertext too short"))
             }
 
             let explicitNonce = isChaCha ? Data() : Data(ciphertext.prefix(explicitNonceLen))
@@ -809,7 +809,7 @@ extension TLSClient {
 
             let macSize = TLSCipherSuite.macLength(tls12CipherSuite)
             guard decrypted.count >= macSize else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "Decrypted data too short for MAC"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "decrypted data too short for MAC"))
             }
 
             let payload = Data(decrypted.prefix(decrypted.count - macSize))

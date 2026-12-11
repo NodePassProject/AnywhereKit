@@ -109,7 +109,7 @@ package actor NowhereUDPConnection {
                 return true
             }
             guard accepted else {
-                terminate(error: AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Unexpected UDP control stream data")))
+                terminate(error: AnywhereError.proxy(.nowhere, .protocolViolation(detail: "unexpected UDP control stream data")))
                 return
             }
             controlInbox.yield(data)
@@ -149,7 +149,7 @@ package actor NowhereUDPConnection {
 
     package func receiveDatagrams(upTo limit: Int) async throws -> [Data]? {
         guard !receiveInProgress else {
-            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Overlapping receive on Nowhere UDP flow"))
+            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "internal: overlapping receive on UDP flow"))
         }
         receiveInProgress = true
         defer { receiveInProgress = false }

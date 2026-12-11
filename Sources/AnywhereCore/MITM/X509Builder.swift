@@ -794,7 +794,7 @@ package nonisolated enum X509Builder {
         let content = try ASN1Parser.contentOf(bitString)
         // First content byte is "unused bits" — skip it.
         guard !content.isEmpty else {
-            throw AnywhereError.certificate(.asn1ParseFailed(detail: "Empty BIT STRING"))
+            throw AnywhereError.certificate(.asn1ParseFailed(detail: "empty BIT STRING"))
         }
         return content.dropFirst()
     }
@@ -975,7 +975,7 @@ nonisolated private struct ASN1Parser {
 
     mutating func peekTag() throws -> UInt8 {
         guard offset < data.endIndex else {
-            throw AnywhereError.certificate(.asn1ParseFailed(detail: "Unexpected end of data"))
+            throw AnywhereError.certificate(.asn1ParseFailed(detail: "unexpected end of data"))
         }
         return data[offset]
     }
@@ -986,18 +986,18 @@ nonisolated private struct ASN1Parser {
 
     mutating func readNextWithHeader(expectedTag: UInt8?) throws -> Data {
         guard offset < data.endIndex else {
-            throw AnywhereError.certificate(.asn1ParseFailed(detail: "Unexpected end of data"))
+            throw AnywhereError.certificate(.asn1ParseFailed(detail: "unexpected end of data"))
         }
         let tag = data[offset]
         if let expected = expectedTag, tag != expected {
-            throw AnywhereError.certificate(.asn1ParseFailed(detail: "Tag mismatch: expected \(expected), got \(tag)"))
+            throw AnywhereError.certificate(.asn1ParseFailed(detail: "tag mismatch: expected \(expected), got \(tag)"))
         }
         let start = offset
         let (length, lengthBytes) = try parseLength(at: offset + 1)
         let total = 1 + lengthBytes + length
         let end = start + total
         guard end <= data.endIndex else {
-            throw AnywhereError.certificate(.asn1ParseFailed(detail: "Length overrun"))
+            throw AnywhereError.certificate(.asn1ParseFailed(detail: "length overrun"))
         }
         offset = end
         return data[start..<end]
@@ -1025,7 +1025,7 @@ nonisolated private struct ASN1Parser {
 
     private func parseLength(at start: Int) throws -> (length: Int, bytes: Int) {
         guard start < data.endIndex else {
-            throw AnywhereError.certificate(.asn1ParseFailed(detail: "Length truncated"))
+            throw AnywhereError.certificate(.asn1ParseFailed(detail: "length truncated"))
         }
         let first = data[start]
         if first & 0x80 == 0 {
@@ -1033,7 +1033,7 @@ nonisolated private struct ASN1Parser {
         }
         let count = Int(first & 0x7F)
         guard count > 0, count <= 4, start + count < data.endIndex else {
-            throw AnywhereError.certificate(.asn1ParseFailed(detail: "Length encoding invalid"))
+            throw AnywhereError.certificate(.asn1ParseFailed(detail: "length encoding invalid"))
         }
         var length: UInt64 = 0
         for i in 0..<count {
@@ -1042,7 +1042,7 @@ nonisolated private struct ASN1Parser {
         let remaining = data.endIndex - (start + 1 + count)
         guard length <= UInt64(Int.max), length <= UInt64(remaining) else {
             throw AnywhereError.certificate(.asn1ParseFailed(detail:
-                "Length \(length) exceeds remaining buffer \(remaining)"
+                "length \(length) exceeds remaining buffer \(remaining)"
             ))
         }
         return (Int(length), 1 + count)

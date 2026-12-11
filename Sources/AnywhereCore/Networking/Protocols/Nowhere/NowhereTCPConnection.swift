@@ -120,7 +120,7 @@ package actor NowhereTCPConnection: ProxyConnection {
                 }
                 guard let keys = configuration.morphKeys else {
                     base.cancel()
-                    throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Missing Morph keys"))
+                    throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "missing Morph keys"))
                 }
                 let adoptedBase = lifecycle.withLock { state -> Bool in
                     guard state.phase == .opening else { return false }
@@ -166,7 +166,7 @@ package actor NowhereTCPConnection: ProxyConnection {
             try Task.checkCancellation()
             guard record.negotiatedALPN == NowhereProtocol.applicationProtocol else {
                 throw AnywhereError.tls(.handshakeFailed(
-                    detail: "Portal did not negotiate the Nowhere application protocol"
+                    detail: "portal did not negotiate the Nowhere application protocol"
                 ))
             }
             let exporter = try record.exportKeyingMaterial(
@@ -216,7 +216,7 @@ package actor NowhereTCPConnection: ProxyConnection {
         guard let result = NowhereProtocol.decodeFlowResult(buffer) else {
             throw AnywhereError.proxy(
                 .nowhere,
-                .connectionClosed(detail: "Invalid flow result")
+                .connectionClosed(detail: "invalid flow result")
             )
         }
         switch result {
@@ -258,7 +258,7 @@ package actor NowhereTCPConnection: ProxyConnection {
         guard !receiveInProgress else {
             throw AnywhereError.proxy(
                 .nowhere,
-                .protocolViolation(detail: "Overlapping receive on Nowhere TLS carrier")
+                .protocolViolation(detail: "internal: overlapping receive on TLS carrier")
             )
         }
         receiveInProgress = true

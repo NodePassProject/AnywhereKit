@@ -284,7 +284,9 @@ package nonisolated final class NowhereClient: Sendable {
         initialData: Data?,
         attempt: NowhereFlowOpenAttempt? = nil
     ) async throws -> ProxyConnection {
-        let session = try await acquireSession()
+        let session = try await traced(LogScope(.nowhere), "session", subject: "\(configuration.proxyHost):\(configuration.proxyPort)") {
+            try await acquireSession()
+        }
         let connection = NowhereConnection(
             session: session,
             destination: destination,
@@ -298,14 +300,16 @@ package nonisolated final class NowhereClient: Sendable {
             return connection
         } catch {
             connection.cancel()
-            throw error
+            throw error.traced(LogScope(.nowhere), "TCP open")
         }
     }
 
     package func openUDP(
         attempt: NowhereFlowOpenAttempt? = nil
     ) async throws -> ProxyConnection {
-        let session = try await acquireSession()
+        let session = try await traced(LogScope(.nowhere), "session", subject: "\(configuration.proxyHost):\(configuration.proxyPort)") {
+            try await acquireSession()
+        }
         let connection = NowhereUDPConnection(session: session)
         guard attempt?.bind(connection) != false else {
             throw AnywhereError.proxy(.nowhere, .streamClosed)
@@ -315,7 +319,7 @@ package nonisolated final class NowhereClient: Sendable {
             return connection
         } catch {
             connection.cancel()
-            throw error
+            throw error.traced(LogScope(.nowhere), "UDP open")
         }
     }
 

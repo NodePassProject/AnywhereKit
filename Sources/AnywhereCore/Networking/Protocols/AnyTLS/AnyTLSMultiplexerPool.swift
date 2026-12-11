@@ -329,7 +329,7 @@ package nonisolated final class AnyTLSMultiplexerPool: TransportPool {
             multiplexer.close(error: nil)
         case .failed(let waiter):
             waiter?.continuation.resume(
-                throwing: AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "Failed to open AnyTLS session"))
+                throwing: AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "failed to open a session"))
             )
         }
     }
@@ -375,7 +375,7 @@ package nonisolated final class AnyTLSMultiplexerPool: TransportPool {
         }
         guard let stream = await multiplexer.openStream(onEnd: onEnd) else {
             if !pooled { multiplexer.close(error: nil) }
-            throw AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "Failed to open AnyTLS stream"))
+            throw AnywhereError.proxy(.anyTLS, .connectionClosed(detail: "failed to open a stream"))
         }
         return stream
     }

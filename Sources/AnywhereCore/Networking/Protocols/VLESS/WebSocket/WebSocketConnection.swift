@@ -115,7 +115,7 @@ package nonisolated final class WebSocketConnection: Sendable {
         request += "\r\n"
 
         guard let requestData = request.data(using: .utf8) else {
-            throw AnywhereError.proxy(.webSocket, .upgradeFailed(detail: "Failed to encode upgrade request"))
+            throw AnywhereError.proxy(.webSocket, .upgradeFailed(detail: "failed to encode upgrade request"))
         }
 
         do {
@@ -137,7 +137,7 @@ package nonisolated final class WebSocketConnection: Sendable {
             }
 
             guard case .bytes(let data) = chunk, !data.isEmpty else {
-                throw AnywhereError.proxy(.webSocket, .upgradeFailed(detail: "Empty response from server"))
+                throw AnywhereError.proxy(.webSocket, .upgradeFailed(detail: "empty response from server"))
             }
 
             let headerData: Data? = try self.state.withLock { state in
@@ -162,12 +162,12 @@ package nonisolated final class WebSocketConnection: Sendable {
             }
 
             guard let headerString = String(data: headerData, encoding: .utf8) else {
-                throw AnywhereError.proxy(.webSocket, .upgradeFailed(detail: "Cannot decode response headers"))
+                throw AnywhereError.proxy(.webSocket, .upgradeFailed(detail: "response headers could not be decoded"))
             }
 
             let firstLine = headerString.split(separator: "\r\n", maxSplits: 1).first ?? ""
             guard firstLine.contains("101") else {
-                throw AnywhereError.proxy(.webSocket, .upgradeFailed(detail: "Expected HTTP 101, got: \(firstLine)"))
+                throw AnywhereError.proxy(.webSocket, .upgradeFailed(detail: "expected HTTP 101, got \(firstLine)"))
             }
 
             let opened: Bool = self.state.withLock { $0.transition(to: .open) }

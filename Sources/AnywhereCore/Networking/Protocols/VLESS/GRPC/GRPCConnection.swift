@@ -187,12 +187,12 @@ package nonisolated final class GRPCConnection: Sendable {
 
             case Self.h2FrameGoaway:
                 let reason = Self.describeGoawayPayload(frame.payload)
-                throw AnywhereError.proxy(.grpc, .handshakeFailed(detail: "Server sent GOAWAY during setup (\(reason))"))
+                throw AnywhereError.proxy(.grpc, .handshakeFailed(detail: "server sent GOAWAY during setup (\(reason))"))
 
             case Self.h2FrameRstStream:
                 if frame.streamId == Self.streamId {
                     let reason = Self.describeRstStreamPayload(frame.payload)
-                    throw AnywhereError.proxy(.grpc, .handshakeFailed(detail: "Server reset the stream during setup (\(reason))"))
+                    throw AnywhereError.proxy(.grpc, .handshakeFailed(detail: "server reset the stream during setup (\(reason))"))
                 }
                 continue
 

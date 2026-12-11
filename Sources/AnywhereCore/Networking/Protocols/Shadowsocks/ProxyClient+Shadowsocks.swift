@@ -18,7 +18,9 @@ nonisolated extension ProxyClient {
         let directProxyConnection = try await dialDirectProxyConnection()
         do {
             let connection = try await sendShadowsocksProtocolHandshake(over: directProxyConnection, request: request)
-            try await connection.send(request.initialData ?? Data())
+            try await traced(LogScope(.shadowsocks), "request", subject: serverEndpoint) {
+                try await connection.send(request.initialData ?? Data())
+            }
             return connection
         } catch {
             directProxyConnection.cancel()
@@ -45,15 +47,17 @@ nonisolated extension ProxyClient {
         let udpInner: ProxyConnection
         if let tunnel = self.tunnel {
             guard tunnel.deliversDatagrams else {
-                throw AnywhereError.proxy(.shadowsocks, .protocolViolation(
-                    detail: "Shadowsocks UDP requires the chain link above it to deliver UDP datagrams."
+                throw AnywhereError.proxy(.shadowsocks, .invalidConfiguration(
+                    detail: "Shadowsocks UDP requires the chain link above it to deliver UDP datagrams"
                 ))
             }
             setChainTunnel(nil)
             udpInner = tunnel
         } else {
             let transport = UDPTransport(host: directDialHost, port: configuration.serverPort, resolution: .proxies)
-            try await transport.connect()
+            try await traced(LogScope(.shadowsocks), "UDP connect", subject: serverEndpoint) {
+                try await transport.connect()
+            }
             udpInner = DirectUDPProxyConnection(transport: transport)
         }
         do {
@@ -76,15 +80,15 @@ nonisolated extension ProxyClient {
         destinationPort: UInt16
     ) -> Result<ProxyConnection, Error> {
         guard case .shadowsocks(let shadowsocks) = configuration.outbound else {
-            return .failure(AnywhereError.proxy(.shadowsocks, .protocolViolation(detail: "Shadowsocks password not set")))
+            return .failure(AnywhereError.proxy(.shadowsocks, .invalidConfiguration(detail: "password not set")))
         }
         guard let cipher = shadowsocks.cipher else {
-            return .failure(AnywhereError.proxy(.shadowsocks, .protocolViolation(detail: "Invalid Shadowsocks method: \(shadowsocks.method)")))
+            return .failure(AnywhereError.proxy(.shadowsocks, .invalidConfiguration(detail: "unknown method \(shadowsocks.method)")))
         }
 
         if cipher.isSS2022 {
             guard let pskList = ShadowsocksKeyDerivation.decodePSKList(password: shadowsocks.password, keySize: cipher.keySize) else {
-                return .failure(AnywhereError.proxy(.shadowsocks, .protocolViolation(detail: "Invalid Shadowsocks 2022 PSK")))
+                return .failure(AnywhereError.proxy(.shadowsocks, .invalidConfiguration(detail: "malformed Shadowsocks 2022 PSK")))
             }
 
             if network == .udp {

@@ -71,9 +71,9 @@ package actor TLSClient {
             case .idle:
                 break
             case .cancelled:
-                throw AnywhereError.tls(.handshakeFailed(detail: "TLS client cancelled"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "cancelled before start"))
             case .connecting, .established, .failed:
-                throw AnywhereError.tls(.handshakeFailed(detail: "TLS client reused"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "internal: client already used"))
             }
             state.transition(to: .connecting)
         }
@@ -89,7 +89,7 @@ package actor TLSClient {
         guard committed else {
             taken?.cancel()
             record.cancel()
-            throw AnywhereError.tls(.handshakeFailed(detail: "cancelled during handshake"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "cancelled"))
         }
         record.adoptTransport(taken)
     }
@@ -165,7 +165,7 @@ package actor TLSClient {
             return try await withDialDeadline(Self.handshakeDeadline, onExpiry: {
                 self.cancel()
             }, error: {
-                AnywhereError.tls(.handshakeFailed(detail: "handshake timed out"))
+                AnywhereError.tls(.handshakeFailed(detail: "timed out"))
             }, discardingLateResult: { record in
                 record.cancel()
             }, operation: handshake)
@@ -187,7 +187,7 @@ package actor TLSClient {
 
         ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
         guard let privateKey = ephemeralPrivateKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "No ephemeral key"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: ephemeral key unavailable"))
         }
 
         let clientHello = try buildTLSClientHello(privateKey: privateKey)
@@ -223,7 +223,7 @@ package actor TLSClient {
 
         ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
         guard let privateKey = ephemeralPrivateKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "No ephemeral key"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: ephemeral key unavailable"))
         }
         adoptTransport(transport)
 
@@ -231,7 +231,7 @@ package actor TLSClient {
         storedClientHello = clientHello.subdata(in: 5..<clientHello.count)
 
         guard let connection = self.connection else {
-            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
         }
         try await connection.send(clientHello)
 
@@ -267,7 +267,7 @@ package actor TLSClient {
         let config: Data? = await ECHResolver.shared.resolveConfigList(for: serverName)
         guard let config else {
             throw AnywhereError.tls(.handshakeFailed(detail:
-                "Opportunistic ECH: no ECH config published in DNS for \(serverName)"))
+                "opportunistic ECH: no ECH config published in DNS for \(serverName)"))
         }
         self.resolvedECHConfigList = config
     }
@@ -275,13 +275,13 @@ package actor TLSClient {
     private func buildTLSClientHello(privateKey: Curve25519.KeyAgreement.PrivateKey) throws -> Data {
         var random = Data(count: 32)
         guard random.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }) == errSecSuccess else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Failed to generate random bytes"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "failed to generate random bytes"))
         }
         clientRandom = random
 
         var sessionId = Data(count: 32)
         guard sessionId.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }) == errSecSuccess else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Failed to generate session ID"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "failed to generate session ID"))
         }
         sentSessionID = sessionId
 
@@ -297,7 +297,7 @@ package actor TLSClient {
 
             var innerRandom = Data(count: 32)
             guard innerRandom.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }) == errSecSuccess else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "Failed to generate inner random"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "failed to generate ECH inner random"))
             }
 
             let (outerMessage, context) = try TLSClientHelloBuilder.buildECHClientHello(
@@ -313,9 +313,9 @@ package actor TLSClient {
             self.echContext = context
             return TLSClientHelloBuilder.wrapInTLSRecord(clientHello: outerMessage)
         } else if configuration.echEnabled, configuration.echConfig != nil {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ECH requested but its ECHConfigList is not valid base64"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "ECHConfigList is not valid base64"))
         } else if configuration.echEnabled {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Opportunistic ECH requested but no ECH config was discovered"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "opportunistic ECH: no ECH config was discovered"))
         }
 
         var rawClientHello = TLSClientHelloBuilder.buildRawClientHello(
@@ -341,13 +341,13 @@ package actor TLSClient {
         var buffer = buffer
         while buffer.count < 5 {
             guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
             }
             switch try await connection.receive() {
             case .bytes(let data):
                 buffer.append(data)
             case .end:
-                throw AnywhereError.tls(.handshakeFailed(detail: "No server response"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "no response from server"))
             }
         }
 
@@ -359,7 +359,7 @@ package actor TLSClient {
             let alertDesc = buffer.count > 6 ? buffer[buffer.startIndex + 6] : 0
             throw AnywhereError.tls(.alert(level: alertLevel, code: alertDesc))
         } else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Unexpected content type: \(contentType)"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "unexpected content type \(contentType)"))
         }
     }
 
@@ -367,22 +367,22 @@ package actor TLSClient {
         var buffer = buffer
         while !bufferContainsCompleteServerHello(buffer) {
             guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "Connection cancelled"))
+                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "cancelled"))
             }
             switch try await connection.receive() {
             case .bytes(let moreData):
                 buffer.append(moreData)
                 guard buffer.count <= Self.maxHandshakeBufferSize else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "Handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
+                    throw AnywhereError.tls(.handshakeFailed(detail: "handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
                 }
             case .end:
-                throw AnywhereError.tls(.handshakeFailed(detail: "Connection closed before ServerHello"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "connection closed before ServerHello"))
             }
         }
 
         guard let serverHelloResult = parseServerHello(data: buffer),
               let clientHello = storedClientHello else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Failed to parse ServerHello"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "failed to parse ServerHello"))
         }
 
         switch serverHelloResult {
@@ -391,7 +391,7 @@ package actor TLSClient {
 
         case .tls13(let serverKeyShare, let keyShareGroup, let cipherSuite):
             if let maxVersion = configuration.maxVersion, maxVersion.rawValue < TLSVersion.tls13.rawValue {
-                throw AnywhereError.tls(.handshakeFailed(detail: "Server selected TLS 1.3 above the configured maximum"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "server selected TLS 1.3, above the configured maximum"))
             }
             return try await handleTLS13Handshake(
                 buffer: buffer,
@@ -406,10 +406,10 @@ package actor TLSClient {
                 throw AnywhereError.tls(.ech(.tls12Negotiated))
             }
             guard version == TLSVersion.tls12.rawValue else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "Unsupported TLS version 0x\(String(version, radix: 16))"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "server selected unsupported TLS version 0x\(String(version, radix: 16))"))
             }
             if let minVersion = configuration.minVersion, minVersion.rawValue > version {
-                throw AnywhereError.tls(.handshakeFailed(detail: "Server selected TLS 1.2 below the configured minimum"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "server selected TLS 1.2, below the configured minimum"))
             }
             if (configuration.maxVersion?.rawValue ?? TLSVersion.tls13.rawValue) >= TLSVersion.tls13.rawValue,
                serverRandom.suffix(8) == Self.tls12DowngradeSentinel {
@@ -655,12 +655,12 @@ package actor TLSClient {
     package func decapsulateMLKEM(ciphertext: Data) throws -> Data {
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
             guard let mlkemPrivateKey = mlkemPrivateKeyStorage as? CryptoKit.MLKEM768.PrivateKey else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM private key not available"))
+                throw AnywhereError.tls(.handshakeFailed(detail: "internal: ML-KEM private key unavailable"))
             }
             let sharedSecret = try mlkemPrivateKey.decapsulate(ciphertext)
             return sharedSecret.withUnsafeBytes { Data($0) }
         }
-        throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM not supported on this platform"))
+        throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM is not supported on this platform"))
     }
 
     package func clearHandshakeState() {

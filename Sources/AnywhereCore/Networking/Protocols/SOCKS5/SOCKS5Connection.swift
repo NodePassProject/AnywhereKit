@@ -143,17 +143,17 @@ package nonisolated enum SOCKS5Handshake {
 
         try await transport.send(greeting)
         guard let data = try await buffer.readExact(count: 2) else {
-            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 server closed during greeting"))
+            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "server closed the connection during greeting"))
         }
         guard data[0] == SOCKS5.version else {
-            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 unexpected server version: \(data[0])"))
+            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "unexpected server version \(data[0])"))
         }
         let expectedMethod = hasAuth ? SOCKS5.authPassword : SOCKS5.authNone
         guard data[1] == expectedMethod else {
             if data[1] == SOCKS5.authNoMatch {
-                throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 server: no matching auth method"))
+                throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "server accepted none of the offered auth methods"))
             }
-            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 auth method mismatch: expected \(expectedMethod), got \(data[1])"))
+            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "auth method mismatch: expected \(expectedMethod), got \(data[1])"))
         }
         if hasAuth {
             try await sendAuth(buffer: buffer, transport: transport, username: username!, password: password!)
@@ -177,10 +177,10 @@ package nonisolated enum SOCKS5Handshake {
 
         try await transport.send(authData)
         guard let data = try await buffer.readExact(count: 2) else {
-            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 server closed during auth"))
+            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "server closed the connection during authentication"))
         }
         guard data[1] == 0x00 else {
-            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 authentication failed (status \(data[1]))"))
+            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "authentication failed (status \(data[1]))"))
         }
     }
 
@@ -207,16 +207,16 @@ package nonisolated enum SOCKS5Handshake {
         buffer: SOCKS5AsyncBuffer
     ) async throws -> UDPRelayInfo {
         guard let data = try await buffer.readExact(count: 4) else {
-            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 server closed during command"))
+            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "server closed the connection during command"))
         }
         guard data[1] == SOCKS5.statusSuccess else {
-            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 command failed (reply \(data[1]))"))
+            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "command failed (reply \(data[1]))"))
         }
 
         switch data[3] {
         case SOCKS5.addrIPv4:
             guard let addrData = try await buffer.readExact(count: 4 + 2) else {
-                throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 server closed reading bound address"))
+                throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "server closed the connection before sending the bound address"))
             }
             let ip = "\(addrData[0]).\(addrData[1]).\(addrData[2]).\(addrData[3])"
             let port = UInt16(addrData[4]) << 8 | UInt16(addrData[5])
@@ -224,7 +224,7 @@ package nonisolated enum SOCKS5Handshake {
 
         case SOCKS5.addrIPv6:
             guard let addrData = try await buffer.readExact(count: 16 + 2) else {
-                throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 server closed reading bound address"))
+                throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "server closed the connection before sending the bound address"))
             }
             var parts: [String] = []
             for i in stride(from: 0, to: 16, by: 2) {
@@ -236,18 +236,18 @@ package nonisolated enum SOCKS5Handshake {
 
         case SOCKS5.addrDomain:
             guard let lenData = try await buffer.readExact(count: 1) else {
-                throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 server closed reading bound address"))
+                throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "server closed the connection before sending the bound address"))
             }
             let domainLen = Int(lenData[0])
             guard let domainData = try await buffer.readExact(count: domainLen + 2) else {
-                throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 server closed reading bound address"))
+                throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "server closed the connection before sending the bound address"))
             }
             let domain = String(data: domainData.prefix(domainLen), encoding: .utf8) ?? ""
             let port = UInt16(domainData[domainLen]) << 8 | UInt16(domainData[domainLen + 1])
             return UDPRelayInfo(host: domain, port: port)
 
         default:
-            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "SOCKS5 unknown address type: \(data[3])"))
+            throw AnywhereError.proxy(.socks5, .protocolViolation(detail: "unknown address type \(data[3])"))
         }
     }
 

@@ -38,6 +38,15 @@ package nonisolated enum NowhereProtocol {
         case flowLimit = 2
         case dialFailed = 3
         case internalError = 4
+
+        package var label: String {
+            switch self {
+            case .invalidRequest: "invalid request"
+            case .flowLimit: "flow limit reached"
+            case .dialFailed: "destination unreachable"
+            case .internalError: "internal error"
+            }
+        }
     }
 
     package enum FlowResult: Equatable {
@@ -51,7 +60,7 @@ package nonisolated enum NowhereProtocol {
         case domain(String, UInt16)
 
         package init(host: String, port: UInt16) throws {
-            guard port != 0 else { throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Invalid zero target port")) }
+            guard port != 0 else { throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "invalid zero target port")) }
             let unwrapped = host.hasPrefix("[") && host.hasSuffix("]")
                 ? String(host.dropFirst().dropLast())
                 : host
@@ -117,14 +126,14 @@ package nonisolated enum NowhereProtocol {
         }
 
         private static func asciiWireHost(_ host: String) throws -> String {
-            guard !host.isEmpty else { throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Empty target host")) }
+            guard !host.isEmpty else { throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "empty target host")) }
             if host.unicodeScalars.allSatisfy(\.isASCII) { return host.lowercased() }
             var components = URLComponents()
             components.scheme = "https"
             components.host = host
             guard let converted = components.url?.host,
                   converted.unicodeScalars.allSatisfy(\.isASCII) else {
-                throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Target is not valid IDNA"))
+                throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "target is not valid IDNA"))
             }
             return converted.lowercased()
         }
@@ -140,7 +149,7 @@ package nonisolated enum NowhereProtocol {
                       scalars.first != Character("-").asciiValue,
                       scalars.last != Character("-").asciiValue,
                       scalars.allSatisfy({ $0.isASCIIAlphaNumeric || $0 == 0x2d }) else {
-                    throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Invalid DNS target"))
+                    throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "invalid DNS target"))
                 }
             }
         }
@@ -178,7 +187,7 @@ package nonisolated enum NowhereProtocol {
         exporter: Data
     ) throws -> Data {
         guard authKey.count == 32, exporter.count == 32 else {
-            throw AnywhereError.proxy(.nowhere, .authenticationRejected(status: nil, detail: "Invalid authentication material"))
+            throw AnywhereError.proxy(.nowhere, .authenticationRejected(status: nil, detail: "invalid authentication material"))
         }
         var message = Data(capacity: 33)
         message.append(transport.rawValue)
@@ -273,7 +282,7 @@ package nonisolated enum NowhereProtocol {
 
     package static func udpFlowID(streamID: Int64) throws -> UInt32 {
         guard streamID >= 0, streamID & 3 == 0 else {
-            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "Invalid business stream direction"))
+            throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "invalid business stream direction"))
         }
         let id = (UInt64(streamID) >> 2) + 1
         guard id <= UInt64(maximumFlowID) else {
@@ -298,7 +307,7 @@ package nonisolated enum NowhereProtocol {
         payload: Data,
         maxDatagramSize: Int
     ) throws -> [Data] {
-        guard (1...maximumFlowID).contains(flowID) else { throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "Invalid flow ID")) }
+        guard (1...maximumFlowID).contains(flowID) else { throw AnywhereError.proxy(.nowhere, .connectionClosed(detail: "invalid flow ID")) }
         guard payload.count <= maxUDPPacketSize else { throw AnywhereError.proxy(.nowhere, .packetTooLarge) }
         guard maxDatagramSize >= udpHeaderSize else {
             throw AnywhereError.proxy(.nowhere, .datagramTooLarge(maxFrame: maxDatagramSize, headerSize: udpHeaderSize))

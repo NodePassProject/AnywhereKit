@@ -100,7 +100,7 @@ package nonisolated enum RFCProtocol {
             let headEnd = terminator.upperBound
             let head = search[search.startIndex..<terminator.lowerBound]
             guard let text = String(data: Data(head), encoding: .utf8) else {
-                throw AnywhereError.proxy(.http11, .handshakeFailed(detail: "Malformed CONNECT response head"))
+                throw AnywhereError.proxy(.http11, .handshakeFailed(detail: "malformed CONNECT response head"))
             }
             let firstLine = text.prefix { $0 != "\r" && $0 != "\n" }
             let (status, reason) = try parseStatusLine(String(firstLine))
@@ -125,7 +125,7 @@ package nonisolated enum RFCProtocol {
         guard parts.count >= 2,
               parts[0].hasPrefix("HTTP/"),
               let status = Int(parts[1]), (100...599).contains(status) else {
-            throw AnywhereError.proxy(.http11, .handshakeFailed(detail: "Malformed CONNECT status line: \(line)"))
+            throw AnywhereError.proxy(.http11, .handshakeFailed(detail: "malformed CONNECT status line: \(line)"))
         }
         let reason = parts.count > 2 ? String(parts[2]) : nil
         return (status, reason?.isEmpty == true ? nil : reason)

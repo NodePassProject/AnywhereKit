@@ -176,7 +176,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
 
     package func exportKeyingMaterial(label: String, context: Data, length: Int) throws -> Data {
         guard phase == .completed, let keyDerivation, let exporterMasterSecret, length > 0 else {
-            throw AnywhereError.quic(.connectionFailed(detail: "TLS exporter unavailable"))
+            throw AnywhereError.quic(.connectionFailed(detail: "keying material exporter unavailable"))
         }
         return keyDerivation.exportKeyingMaterial(
             exporterMasterSecret: exporterMasterSecret,
@@ -263,7 +263,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
     
     package func startHandshake(localTransportParameters: Data) throws -> [QUICHandshakeAction] {
         guard let hello = buildClientHello(transportParams: localTransportParameters) else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Unable to build QUIC ClientHello"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "failed to build ClientHello"))
         }
         return [.sendCryptoData(hello, level: .initial)]
     }
@@ -272,7 +272,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
         actions.removeAll(keepingCapacity: true)
         if case .error = processCryptoData(data, level: level) {
             actions.removeAll(keepingCapacity: true)
-            throw handshakeError ?? AnywhereError.tls(.handshakeFailed(detail: "QUIC TLS handshake failed"))
+            throw handshakeError ?? AnywhereError.tls(.handshakeFailed(detail: "internal: failure reason unavailable"))
         }
         let result = actions
         actions.removeAll(keepingCapacity: true)
@@ -297,7 +297,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
             |  Int(cryptoBuffer[startIndex + 3])
             
             guard msgLen <= 0xFFFF else {
-                return fail("handshake message too long (type \(msgType), \(msgLen) B, level \(level))")
+                return fail("handshake message too long (type \(msgType), \(msgLen) bytes, level \(level))")
             }
             if let expected = QUICTLSHandler.expectedLevel(for: msgType), level != expected {
                 return fail("handshake message type \(msgType) at level \(level), expected \(expected)")
@@ -372,7 +372,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
             return fail("ServerHello in phase \(phase)")
         }
         guard body.count >= 35 else {
-            return fail("ServerHello truncated (\(body.count) B)")
+            return fail("ServerHello truncated (\(body.count) bytes)")
         }
 
         // ServerHello rules: HRR forbidden; echoed empty legacy session ID;
@@ -390,7 +390,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
         var offset = 34
         let sessionIdLen = Int(body[offset])
         guard sessionIdLen == 0 else {
-            return fail("ServerHello echoed non-empty legacy session ID (\(sessionIdLen) B)")
+            return fail("ServerHello echoed non-empty legacy session ID (\(sessionIdLen) bytes)")
         }
         offset += 1 + sessionIdLen
 
@@ -637,7 +637,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
 
     package func completePeerVerification(error: (any Error)?) throws -> [QUICHandshakeAction] {
         guard isAwaitingPeerVerification else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Unexpected peer verification result"))
+            throw AnywhereError.tls(.handshakeFailed(detail: "internal: unexpected peer verification result"))
         }
         isAwaitingPeerVerification = false
         if let error {
@@ -647,7 +647,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
         actions.removeAll(keepingCapacity: true)
         if case .error = completeServerFinished() {
             actions.removeAll(keepingCapacity: true)
-            throw handshakeError ?? AnywhereError.tls(.handshakeFailed(detail: "QUIC TLS handshake failed"))
+            throw handshakeError ?? AnywhereError.tls(.handshakeFailed(detail: "internal: failure reason unavailable"))
         }
         let result = actions
         actions.removeAll(keepingCapacity: true)
@@ -853,7 +853,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
 
     private func processCertificateVerify(_ body: Data) -> QUICTLSResult {
         guard body.count >= 4 else {
-            return fail("CertificateVerify truncated (\(body.count) B)")
+            return fail("CertificateVerify truncated (\(body.count) bytes)")
         }
         certificateVerifyAlgorithm = UInt16(body[0]) << 8 | UInt16(body[1])
         
@@ -863,7 +863,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
 
         let sigLen = Int(body[2]) << 8 | Int(body[3])
         guard body.count >= 4 + sigLen else {
-            return fail("CertificateVerify signature truncated (\(sigLen) B declared, \(body.count - 4) B present)")
+            return fail("CertificateVerify signature truncated (\(sigLen) bytes declared, \(body.count - 4) bytes present)")
         }
         certificateVerifySignature = Data(body[4..<(4 + sigLen)])
         return .success

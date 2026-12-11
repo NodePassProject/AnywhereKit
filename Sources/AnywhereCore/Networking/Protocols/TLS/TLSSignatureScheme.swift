@@ -59,13 +59,13 @@ package nonisolated enum TLS13CertificateVerifier {
         keyDerivation: TLS13KeyDerivation?
     ) -> Error? {
         guard let keyDerivation else {
-            return AnywhereError.tls(.handshakeFailed(detail: "Missing key derivation"))
+            return AnywhereError.tls(.handshakeFailed(detail: "internal: key schedule unavailable"))
         }
 
         guard let transcript = transcriptBeforeCertVerify,
               let signature,
               let serverCert = serverCertificates.first else {
-            return AnywhereError.tls(.certificateValidationFailed(detail: "Full handshake missing CertificateVerify"))
+            return AnywhereError.tls(.certificateValidationFailed(detail: "CertificateVerify missing from a full handshake"))
         }
 
         guard TLSSignatureScheme.tls13HandshakeSignatureAlgorithms.contains(algorithm) else {
@@ -73,7 +73,7 @@ package nonisolated enum TLS13CertificateVerifier {
         }
 
         guard let serverPublicKey = SecCertificateCopyKey(serverCert) else {
-            return AnywhereError.tls(.certificateValidationFailed(detail: "Failed to extract public key from certificate"))
+            return AnywhereError.tls(.certificateValidationFailed(detail: "failed to extract the public key from the certificate"))
         }
 
         let content = signedContent(transcriptHash: keyDerivation.transcriptHash(transcript))
@@ -103,15 +103,15 @@ package nonisolated enum TLS13CertificateVerifier {
         keyDerivation: TLS13KeyDerivation?
     ) -> Error? {
         guard let keyDerivation else {
-            return AnywhereError.tls(.handshakeFailed(detail: "Missing key derivation"))
+            return AnywhereError.tls(.handshakeFailed(detail: "internal: key schedule unavailable"))
         }
 
         guard let transcript = transcriptBeforeCertVerify, let signature else {
-            return AnywhereError.tls(.handshakeFailed(detail: "Full handshake missing CertificateVerify"))
+            return AnywhereError.tls(.handshakeFailed(detail: "CertificateVerify missing from a full handshake"))
         }
 
         guard let pinnedPublicKey else {
-            return AnywhereError.tls(.handshakeFailed(detail: "Pinned server key unavailable"))
+            return AnywhereError.tls(.handshakeFailed(detail: "pinned server key unavailable"))
         }
 
         let content = signedContent(transcriptHash: keyDerivation.transcriptHash(transcript))
@@ -120,7 +120,7 @@ package nonisolated enum TLS13CertificateVerifier {
         switch algorithm {
         case TLSSignatureScheme.ed25519:
             guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pinnedPublicKey) else {
-                return AnywhereError.tls(.handshakeFailed(detail: "Pinned server key is not an Ed25519 key"))
+                return AnywhereError.tls(.handshakeFailed(detail: "pinned server key is not an Ed25519 key"))
             }
             isValid = key.isValidSignature(signature, for: content)
         default:

@@ -11,7 +11,7 @@ import Synchronization
 extension ProxyClient {
     package func connectWithHysteria(_ request: ProxyRequest) async throws -> ProxyConnection {
         guard case .hysteria(let hysteriaConfiguration) = configuration.outbound else {
-            throw AnywhereError.proxy(.hysteria, .protocolViolation(detail: "Hysteria password not set"))
+            throw AnywhereError.proxy(.hysteria, .invalidConfiguration(detail: "password not set"))
         }
 
         let hysteriaRuntimeConfiguration = HysteriaRuntimeConfiguration(

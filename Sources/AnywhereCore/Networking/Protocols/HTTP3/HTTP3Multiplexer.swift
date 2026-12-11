@@ -327,10 +327,10 @@ package nonisolated final class HTTP3Multiplexer: Multiplexer, Sendable {
         case .ready:
             return
         case .drainingFail:
-            throw AnywhereError.proxy(.http3, .connectionClosed(detail: "Session draining (GOAWAY)"))
+            throw AnywhereError.proxy(.http3, .connectionClosed(detail: "session draining (GOAWAY)"))
         case .closedFail:
             try await readyTask.value
-            throw AnywhereError.proxy(.http3, .connectionClosed(detail: "Session closed"))
+            throw AnywhereError.proxy(.http3, .connectionClosed(detail: "session closed"))
         case .beginAndPark:
             startConnection()
             try await readyTask.value
@@ -449,13 +449,13 @@ package nonisolated final class HTTP3Multiplexer: Multiplexer, Sendable {
             switch streamType {
             case 0x00:
                 guard session.serverControlStreamID == nil else {
-                    return [.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "Duplicate server control stream")))]
+                    return [.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "duplicate server control stream")))]
                 }
                 session.serverControlStreamID = streamID
                 session.serverControlBuffer = Data(buffer.dropFirst())
                 return Self.processServerControlFrames(&session)
             case 0x01:
-                return [.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "Server opened push stream without MAX_PUSH_ID")))]
+                return [.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "server opened push stream without MAX_PUSH_ID")))]
             case 0x02, 0x03:
                 session.ignoredServerStreams.insert(streamID)
                 return []
@@ -515,12 +515,12 @@ package nonisolated final class HTTP3Multiplexer: Multiplexer, Sendable {
 
             if !session.serverSettingsReceived {
                 guard frame.type == HTTP3FrameType.settings.rawValue else {
-                    effects.append(.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "First control-stream frame was not SETTINGS"))))
+                    effects.append(.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "first control-stream frame was not SETTINGS"))))
                     return effects
                 }
                 session.serverSettingsReceived = true
                 if !parseServerSettings(frame.payload, into: &session) {
-                    effects.append(.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "Malformed SETTINGS frame"))))
+                    effects.append(.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "malformed SETTINGS frame"))))
                     return effects
                 }
                 continue
@@ -535,19 +535,19 @@ package nonisolated final class HTTP3Multiplexer: Multiplexer, Sendable {
                     session.pendingGoaway = true
                 }
             case HTTP3FrameType.settings.rawValue:
-                effects.append(.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "Duplicate SETTINGS frame"))))
+                effects.append(.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "duplicate SETTINGS frame"))))
                 return effects
             case HTTP3FrameType.data.rawValue,
                 HTTP3FrameType.headers.rawValue,
                 HTTP3FrameType.pushPromise.rawValue:
-                effects.append(.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "Forbidden frame type \(frame.type) on control stream"))))
+                effects.append(.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "forbidden frame type \(frame.type) on control stream"))))
                 return effects
             default:
                 break
             }
         }
         if session.serverControlBuffer.count > maxServerControlBufferBytes {
-            effects.append(.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "Control-stream frame too large"))))
+            effects.append(.fail(AnywhereError.proxy(.http3, .connectionClosed(detail: "control-stream frame too large"))))
         }
         return effects
     }
@@ -600,7 +600,7 @@ package nonisolated final class HTTP3Multiplexer: Multiplexer, Sendable {
     // MARK: - Close
 
     package func close(error: Error? = nil) {
-        failSession(error ?? AnywhereError.proxy(.http3, .connectionClosed(detail: "Session closed")))
+        failSession(error ?? AnywhereError.proxy(.http3, .connectionClosed(detail: "session closed")))
     }
 
     private func failSession(_ error: Error) {
