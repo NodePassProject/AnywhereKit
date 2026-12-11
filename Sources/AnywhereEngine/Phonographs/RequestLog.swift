@@ -169,9 +169,6 @@ package nonisolated final class RequestLog: Sendable {
         }
     }
 
-    private static let compactionThreshold = TunnelConstants.requestLogMaxEntries + max(16, TunnelConstants.requestLogMaxEntries / 4)
-    private static let openRecordLimit = TunnelLimits.tcpMaxConnections + TunnelLimits.udpMaxFlows + 128
-
     private let records = Mutex<[Record]>([])
     private let closedCount = ClosedCount()
     private let defaultRouteTargets = Mutex<(host: RouteTarget, devices: [IPAddress: RouteTarget])>((.direct, [:]))
@@ -240,7 +237,7 @@ package nonisolated final class RequestLog: Sendable {
         )
         records.withLock { records in
             records.append(record)
-            if closedCount.load() > Self.compactionThreshold || records.count > TunnelConstants.requestLogMaxEntries + Self.openRecordLimit {
+            if closedCount.load() > TunnelConstants.requestLogCompactionThreshold || records.count > TunnelConstants.requestLogMaxClosedEntries + TunnelConstants.requestLogMaxOpenEntries {
                 compact(&records)
             }
         }
@@ -265,7 +262,7 @@ package nonisolated final class RequestLog: Sendable {
 
     private func compact(_ records: inout [Record]) {
         var closed = records.count { $0.endedAt != nil }
-        var excess = closed - TunnelConstants.requestLogMaxEntries
+        var excess = closed - TunnelConstants.requestLogMaxClosedEntries
         if excess > 0 {
             closed -= excess
             records.removeAll { record in
@@ -274,7 +271,7 @@ package nonisolated final class RequestLog: Sendable {
                 return true
             }
         }
-        let overflow = records.count - closed - Self.openRecordLimit
+        let overflow = records.count - closed - TunnelConstants.requestLogMaxOpenEntries
         if overflow > 0 {
             var remaining = overflow
             records.removeAll { record in

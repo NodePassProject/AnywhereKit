@@ -65,6 +65,8 @@ package actor UDPPlane {
     }
     private var quicBlocks: [TunnelStack.UDPFlowKey: QUICBlock] = [:]
 
+    private var blockLogged: Set<TunnelStack.UDPFlowKey> = []
+
     private struct UnreachableHold {
         let reason: OutboundPacket.UnreachableReason
         var duration: TimeInterval
@@ -300,6 +302,7 @@ package actor UDPPlane {
         }
 
         if policy.blockUDP && dstPort != 53 {
+            logBlock(datagram, flowKey: flowKey, source: source)
             stack.sendICMPUnreachable(.port, rejecting: datagram)
             return
         }
@@ -308,11 +311,12 @@ package actor UDPPlane {
         let isQUIC = liveFlow?.isQUIC ?? Self.isQUIC(payload, port: dstPort)
 
         if isQUIC && policy.quicPolicy.blocksAllQUIC {
-            blockQUIC(datagram, flowKey: flowKey, cause: .policy)
+            blockQUIC(datagram, flowKey: flowKey, source: source, cause: .policy)
             return
         }
 
         if policy.blockWebRTC && TunnelStack.isSTUNMessage(payload) {
+            logBlock(datagram, flowKey: flowKey, source: source)
             stack.sendICMPUnreachable(.port, rejecting: datagram)
             return
         }
@@ -422,7 +426,7 @@ package actor UDPPlane {
         let policyHost = sniffedServerName ?? dstHost
 
         if isQUIC, blocksQUIC(to: policyHost, policy: policy) {
-            blockQUIC(datagram, flowKey: flowKey, cause: .mitm(host: policyHost))
+            blockQUIC(datagram, flowKey: flowKey, source: source, host: policyHost, cause: .mitm(host: policyHost))
             return
         }
 
@@ -434,7 +438,7 @@ package actor UDPPlane {
         if isQUIC, blocksQUIC(routedTo: routeTarget, policy: policy) {
             let probedHost = flowConfiguration.relaysUDP ? policyHost : nil
             guard let probedHost, admitsQUIC(datagram, to: probedHost) else {
-                blockQUIC(datagram, flowKey: flowKey, cause: .proxied(routeTarget, host: probedHost))
+                blockQUIC(datagram, flowKey: flowKey, source: source, host: policyHost, cause: .proxied(routeTarget, host: probedHost))
                 return
             }
         }
@@ -554,9 +558,34 @@ package actor UDPPlane {
             : QUICClientHelloSniffer.looksLikeClientInitial(payload)
     }
 
-    private func blockQUIC(_ datagram: InboundDatagram, flowKey: TunnelStack.UDPFlowKey, cause: QUICBlock.Cause) {
+    private func blockQUIC(
+        _ datagram: InboundDatagram,
+        flowKey: TunnelStack.UDPFlowKey,
+        source: RequestSource,
+        host: String? = nil,
+        cause: QUICBlock.Cause
+    ) {
         recordQUICBlock(flowKey, cause: cause)
+        logBlock(datagram, flowKey: flowKey, source: source, host: host)
         stack.sendICMPUnreachable(.port, rejecting: datagram)
+    }
+
+    private func logBlock(
+        _ datagram: InboundDatagram,
+        flowKey: TunnelStack.UDPFlowKey,
+        source: RequestSource,
+        host: String? = nil
+    ) {
+        if blockLogged.count >= TunnelConstants.requestLogMaxLoggedUDPBlocks { blockLogged.removeAll(keepingCapacity: true) }
+        guard blockLogged.insert(flowKey).inserted else { return }
+        let ip = datagram.destination.address.description
+        stack.requestLog.record(
+            source: source,
+            protocol: .udp,
+            host: host ?? stack.syntheticAddressPool.lookup(ip: ip)?.domain ?? ip,
+            port: datagram.destination.port,
+            routeTarget: .reject
+        )
     }
 
     private func recordQUICBlock(_ flowKey: TunnelStack.UDPFlowKey, cause: QUICBlock.Cause) {
@@ -1229,6 +1258,7 @@ package actor UDPPlane {
         pendingSniffs.removeAll()
         pendingSniffCapWarned = false
         quicBlocks.removeAll()
+        blockLogged.removeAll()
         unreachableHolds.removeAll()
         let all = Array(flows.values)
         flows.removeAll()

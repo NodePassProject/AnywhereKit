@@ -104,10 +104,18 @@ package nonisolated enum TunnelConstants {
     // MARK: - Request Log
     
     #if os(macOS)
-    package static let requestLogMaxEntries = 500
+    package static let requestLogMaxClosedEntries = 500
     #else
-    package static let requestLogMaxEntries = 200
+    package static let requestLogMaxClosedEntries = 200
     #endif
+    package static let requestLogMaxOpenEntries = TunnelLimits.tcpMaxConnections + TunnelLimits.udpMaxFlows + 128
+    package static let requestLogCompactionThreshold = requestLogMaxClosedEntries + max(16, requestLogMaxClosedEntries / 4)
+    package static let requestLogMaxLoggedDNSRejects = 4096
+    package static let requestLogMaxLoggedUDPBlocks = 4096
+
+    // MARK: - Reject Marks
+
+    package static let rejectedIPMaxEntries = 4096
 
     // MARK: - Remote Devices
 

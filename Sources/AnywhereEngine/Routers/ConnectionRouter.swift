@@ -34,10 +34,8 @@ package nonisolated final class ConnectionRouter: Sendable {
         var count: Int { v4.count + v6.count }
     }
     private let rejectedIPs = Mutex(RejectedIPs())
-    private static let rejectedIPCap = 4096
 
     private let dnsRejectLogged = Mutex(Set<String>())
-    private static let dnsRejectLoggedCap = 4096
 
     package init(syntheticAddressPool: SyntheticAddressPool, domainRouter: DomainRouter, mitmPolicy: MITMRewritePolicy) {
         self.syntheticAddressPool = syntheticAddressPool
@@ -138,13 +136,13 @@ package nonisolated final class ConnectionRouter: Sendable {
         if inet_pton(AF_INET, ip, &v4) == 1 {
             let key = UInt32(bigEndian: v4.s_addr)
             rejectedIPs.withLock { set in
-                if set.count >= Self.rejectedIPCap { set = RejectedIPs() }
+                if set.count >= TunnelConstants.rejectedIPMaxEntries { set = RejectedIPs() }
                 set.v4.insert(key)
             }
         } else if inet_pton(AF_INET6, ip, &v6) == 1 {
             let key = withUnsafeBytes(of: v6) { $0.loadUnaligned(as: SIMD16<UInt8>.self) }
             rejectedIPs.withLock { set in
-                if set.count >= Self.rejectedIPCap { set = RejectedIPs() }
+                if set.count >= TunnelConstants.rejectedIPMaxEntries { set = RejectedIPs() }
                 set.v6.insert(key)
             }
         }
@@ -163,7 +161,7 @@ package nonisolated final class ConnectionRouter: Sendable {
 
     package func shouldLogDNSReject(domain: String) -> Bool {
         dnsRejectLogged.withLock { set in
-            if set.count >= Self.dnsRejectLoggedCap { set.removeAll(keepingCapacity: true) }
+            if set.count >= TunnelConstants.requestLogMaxLoggedDNSRejects { set.removeAll(keepingCapacity: true) }
             return set.insert(domain).inserted
         }
     }
