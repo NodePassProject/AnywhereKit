@@ -28,7 +28,7 @@ package nonisolated enum AnyTLSProtocol {
 
     // MARK: - Client identity
     
-    package static let clientVersion: String = "sing-anytls/0.0.11"
+    package static let clientVersion: String = "Anywhere/3.0"
 
     // MARK: - UoT
     
