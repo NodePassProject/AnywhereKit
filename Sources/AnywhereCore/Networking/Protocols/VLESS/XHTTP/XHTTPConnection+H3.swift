@@ -71,15 +71,6 @@ extension XHTTPConnection {
         } catch {
             throw error.traced(LogScope(.xhttp), "H3 download request")
         }
-        let status: Int
-        do {
-            status = try await stream.awaitResponseStatus()
-        } catch {
-            throw error.traced(LogScope(.xhttp), "H3 download")
-        }
-        guard (200...299).contains(status) else {
-            throw AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "H3 download rejected with status \(status)"))
-        }
     }
 
     // MARK: Send (packet-up)

@@ -215,7 +215,7 @@ package nonisolated final class XHTTPH3RequestStream: Sendable {
     private enum HeadersOutcome {
         case none
         case status(Int)
-        case missingStatus
+        case rejected(Int)
         case failed(Error)
     }
 
@@ -243,7 +243,7 @@ package nonisolated final class XHTTPH3RequestStream: Sendable {
                     guard HTTP3FrameType(rawValue: frame.type) != nil else { continue }
                     outcome = Self.processResponseHeaders(frame, state: &state)
                     if case .failed = outcome { break }
-                    if case .missingStatus = outcome { break }
+                    if case .rejected = outcome { break }
                 } else if frame.type == HTTP3FrameType.data.rawValue {
                     if frame.payload.isEmpty {
                         controlBytes += consumed
@@ -272,8 +272,10 @@ package nonisolated final class XHTTPH3RequestStream: Sendable {
         case .status(let status):
             responseSignal.yield(status)
             responseSignal.finish()
-        case .missingStatus:
-            responseSignal.finish(throwing: AnywhereError.proxy(.http3, .connectionClosed(detail: "response missing :status")))
+        case .rejected(let status):
+            responseSignal.yield(status)
+            responseSignal.finish()
+            handleStreamError(AnywhereError.proxy(.xhttp, .handshakeFailed(detail: "H3 request rejected with status \(status)")))
         case .failed(let error):
             handleStreamError(error)
         }
@@ -300,11 +302,10 @@ package nonisolated final class XHTTPH3RequestStream: Sendable {
         state.responseStatus = status
         state.headersReceived = true
 
-        if let status {
-            return .status(status)
-        } else {
-            return .missingStatus
+        guard let status else {
+            return .failed(AnywhereError.proxy(.http3, .connectionClosed(detail: "response missing :status")))
         }
+        return (200...299).contains(status) ? .status(status) : .rejected(status)
     }
 
     private func ackQuicBytes(_ count: Int) {
