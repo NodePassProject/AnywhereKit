@@ -310,7 +310,7 @@ package nonisolated final class QUICDatagramEngine: Sendable {
     private static let droppedSendCodes: Set<Int32> = [EAGAIN, ENOBUFS, EMSGSIZE, ECONNREFUSED]
 
     private enum PreludePhase {
-        case initial, sent, failed
+        case initial, pending(Data), sent, failed
     }
 
     private final class Receiver: Sendable {
@@ -490,26 +490,32 @@ package nonisolated final class QUICDatagramEngine: Sendable {
     private func transmit(_ datagrams: [Data]) {
         guard let socket, !terminated.isClaimed else { return }
         if let obfuscator = obfuscator as? QUICPreludeCapable {
-            let code = preludePhase.withLock { phase -> Int32 in
+            let code = preludePhase.withLock { phase -> Int32? in
+                let prelude: Data
                 switch phase {
                 case .sent:
                     return 0
                 case .failed:
-                    return ECANCELED
+                    return nil
                 case .initial:
-                    guard let prelude = try? obfuscator.makePrelude() else {
+                    guard let generated = try? obfuscator.makePrelude() else {
                         phase = .failed
                         return EIO
                     }
-                    let code = Self.transmit(prelude, to: socket.descriptor)
-                    phase = code == 0 ? .sent : .failed
-                    return code
+                    prelude = generated
+                    phase = .pending(prelude)
+                case .pending(let pending):
+                    prelude = pending
                 }
+                let code = Self.transmit(prelude, to: socket.descriptor, isPrelude: true)
+                if code == EAGAIN || code == EWOULDBLOCK || code == ENOBUFS {
+                    return nil
+                }
+                phase = code == 0 ? .sent : .failed
+                return code
             }
-            guard code == 0 else {
-                if code != ECANCELED { fail(code) }
-                return
-            }
+            guard let code else { return }
+            guard code == 0 else { return fail(code) }
         }
         for datagram in datagrams {
             if let obfuscator {
@@ -544,13 +550,15 @@ package nonisolated final class QUICDatagramEngine: Sendable {
         socket?.close()
     }
 
-    private static func transmit(_ datagram: Data, to descriptor: Int32) -> Int32 {
+    private static func transmit(_ datagram: Data, to descriptor: Int32, isPrelude: Bool = false) -> Int32 {
         datagram.withUnsafeBytes { bytes in
             while true {
-                if Darwin.send(descriptor, bytes.baseAddress, bytes.count, 0) >= 0 { return 0 }
+                let count = Darwin.send(descriptor, bytes.baseAddress, bytes.count, 0)
+                if count >= 0 { return isPrelude && count != bytes.count ? EIO : 0 }
                 let code = errno
                 if code == EINTR { continue }
-                return droppedSendCodes.contains(code) ? 0 : code
+                if !isPrelude && droppedSendCodes.contains(code) { return 0 }
+                return code
             }
         }
     }
