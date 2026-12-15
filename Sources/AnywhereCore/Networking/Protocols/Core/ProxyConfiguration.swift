@@ -44,11 +44,11 @@ package nonisolated enum OutboundProtocol: String, Codable, CaseIterable {
         switch self {
         case .nowhere, .hysteria:
             return .udp
-        case .vless, .trojan, .anytls, .socks5:
+        case .vless, .trojan, .anytls, .socks5, .sudoku:
             return .tcp
         case .shadowsocks, .direct:
             return downstream
-        case .sudoku, .rfc:
+        case .rfc:
             return downstream == .tcp ? .tcp : nil
         }
     }

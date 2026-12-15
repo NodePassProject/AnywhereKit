@@ -204,45 +204,13 @@ package nonisolated enum ClashProxyParser {
     private static func parseSudokuProxy(_ node: YAML.Node) -> ProxyConfiguration? {
         guard
             let basics = parseBasics(node),
-            let key = node.string(forKey: "key")
+            let privateKey = node.string(forKey: "key"),
+            let asciiMode = SudokuASCIIMode(normalized: node.string(forKey: "table-type") ?? "")
         else { return nil }
 
-        let aead = SudokuAEADMethod(
-            rawValue: node.string(forKey: "aead-method")
-                ?? node.string(forKey: "aead")
-                ?? SudokuAEADMethod.chacha20Poly1305.rawValue
-        ) ?? .chacha20Poly1305
-        let asciiMode = SudokuASCIIMode(
-            normalized: node.string(forKey: "table-type")
-                ?? node.string(forKey: "ascii")
-                ?? SudokuASCIIMode.preferEntropy.rawValue
-        ) ?? .preferEntropy
-        let legacyCustomTable = (
-            node.string(forKey: "custom-table")
-                ?? node.string(forKey: "custom_table")
-                ?? node.string(forKey: "table")
-                ?? ""
-        )
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawCustomTables = node.stringArray(forKey: "custom-tables")
-            ?? node.stringArray(forKey: "custom_tables")
-            ?? node.stringArray(forKey: "customTables")
-        let customTables = SudokuConfiguration.normalizeCustomTables(
-            rawCustomTables ?? [],
-            legacy: legacyCustomTable,
-            legacyFallback: true
-        )
-        let paddingMin = node.int(forKey: "padding-min") ?? node.int(forKey: "padding_min") ?? 5
-        let paddingMax = node.int(forKey: "padding-max") ?? node.int(forKey: "padding_max") ?? max(paddingMin, 15)
-        let pureDownlink = node.bool(forKey: "enable-pure-downlink") ?? node.bool(forKey: "enable_pure_downlink") ?? true
-
-        let httpMaskNode = node["httpmask"]
-        let httpMask = parseSudokuHTTPMask(httpMaskNode)
-        let legacyMultiplex = httpMaskNode?.string(forKey: "multiplex")?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let topLevelMultiplex = node.string(forKey: "multiplex") ?? ""
-        let multiplexValue = legacyMultiplex.flatMap { $0.isEmpty ? nil : $0 } ?? topLevelMultiplex
-        let multiplex = SudokuMultiplex(normalized: multiplexValue)
+        let key = node.string(forKey: "server-key").map { "\($0):\(privateKey)" } ?? privateKey
+        guard key.split(separator: ":").count == 2 else { return nil }
+        let paddingRate = node.string(forKey: "padding-rate").flatMap { Double($0) } ?? 0
 
         return ProxyConfiguration(
             name: basics.name,
@@ -251,14 +219,9 @@ package nonisolated enum ClashProxyParser {
             outbound: .sudoku(
                 SudokuConfiguration(
                     key: key,
-                    aeadMethod: aead,
-                    paddingMin: paddingMin,
-                    paddingMax: paddingMax,
                     asciiMode: asciiMode,
-                    customTables: customTables,
-                    enablePureDownlink: pureDownlink,
-                    multiplex: multiplex,
-                    httpMask: httpMask
+                    paddingRate: paddingRate,
+                    httpMask: parseSudokuHTTPMask(node["httpmask"])
                 )
             )
         )
@@ -491,10 +454,8 @@ package nonisolated enum ClashProxyParser {
         guard let node, case .mapping = node else { return .init() }
         return SudokuHTTPMaskConfiguration(
             disable: node.bool(forKey: "disable") ?? false,
-            mode: SudokuHTTPMaskMode(rawValue: node.string(forKey: "mode") ?? SudokuHTTPMaskMode.legacy.rawValue) ?? .legacy,
             tls: node.bool(forKey: "tls") ?? false,
-            host: node.string(forKey: "host") ?? "",
-            pathRoot: node.string(forKey: "path-root") ?? node.string(forKey: "path_root") ?? ""
+            host: node.string(forKey: "host") ?? ""
         )
     }
 }
