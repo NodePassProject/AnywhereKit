@@ -122,6 +122,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
 
     private var privateKeyP256: P256.KeyAgreement.PrivateKey?
     private var privateKeyX25519: Curve25519.KeyAgreement.PrivateKey?
+    private var privateKeyMLKEM768: MLKEM768.PrivateKey?
     private var clientRandom = Data(count: 32)
     
     private var transcript = Data()
@@ -168,6 +169,7 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
 
         privateKeyP256 = P256.KeyAgreement.PrivateKey()
         privateKeyX25519 = Curve25519.KeyAgreement.PrivateKey()
+        privateKeyMLKEM768 = try? MLKEM768.PrivateKey.seeded()
 
         _ = clientRandom.withUnsafeMutableBytes { buffer in
             SecRandomCopyBytes(kSecRandomDefault, 32, buffer.baseAddress!)
@@ -204,10 +206,13 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
         let p256Public = privateKeyP256.publicKey.x963Representation
         let x25519Public = privateKeyX25519.publicKey.rawRepresentation
 
-        let keyShares: [(group: UInt16, keyData: Data)] = [
+        var keyShares: [(group: UInt16, keyData: Data)] = [
             (TLSNamedGroup.x25519, x25519Public),
             (TLSNamedGroup.secp256, p256Public),
         ]
+        if let privateKeyMLKEM768 {
+            keyShares.insert((TLSNamedGroup.x25519MLKEM768, Data(privateKeyMLKEM768.publicKey.rawRepresentation) + x25519Public), at: 0)
+        }
 
         var pskExtData: Data?
         var candidatePSK: Data?
@@ -496,6 +501,17 @@ package nonisolated final class QUICTLSHandler: QUICTLSProvider {
                 let serverKey = try P256.KeyAgreement.PublicKey(x963Representation: serverPublicKey)
                 let shared = try priv.sharedSecretFromKeyAgreement(with: serverKey)
                 sharedSecretData = shared.withUnsafeBytes { Data($0) }
+            case TLSNamedGroup.x25519MLKEM768:
+                guard let priv = privateKeyX25519, let mlkemPriv = privateKeyMLKEM768 else {
+                    return fail("X25519MLKEM768 private key unavailable")
+                }
+                guard serverPublicKey.count == 1120 else {
+                    return fail("X25519MLKEM768 key share has \(serverPublicKey.count) bytes")
+                }
+                let serverKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: serverPublicKey.suffix(32))
+                let shared = try priv.sharedSecretFromKeyAgreement(with: serverKey)
+                let mlkemShared = try mlkemPriv.decapsulate(Data(serverPublicKey.prefix(1088)))
+                sharedSecretData = mlkemShared.withUnsafeBytes { Data($0) } + shared.withUnsafeBytes { Data($0) }
             default:
                 return fail(String(format: "server chose unsupported key-share group 0x%04x", serverKeyShareGroup))
             }

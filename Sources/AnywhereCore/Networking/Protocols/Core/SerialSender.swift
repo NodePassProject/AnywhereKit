@@ -108,7 +108,7 @@ package nonisolated final class SerialSender: Sendable {
         }
 
         private func startDrain(immediately: Bool) -> Task<Void, Never> {
-            if immediately, #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
+            if immediately {
                 return Task.immediate { await self.drain(yieldingAfterFirstJob: true) }
             }
             return Task { await self.drain(yieldingAfterFirstJob: false) }

@@ -20,7 +20,7 @@ package actor RealityClient {
     private var authKey: Data?
     private var storedClientHello: Data?
     private var sentSessionID: Data?
-    private var mlkemPrivateKeyStorage: Any?
+    private var mlkemPrivateKey: CryptoKit.MLKEM768.PrivateKey?
 
     private var tls13State = TLS13HandshakeState()
     private var serverCertVerified = false
@@ -151,11 +151,10 @@ package actor RealityClient {
         }
 
         var mlkemEncapsulationKey: Data?
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *), configuration.fingerprint.offersPostQuantumKeyShare {
-            if let mlkemPrivateKey = try? CryptoKit.MLKEM768.PrivateKey.seeded() {
-                mlkemPrivateKeyStorage = mlkemPrivateKey
-                mlkemEncapsulationKey = Data(mlkemPrivateKey.publicKey.rawRepresentation)
-            }
+        if configuration.fingerprint.offersPostQuantumKeyShare,
+           let privateKey = try? CryptoKit.MLKEM768.PrivateKey.seeded() {
+            mlkemPrivateKey = privateKey
+            mlkemEncapsulationKey = Data(privateKey.publicKey.rawRepresentation)
         }
         
         let zeroSessionId = Data(count: 32)
@@ -760,20 +759,16 @@ package actor RealityClient {
         authKey = nil
         storedClientHello = nil
         sentSessionID = nil
-        mlkemPrivateKeyStorage = nil
+        mlkemPrivateKey = nil
         tls13State = TLS13HandshakeState()
         serverCertVerified = false
     }
 
     private func decapsulateMLKEM(ciphertext: Data) throws -> Data {
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
-            guard let mlkemPrivateKey = mlkemPrivateKeyStorage as? CryptoKit.MLKEM768.PrivateKey else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM private key unavailable"))
-            }
-            let sharedSecret = try mlkemPrivateKey.decapsulate(ciphertext)
-            return sharedSecret.withUnsafeBytes { Data($0) }
+        guard let mlkemPrivateKey else {
+            throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM private key unavailable"))
         }
-        throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM is not supported on this platform"))
+        return try mlkemPrivateKey.decapsulate(ciphertext).withUnsafeBytes { Data($0) }
     }
 
     private func deriveKey(sharedSecret: SharedSecret, salt: Data, info: Data, outputLength: Int) -> Data? {

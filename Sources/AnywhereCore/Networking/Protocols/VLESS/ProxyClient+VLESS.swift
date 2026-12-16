@@ -54,11 +54,6 @@ nonisolated extension ProxyClient {
             ))
         }
         if let encryptionConfig {
-            guard #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) else {
-                throw AnywhereError.proxy(.vless, .invalidConfiguration(
-                    detail: "VLESS encryption requires iOS 26 / macOS 26 / tvOS 26 or later"
-                ))
-            }
             let client = try VLESSEncryptionClient(
                 config: encryptionConfig,
                 host: configuration.serverAddress,

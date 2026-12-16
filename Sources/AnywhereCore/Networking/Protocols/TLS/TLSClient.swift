@@ -95,7 +95,7 @@ package actor TLSClient {
     }
 
     package var ephemeralPrivateKey: Curve25519.KeyAgreement.PrivateKey?
-    private var mlkemPrivateKeyStorage: Any?
+    private var mlkemPrivateKey: CryptoKit.MLKEM768.PrivateKey?
     private var storedClientHello: Data?
     private var sentSessionID: Data?
 
@@ -640,32 +640,26 @@ package actor TLSClient {
     }
     
     private func generateMLKEMEncapsulationKey() -> Data? {
-        guard configuration.fingerprint.offersPostQuantumKeyShare else { return nil }
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
-            if let mlkemPrivateKey = try? CryptoKit.MLKEM768.PrivateKey.seeded() {
-                mlkemPrivateKeyStorage = mlkemPrivateKey
-                return Data(mlkemPrivateKey.publicKey.rawRepresentation)
-            }
+        guard configuration.fingerprint.offersPostQuantumKeyShare,
+              let privateKey = try? CryptoKit.MLKEM768.PrivateKey.seeded() else {
+            return nil
         }
-        return nil
+        mlkemPrivateKey = privateKey
+        return Data(privateKey.publicKey.rawRepresentation)
     }
     
-    package var offeredHybridKeyShare: Bool { mlkemPrivateKeyStorage != nil }
+    package var offeredHybridKeyShare: Bool { mlkemPrivateKey != nil }
 
     package func decapsulateMLKEM(ciphertext: Data) throws -> Data {
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
-            guard let mlkemPrivateKey = mlkemPrivateKeyStorage as? CryptoKit.MLKEM768.PrivateKey else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM private key unavailable"))
-            }
-            let sharedSecret = try mlkemPrivateKey.decapsulate(ciphertext)
-            return sharedSecret.withUnsafeBytes { Data($0) }
+        guard let mlkemPrivateKey else {
+            throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM private key unavailable"))
         }
-        throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM is not supported on this platform"))
+        return try mlkemPrivateKey.decapsulate(ciphertext).withUnsafeBytes { Data($0) }
     }
 
     package func clearHandshakeState() {
         ephemeralPrivateKey = nil
-        mlkemPrivateKeyStorage = nil
+        mlkemPrivateKey = nil
         storedClientHello = nil
         sentSessionID = nil
         echContext = nil

@@ -128,7 +128,7 @@ package nonisolated enum TLSFingerprint: String, Codable, CaseIterable {
         }
     }
     
-    package static var `default`: TLSFingerprint { TLSFingerprint.chrome155.supportedOnThisOS }
+    package static var `default`: TLSFingerprint { .chrome155 }
 
     package init(linkValue: String?) {
         guard let linkValue, !linkValue.isEmpty else {
@@ -144,22 +144,15 @@ package nonisolated enum TLSFingerprint: String, Codable, CaseIterable {
             return
         }
         switch importValue.lowercased() {
-        case "chrome":  self = TLSFingerprint.chrome155.supportedOnThisOS
-        case "firefox": self = TLSFingerprint.firefox148.supportedOnThisOS
-        case "safari":  self = TLSFingerprint.safari26.supportedOnThisOS
-        case "edge":    self = TLSFingerprint.edge106.supportedOnThisOS
+        case "chrome":  self = .chrome155
+        case "firefox": self = .firefox148
+        case "safari":  self = .safari26
+        case "edge":    self = .edge106
         case "plain":   self = .plain
         default:        return nil
         }
     }
     
-    package var supportedOnThisOS: TLSFingerprint {
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
-            return self
-        }
-        return withoutPostQuantum
-    }
-
     package var withoutPostQuantum: TLSFingerprint {
         switch self {
         case .chrome155:  return .chrome120

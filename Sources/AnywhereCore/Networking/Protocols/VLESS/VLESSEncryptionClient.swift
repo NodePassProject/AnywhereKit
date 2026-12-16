@@ -30,7 +30,6 @@ nonisolated private enum VLESSWire {
 
 // MARK: - AEAD wrapper
 
-@available(iOS 26.0, macOS 26.0, tvOS 26.0, *)
 nonisolated private final class VLESSEncryptionAEAD: Sendable {
     let key: SymmetricKey
     let useAES: Bool
@@ -219,7 +218,6 @@ package nonisolated struct VLESSEncryptionPadding {
 
 // MARK: - NFS public key (parsed)
 
-@available(iOS 26.0, macOS 26.0, tvOS 26.0, *)
 nonisolated private enum VLESSNfsPublicKey {
     case x25519(Curve25519.KeyAgreement.PublicKey, raw: Data)
     case mlkem768(MLKEM768.PublicKey, raw: Data)
@@ -252,7 +250,6 @@ nonisolated private enum VLESSNfsPublicKey {
 
 // MARK: - VLESSEncryptionClient
 
-@available(iOS 26.0, macOS 26.0, tvOS 26.0, *)
 package nonisolated final class VLESSEncryptionClient {
     private let nfsKeys: [VLESSNfsPublicKey]
     private let nfsKeysRaw: [Data]
@@ -628,7 +625,6 @@ package nonisolated final class VLESSEncryptionClient {
 
 // MARK: - Byte reader
 
-@available(iOS 26.0, macOS 26.0, tvOS 26.0, *)
 nonisolated private final class VLESSEncryptionByteReader {
     let connection: ProxyConnection
     private let buffer = Mutex(Data())
@@ -666,7 +662,6 @@ nonisolated private final class VLESSEncryptionByteReader {
 
 // MARK: - VLESSEncryptedConnection
 
-@available(iOS 26.0, macOS 26.0, tvOS 26.0, *)
 package nonisolated final class VLESSEncryptedConnection: ProxyConnection {
     package struct ZeroRTTState {
         package let unitedKey: Data
