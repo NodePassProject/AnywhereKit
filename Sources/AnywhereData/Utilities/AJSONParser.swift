@@ -249,7 +249,7 @@ package nonisolated enum AJSONParser {
     }
 
     private static func parseSudoku(_ proxy: Fields) throws -> SudokuConfiguration {
-        var asciiMode = SudokuASCIIMode.preferEntropy
+        var asciiMode = SudokuASCIIMode.preferASCII
         if let rawASCIIMode = try proxy.string("asciiMode") {
             guard let parsed = SudokuASCIIMode(normalized: rawASCIIMode) else { throw Invalid() }
             asciiMode = parsed
@@ -259,22 +259,15 @@ package nonisolated enum AJSONParser {
         if let mask = try proxy.object("httpMask") {
             httpMask = SudokuHTTPMaskConfiguration(
                 disable: try mask.bool("disable") ?? false,
-                mode: try mask.enumeration("mode") ?? .legacy,
                 tls: try mask.bool("tls") ?? false,
-                host: try mask.string("host") ?? "",
-                pathRoot: try mask.string("pathRoot") ?? ""
+                host: try mask.string("host") ?? ""
             )
         }
 
         return SudokuConfiguration(
             key: try proxy.requiredString("key"),
-            aeadMethod: try proxy.enumeration("aeadMethod") ?? .chacha20Poly1305,
-            paddingMin: try proxy.int("paddingMin") ?? 5,
-            paddingMax: try proxy.int("paddingMax") ?? 15,
             asciiMode: asciiMode,
-            customTables: try proxy.strings("customTables") ?? [],
-            enablePureDownlink: try proxy.bool("enablePureDownlink") ?? true,
-            multiplex: try proxy.enumeration("multiplex") ?? .off,
+            paddingRate: try proxy.double("paddingRate") ?? 0,
             httpMask: httpMask
         )
     }
@@ -516,6 +509,12 @@ nonisolated private struct Fields {
         guard let value = lookup(key) else { return nil }
         guard let number = value as? NSNumber, !number.isBoolean, let int = Int(exactly: number) else { throw Invalid() }
         return int
+    }
+
+    func double(_ key: String) throws -> Double? {
+        guard let value = lookup(key) else { return nil }
+        guard let number = value as? NSNumber, !number.isBoolean else { throw Invalid() }
+        return number.doubleValue
     }
 
     func bool(_ key: String) throws -> Bool? {
