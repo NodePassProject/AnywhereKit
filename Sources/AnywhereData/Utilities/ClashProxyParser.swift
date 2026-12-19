@@ -99,40 +99,18 @@ package nonisolated enum ClashProxyParser {
         let encryption = node.string(forKey: "encryption") ?? "none"
         let flow = node.string(forKey: "flow").flatMap { $0.isEmpty ? nil : $0 }
 
-        let serverName = parseSNI(node, server: basics.server)
-        let alpn = node.stringArray(forKey: "alpn")
-        let fingerprint = parseFingerprint(node)
-
-        let xraySecurityLayer: XraySecurityLayer
-        if let realityOptions = node["reality-opts"], case .mapping = realityOptions {
-            let publicKeyString = realityOptions.string(forKey: "public-key") ?? ""
-            let shortIDString = realityOptions.string(forKey: "short-id") ?? ""
-            guard let publicKey = Data(base64URLEncoded: publicKeyString), publicKey.count == 32 else {
-                return nil
-            }
-            xraySecurityLayer = .reality(RealityConfiguration(
-                serverName: serverName,
-                publicKey: publicKey,
-                shortId: Data(hexString: shortIDString) ?? Data(),
-                fingerprint: fingerprint
-            ))
-        } else if node.bool(forKey: "tls") == true {
-            let ech = echSettings(node)
-            xraySecurityLayer = .tls(TLSConfiguration(
-                serverName: serverName,
-                alpn: alpn,
-                echEnabled: ech.enabled,
-                echConfig: ech.config,
-                fingerprint: fingerprint
-            ))
-        } else {
-            xraySecurityLayer = .none
-        }
+        guard let xraySecurityLayer = parseXraySecurityLayer(node, server: basics.server) else { return nil }
 
         let xrayTransportLayer: XrayTransportLayer
-        if network == "ws" {
+        switch network {
+        case "ws":
             xrayTransportLayer = parseWSXrayTransportLayer(from: node, server: basics.server)
-        } else {
+        case "xhttp":
+            guard let xhttp = parseXHTTPConfiguration(from: node, server: basics.server, security: xraySecurityLayer) else {
+                return nil
+            }
+            xrayTransportLayer = .xhttp(xhttp)
+        default:
             xrayTransportLayer = .raw
         }
 
@@ -150,6 +128,144 @@ package nonisolated enum ClashProxyParser {
                 )
             )
         )
+    }
+
+    private static func parseXraySecurityLayer(_ node: YAML.Node, server: String) -> XraySecurityLayer? {
+        let serverName = parseSNI(node, server: server)
+        let fingerprint = parseFingerprint(node)
+
+        if let realityOptions = node["reality-opts"], case .mapping = realityOptions {
+            let publicKeyString = realityOptions.string(forKey: "public-key") ?? ""
+            let shortIDString = realityOptions.string(forKey: "short-id") ?? ""
+            guard let publicKey = Data(base64URLEncoded: publicKeyString), publicKey.count == 32 else {
+                return nil
+            }
+            return .reality(RealityConfiguration(
+                serverName: serverName,
+                publicKey: publicKey,
+                shortId: Data(hexString: shortIDString) ?? Data(),
+                fingerprint: fingerprint
+            ))
+        }
+
+        if node.bool(forKey: "tls") == true {
+            let ech = echSettings(node)
+            return .tls(TLSConfiguration(
+                serverName: serverName,
+                alpn: node.stringArray(forKey: "alpn"),
+                echEnabled: ech.enabled,
+                echConfig: ech.config,
+                fingerprint: fingerprint
+            ))
+        }
+
+        return XraySecurityLayer.none
+    }
+
+    private static let xhttpStringOptions: KeyValuePairs<String, String> = [
+        "path": "path",
+        "host": "host",
+        "mode": "mode",
+        "x-padding-bytes": "xPaddingBytes",
+        "x-padding-key": "xPaddingKey",
+        "x-padding-header": "xPaddingHeader",
+        "x-padding-placement": "xPaddingPlacement",
+        "x-padding-method": "xPaddingMethod",
+        "uplink-http-method": "uplinkHTTPMethod",
+        "session-placement": "sessionIDPlacement",
+        "session-key": "sessionIDKey",
+        "session-table": "sessionIDTable",
+        "session-length": "sessionIDLength",
+        "seq-placement": "seqPlacement",
+        "seq-key": "seqKey",
+        "uplink-data-placement": "uplinkDataPlacement",
+        "uplink-data-key": "uplinkDataKey",
+        "uplink-chunk-size": "uplinkChunkSize",
+        "sc-max-each-post-bytes": "scMaxEachPostBytes",
+        "sc-min-posts-interval-ms": "scMinPostsIntervalMs",
+    ]
+
+    private static let xhttpBoolOptions: KeyValuePairs<String, String> = [
+        "no-grpc-header": "noGRPCHeader",
+        "x-padding-obfs-mode": "xPaddingObfsMode",
+    ]
+
+    private static let xmuxStringOptions: KeyValuePairs<String, String> = [
+        "max-concurrency": "maxConcurrency",
+        "max-connections": "maxConnections",
+        "c-max-reuse-times": "cMaxReuseTimes",
+        "h-max-request-times": "hMaxRequestTimes",
+        "h-max-reusable-secs": "hMaxReusableSecs",
+    ]
+
+    private static func parseXHTTPConfiguration(from node: YAML.Node, server: String, security: XraySecurityLayer) -> XHTTPConfiguration? {
+        let options = node["xhttp-opts"] ?? .mapping([])
+
+        var downloadSettings: XHTTPDownloadSettings?
+        if let downloadOptions = options["download-settings"], case .mapping = downloadOptions {
+            guard let parsed = parseXHTTPDownloadSettings(downloadOptions, proxy: node, options: options) else {
+                return nil
+            }
+            downloadSettings = parsed
+        }
+
+        return XHTTPConfiguration.parse(
+            fromJSON: xhttpJSON(from: options),
+            serverAddress: server,
+            tlsServerName: security.serverName(fallback: server),
+            downloadSettings: downloadSettings
+        )
+    }
+
+    private static func parseXHTTPDownloadSettings(_ download: YAML.Node, proxy node: YAML.Node, options: YAML.Node) -> XHTTPDownloadSettings? {
+        let downloadNode = node.overriding(with: download)
+        guard
+            let basics = parseBasics(downloadNode),
+            let security = parseXraySecurityLayer(downloadNode, server: basics.server)
+        else { return nil }
+
+        var json = xhttpJSON(from: options.overriding(with: download))
+        json.removeValue(forKey: "mode")
+        let xhttp = XHTTPConfiguration.parse(
+            fromJSON: json,
+            serverAddress: basics.server,
+            tlsServerName: security.serverName(fallback: basics.server)
+        )
+
+        let tls: TLSConfiguration? = if case .tls(let tls) = security { tls } else { nil }
+        let reality: RealityConfiguration? = if case .reality(let reality) = security { reality } else { nil }
+        return XHTTPDownloadSettings(
+            serverAddress: basics.server,
+            serverPort: basics.port,
+            security: security.tag,
+            tls: tls,
+            reality: reality,
+            xhttp: xhttp
+        )
+    }
+
+    private static func xhttpJSON(from options: YAML.Node) -> [String: Any] {
+        var json: [String: Any] = [:]
+        for (clashKey, xrayKey) in xhttpStringOptions {
+            if let value = options.string(forKey: clashKey), !value.isEmpty { json[xrayKey] = value }
+        }
+        for (clashKey, xrayKey) in xhttpBoolOptions {
+            if let value = options.bool(forKey: clashKey) { json[xrayKey] = value }
+        }
+        if let headers = options.stringMap(forKey: "headers") {
+            json["headers"] = headers
+        }
+        if let reuseSettings = options["reuse-settings"], case .mapping = reuseSettings {
+            var xmux: [String: Any] = [:]
+            for (clashKey, xrayKey) in xmuxStringOptions {
+                if let value = reuseSettings.string(forKey: clashKey), !value.isEmpty { xmux[xrayKey] = value }
+            }
+            if let keepAlivePeriod = reuseSettings.int(forKey: "h-keep-alive-period") {
+                xmux["hKeepAlivePeriod"] = keepAlivePeriod
+            }
+            json["xmux"] = xmux
+        }
+        return json
     }
 
     // MARK: - Hysteria2
@@ -521,5 +637,24 @@ nonisolated private extension YAML.Node {
     func stringArray(forKey key: String) -> [String]? {
         let strings = self[key]?.sequence?.compactMap(\.string) ?? []
         return strings.isEmpty ? nil : strings
+    }
+
+    func stringMap(forKey key: String) -> [String: String]? {
+        guard let pairs = self[key]?.mapping, !pairs.isEmpty else { return nil }
+        var map: [String: String] = [:]
+        for pair in pairs {
+            guard let name = pair.key.string else { continue }
+            map[name] = pair.value.string ?? ""
+        }
+        return map
+    }
+
+    func overriding(with other: YAML.Node) -> YAML.Node {
+        let overrides = other.mapping ?? []
+        let overriddenKeys = Set(overrides.compactMap(\.key.string))
+        let kept = (mapping ?? []).filter { pair in
+            pair.key.string.map { !overriddenKeys.contains($0) } ?? true
+        }
+        return .mapping(kept + overrides)
     }
 }
