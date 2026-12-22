@@ -2,690 +2,548 @@
 //  SudokuHTTPMask.swift
 //  Anywhere
 //
-//  Created by saba-futai on 10/18/26.
+//  Created by saba-futai on 12/15/26.
 //
 
+import CryptoKit
 import Foundation
 import Synchronization
 
-nonisolated private let sudokuHTTPMaskMaxQueueBytes = 4 * 1024 * 1024
-nonisolated private let sudokuHTTPMaskMaxPollLineBytes = 256 * 1024
-nonisolated private let sudokuHTTPMaskStreamEOFHeader = "x-sudoku-stream-eof"
-nonisolated private let sudokuHTTPMaskUploadSequenceCapability = "upload-seq"
+// MARK: - Route
 
-nonisolated private struct SudokuHTTPMaskStatusError: Error {
-    let status: Int
-}
+nonisolated final class SudokuRoute: Sendable {
+    let configuration: ProxyConfiguration
+    private let directDialHost: String
+    private let chain: [ProxyConfiguration]
+    private let useResolvedAddressForDirectDial: Bool
+    private let tunnel: Mutex<ProxyConnection?>
 
-package nonisolated enum SudokuHTTPMaskWebSocketAuth {
-    package static func token(key: String, mode: String, method: String, path: String) -> String {
-        var keyMaterial = Data("sudoku-httpmask-auth-v1:".utf8)
-        keyMaterial.append(Data(key.utf8))
-        let authKey = SudokuNativeCrypto.sha256(keyMaterial)
-        var ts = UInt64(Date().timeIntervalSince1970).bigEndian
-        let tsData = Data(bytes: &ts, count: 8)
-        let zero = Data([0])
-        let mac = SudokuNativeCrypto.hmacSHA256(
-            key: authKey,
-            parts: [Data(mode.utf8), zero, Data(method.utf8), zero, Data(path.utf8), zero, tsData]
-        )
-        var payload = tsData
-        payload.append(mac.prefix(16))
-        return payload.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-}
-
-package nonisolated enum SudokuHTTPMaskPathRoot {
-    package static func apply(_ root: String, to path: String) -> String {
-        let clean = normalize(root)
-        guard !clean.isEmpty else { return path }
-        let suffix = path.hasPrefix("/") ? path : "/\(path)"
-        return "/\(clean)\(suffix)"
-    }
-
-    private static func normalize(_ root: String) -> String {
-        let slashes = CharacterSet(charactersIn: "/")
-        let trimmed = root.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: slashes)
-        guard !trimmed.isEmpty else { return "" }
-        for scalar in trimmed.unicodeScalars {
-            switch scalar.value {
-            case 48...57, 65...90, 97...122, 45, 95:
-                continue
-            default:
-                return ""
-            }
+    init(_ client: ProxyClient) {
+        configuration = client.configuration
+        directDialHost = client.directDialHost
+        useResolvedAddressForDirectDial = client.useResolvedAddressForDirectDial
+        tunnel = Mutex(client.takeChainTunnel())
+        if let chain = configuration.chain, !chain.isEmpty {
+            self.chain = chain
+        } else {
+            chain = client.parentChain
         }
-        return trimmed
+    }
+
+    var authority: String {
+        let host = configuration.serverAddress
+        return (host.contains(":") ? "[\(host)]" : host) + ":\(configuration.serverPort)"
+    }
+
+    func connect() async throws -> ProxyConnection {
+        if let tunnel = tunnel.withLock({ t in defer { t = nil }; return t }) { return tunnel }
+        return try await ProxyClient.withChainTunnel(
+            through: chain,
+            to: (configuration.serverAddress, configuration.serverPort),
+            useResolvedAddressForDirectDial: useResolvedAddressForDirectDial
+        ) { chainTunnel in
+            if let chainTunnel { return chainTunnel }
+            let transport = TCPTransport(host: directDialHost, port: configuration.serverPort, resolution: .proxies)
+            try await transport.connect()
+            return DirectProxyConnection(transport: transport)
+        }
+    }
+
+    func close() {
+        tunnel.withLock { t in defer { t = nil }; return t }?.cancel()
     }
 }
 
-private nonisolated func sudokuReadHTTPLine(
-    from stream: BlockingProxyStream,
-    maxBytes: Int = 8 * 1024
-) async throws -> String {
-    var data = Data()
-    while true {
-        let byte = try await stream.readExact(1).uint8(at: 0)
-        if byte == 0x0a { break }
-        if byte != 0x0d { data.append(byte) }
-        if data.count > maxBytes {
-            throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "HTTP line too long"))
+// MARK: - Dialer
+
+nonisolated final class SudokuHTTPMask: Sendable {
+    static let kindPush: UInt8 = 0
+    static let kindPull: UInt8 = 1
+    static let pushers = 4
+    static let window: UInt32 = 16
+    static let maxPush = 256 << 10
+    static let maxBuffer = 1 << 20
+    static let status = AnywhereError.proxy(.sudoku, .protocolViolation(detail: "httpmask: unexpected response"))
+
+    private let key: Data
+    private let prefix: String
+    private let http: SudokuHTTP
+    private let route: SudokuRoute
+
+    init(_ sudoku: SudokuConfiguration, route: SudokuRoute) throws {
+        self.route = route
+        key = Data(SHA256.hash(data: Data(("\(sudokuLabel) \(sudokuMaskParameter)" + sudoku.serverKey).utf8)))
+        let rest = sudoku.httpMask.host.isEmpty ? Substring(route.authority) : sudoku.httpMask.host[...]
+        let slash = rest.firstIndex { "/?#".contains($0) } ?? rest.endIndex
+        let authority = String(rest[..<slash])
+        var path = rest[slash...].prefix { $0 != "?" && $0 != "#" }
+        while path.last == "/" { path.removeLast() }
+        prefix = path + "/"
+        guard !authority.isEmpty else {
+            throw AnywhereError.proxy(.sudoku, .invalidConfiguration(detail: "httpmask: no host"))
         }
-    }
-    return String(data: data, encoding: .utf8) ?? ""
-}
-
-nonisolated private final class SudokuHTTPBodyReader {
-    private let stream: BlockingProxyStream
-    let status: Int
-    private let chunked: Bool
-    private let closeDelimited: Bool
-    private var contentRemaining: Int
-    private var chunkRemaining = 0
-    private var done = false
-    package private(set) var streamEOF = false
-
-    init(stream: BlockingProxyStream, status: Int, chunked: Bool, contentLength: Int?) {
-        self.stream = stream
-        self.status = status
-        self.chunked = chunked
-        self.contentRemaining = contentLength ?? 0
-        self.closeDelimited = !chunked && contentLength == nil
-    }
-    
-    func finish() {
-        stream.cancel()
+        let serverName = authority.hasPrefix("[")
+            ? String(authority.dropFirst().prefix { $0 != "]" })
+            : String(authority.prefix { $0 != ":" })
+        http = SudokuHTTP(route, authority: authority, serverName: sudoku.httpMask.tls ? serverName : nil)
     }
 
-    func readSome(max: Int = 32 * 1024) async throws -> Data {
-        if done { return Data() }
-        if chunked {
-            while chunkRemaining == 0 {
-                let line = try await sudokuReadHTTPLine(from: stream)
-                let lenText = line.split(separator: ";", maxSplits: 1).first.map(String.init) ?? line
-                guard let length = Int(lenText.trimmingCharacters(in: .whitespacesAndNewlines), radix: 16), length >= 0 else {
-                    throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "bad chunk length"))
-                }
-                if length == 0 {
-                    while true {
-                        let trailer = try await sudokuReadHTTPLine(from: stream)
-                        if trailer.isEmpty { break }
-                        let parts = trailer.split(separator: ":", maxSplits: 1)
-                        guard parts.count == 2 else { continue }
-                        if parts[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == sudokuHTTPMaskStreamEOFHeader,
-                           parts[1].trimmingCharacters(in: .whitespacesAndNewlines) == "1" {
-                            streamEOF = true
-                        }
-                    }
-                    done = true
-                    return Data()
-                }
-                chunkRemaining = length
-            }
-            let n = min(max, chunkRemaining)
-            let data = try await stream.readExact(n)
-            chunkRemaining -= n
-            if chunkRemaining == 0 { _ = try await stream.readExact(2) }
-            return data
-        }
-        if !closeDelimited {
-            if contentRemaining == 0 {
-                done = true
-                return Data()
-            }
-            let n = min(max, contentRemaining)
-            let data = try await stream.readExact(n)
-            contentRemaining -= n
-            if contentRemaining == 0 { done = true }
-            return data
-        }
-        do { return try await stream.readSome(max: max) }
-        catch AnywhereError.proxy(.sudoku, .connectionClosed) {
-            done = true
-            return Data()
-        }
+    func dial() -> ProxyConnection { SudokuHTTPMaskConnection(self) }
+
+    func close() {
+        http.close()
+        route.close()
     }
 
-    func readAll(limit: Int) async throws -> Data {
-        var out = Data()
-        while out.count < limit {
-            let part = try await readSome(max: min(4096, limit - out.count))
-            if part.isEmpty { break }
-            out.append(part)
-        }
-        return out
+    func post(_ kind: UInt8, _ sessionID: Data, _ sequence: UInt32, _ body: Data) async throws -> any SudokuHTTPResponse {
+        try await http.post(path(kind, sessionID, sequence), body)
+    }
+
+    private func path(_ kind: UInt8, _ sessionID: Data, _ sequence: UInt32) -> String {
+        var b = sudokuRandom(12)
+        let stream = sudokuSHAKE256(key + b, count: 21)
+        var field = sessionID
+        field.append(kind)
+        field.append(contentsOf: [UInt8(sequence >> 24), UInt8(truncatingIfNeeded: sequence >> 16), UInt8(truncatingIfNeeded: sequence >> 8), UInt8(truncatingIfNeeded: sequence)])
+        b.append(contentsOf: zip(field, stream).map { $0 ^ $1 })
+        b.append(contentsOf: HMAC<SHA256>.authenticationCode(for: b, using: SymmetricKey(data: key)).prefix(8))
+        b.append(sudokuRandom(Int(UInt8.random(in: 0...255) & 15)))
+        return prefix + b.base64URLEncodedString()
     }
 }
 
-package nonisolated final class SudokuHTTPMaskTransport: Sendable {
-    private let config: SudokuNativeConfig
-    private let factory: SudokuConnectionFactory
-    private let mode: SudokuHTTPMaskMode
-    private let earlyRequestPayload: Data?
-    
-    private struct Paths {
-        let pullPath: String
-        let pushPath: String
-        let closePath: String
-    }
-    private let paths: Paths
-    
-    package var earlyResponsePayload: Data { state.withLock { $0.earlyResponsePayload } }
+nonisolated func sudokuRandom(_ n: Int) -> Data {
+    Data((0..<n).map { _ in UInt8.random(in: 0...255) })
+}
 
-    private enum Step<T> {
-        case done(T)
-        case fail(Error)
-        case wait(UInt64)
+// MARK: - Connection
+
+nonisolated final class SudokuHTTPMaskConnection: ProxyConnection {
+    private struct State {
+        var writeBuffer = Data()
+        var sequence: UInt32 = 0
+        var low: UInt32 = 0
+        var acks = Set<UInt32>()
+        var pushes: [UInt32: Task<Void, Never>] = [:]
+        var pull: (any SudokuHTTPResponse)?
+        var pulls: UInt32 = 0
+        var pulling: Task<any SudokuHTTPResponse, Error>?
+        var error: Error?
     }
-    
-    private struct State: PhaseHolding {
-        var rxQueue = SudokuDataQueue()
-        var txQueue = SudokuDataQueue()
-        var phase: SudokuLifecycle = .open
-        var fatal = false
-        var readEOF = false
-        var pullReady = false
-        var pushReady = false
-        var nextUploadSequence: UInt64 = 1
-        var earlyResponsePayload = Data()
-        var runTask: Task<Void, Never>?
-        var closeTask: Task<Void, Never>?
-        var generation: UInt64 = 0
-        var nextWaiterID: UInt64 = 0
-        var waiters: [(id: UInt64, cont: AsyncStream<Never>.Continuation)] = []
-    }
+    private let mask: SudokuHTTPMask
+    private let sessionID = sudokuRandom(16)
     private let state = Mutex(State())
+    private let writable = SudokuSignal()
 
-    package init(config: SudokuNativeConfig, factory: SudokuConnectionFactory, mode: SudokuHTTPMaskMode, earlyRequestPayload: Data? = nil) async throws {
-        let earlyRequest = earlyRequestPayload?.isEmpty == false ? earlyRequestPayload : nil
-        self.config = config
-        self.factory = factory
-        self.mode = mode
-        self.earlyRequestPayload = earlyRequest
-        let serverName = config.httpMask.host.isEmpty ? config.serverHost : config.httpMask.host
-        factory.prepare(
-            host: config.serverHost,
-            port: config.serverPort,
-            useTLS: config.httpMask.tls,
-            serverName: serverName,
-            count: 3
-        )
-        let auth = try await Self.authorize(config: config, factory: factory, mode: mode, earlyRequestPayload: earlyRequest)
-        self.paths = auth.paths
-        state.withLock { $0.earlyResponsePayload = auth.earlyResponse }
-        let run = Task {
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await self.pullLoop() }
-                group.addTask { await self.pushLoop() }
-            }
+    init(_ mask: SudokuHTTPMask) { self.mask = mask }
+
+    var isConnected: Bool { state.withLock { $0.error == nil } }
+
+    func sendRaw(_ data: Data) async throws {
+        while try state.withLock({ s -> Bool in
+            if let e = s.error { throw e }
+            guard s.writeBuffer.count < SudokuHTTPMask.maxBuffer else { return true }
+            if s.writeBuffer.isEmpty { s.writeBuffer = data } else { s.writeBuffer.append(data) }
+            return false
+        }) {
+            await writable.wait()
         }
-        state.withLock { $0.runTask = run }
+        push()
     }
 
-    // MARK: Async broadcast
-    
-    private func drainWaitersLocked(_ s: inout State) -> [AsyncStream<Never>.Continuation] {
-        s.generation &+= 1
-        let conts = s.waiters.map { $0.cont }
-        s.waiters.removeAll(keepingCapacity: true)
-        return conts
-    }
-    
-    private func waitSignal(observed: UInt64) async {
-        let id = state.withLock { s -> UInt64 in
-            let id = s.nextWaiterID
-            s.nextWaiterID &+= 1
-            return id
-        }
-        let stream: AsyncStream<Never>? = state.withLock { s -> AsyncStream<Never>? in
-            if s.generation != observed { return nil }
-            let (stream, cont) = AsyncStream.makeStream(of: Never.self)
-            s.waiters.append((id: id, cont: cont))
-            return stream
-        }
-        guard let stream else { return }
-        for await _ in stream {}
-        state.withLock { s in s.waiters.removeAll { $0.id == id } }
-    }
-    
-    private func waitSignal(observed: UInt64, until deadline: TimeInterval) async {
-        let interval = deadline - MonotonicClock.now
-        guard interval > 0 else { return }
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await self.waitSignal(observed: observed) }
-            group.addTask { try? await Task.sleep(seconds: interval, precision: .prompt) }
-            _ = await group.next()
-            group.cancelAll()
-        }
-    }
-
-    // MARK: Public I/O
-
-    package func send(_ data: Data) async throws {
-        let queueLimit = max(sudokuHTTPMaskMaxQueueBytes, data.count)
+    func receiveRaw() async throws -> Data? {
         while true {
-            try Task.checkCancellation()
-            var toResume: [AsyncStream<Never>.Continuation] = []
-            let step: Step<Void> = state.withLock { s in
-                if s.phase == .closed { return .fail(AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil))) }
-                if s.txQueue.count + data.count > queueLimit { return .wait(s.generation) }
-                s.txQueue.append(data)
-                toResume = drainWaitersLocked(&s)
-                return .done(())
-            }
-            for cont in toResume { cont.finish() }
-            switch step {
-            case .done: return
-            case .fail(let error): throw error
-            case .wait(let generation): await waitSignal(observed: generation)
-            }
-        }
-    }
-
-    package func receive(max: Int) async throws -> Data {
-        while true {
-            try Task.checkCancellation()
-            var toResume: [AsyncStream<Never>.Continuation] = []
-            let step: Step<Data> = state.withLock { s in
-                if !s.rxQueue.isEmpty {
-                    let out = s.rxQueue.read(max: max)
-                    if s.rxQueue.isEmpty { s.rxQueue.removeAll(keepingCapacity: false) }
-                    toResume = drainWaitersLocked(&s)
-                    return .done(out)
+            let current = state.withLock { $0.pull }
+            let pull = if let current { current } else { try await nextPull() }
+            do {
+                if let d = try await pull.read() {
+                    if d.isEmpty { continue }
+                    return d
                 }
-                if s.readEOF { return .fail(AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil))) }
-                if s.phase == .closed {
-                    return .fail(s.fatal ? AnywhereError.proxy(.sudoku, .connectionClosed(detail: "HTTPMask closed")) : AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil)))
-                }
-                return .wait(s.generation)
+            } catch {
+                fail(error)
+                throw error
             }
-            for cont in toResume { cont.finish() }
-            switch step {
-            case .done(let out): return out
-            case .fail(let error): throw error
-            case .wait(let generation): await waitSignal(observed: generation)
-            }
+            state.withLock { s in if s.pull === pull { s.pull = nil } }
+            pull.close()
         }
     }
 
-    package func close() {
-        markClosed(fatal: false)
-        let path = paths.closePath
-        let task: Task<Void, Never> = Task {
-            _ = try? await self.sendSessionControl(path: path, attempts: 1)
+    func cancel() { fail(SudokuError.closed) }
+
+    private func nextPull() async throws -> any SudokuHTTPResponse {
+        let task = try state.withLock { s in
+            if let e = s.error { throw e }
+            let sequence = s.pulls
+            s.pulls &+= 1
+            let task = Task { [mask, sessionID] in try await mask.post(SudokuHTTPMask.kindPull, sessionID, sequence, Data()) }
+            s.pulling = task
+            return task
         }
-        let previous: Task<Void, Never>? = state.withLock { s in
-            let previous = s.closeTask
-            s.closeTask = task
-            return previous
-        }
-        previous?.cancel()
-    }
-
-    package func waitReady(timeout: TimeInterval) async throws {
-        let deadline = MonotonicClock.now + timeout
-        ready: while true {
-            try Task.checkCancellation()
-            let step: Step<Void> = state.withLock { s in
-                if s.pullReady && s.pushReady { return .done(()) }
-                if s.phase == .closed { return .fail(AnywhereError.proxy(.sudoku, .connectionClosed(detail: "HTTPMask closed before tunnel became ready"))) }
-                return .wait(s.generation)
-            }
-            switch step {
-            case .done: break ready
-            case .fail(let error): throw error
-            case .wait(let generation):
-                if MonotonicClock.now >= deadline {
-                    throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: "timeout waiting for HTTPMask tunnel readiness"))
-                }
-                await waitSignal(observed: generation, until: deadline)
-            }
-        }
-    }
-
-    private static func hostHeader(config: SudokuNativeConfig) -> String {
-        let host = config.httpMask.host.isEmpty ? config.serverHost : config.httpMask.host
-        if (config.httpMask.tls && config.serverPort == 443) || (!config.httpMask.tls && config.serverPort == 80) { return host }
-        return "\(host):\(config.serverPort)"
-    }
-
-    private static func applyPathRoot(config: SudokuNativeConfig, _ path: String) -> String {
-        SudokuHTTPMaskPathRoot.apply(config.httpMask.pathRoot, to: path)
-    }
-
-    private static func appendEarlyData(_ path: String, payload: Data?) -> String {
-        guard let payload, !payload.isEmpty else { return path }
-        let encoded = payload.base64URLEncodedString()
-        return path + (path.contains("?") ? "&" : "?") + "ed=\(encoded)"
-    }
-    
-    private static func request(
-        config: SudokuNativeConfig,
-        factory: SudokuConnectionFactory,
-        mode: SudokuHTTPMaskMode,
-        method: String,
-        requestPath: String,
-        contentType: String? = nil,
-        body: Data
-    ) async throws -> SudokuHTTPBodyReader {
-        let stream = try await factory.open(host: config.serverHost, port: config.serverPort, useTLS: config.httpMask.tls, serverName: config.httpMask.host.isEmpty ? config.serverHost : config.httpMask.host)
-        let modeName = mode == .poll ? "poll" : "stream"
-        var requestHead = "\(method) \(requestPath) HTTP/1.1\r\nHost: \(hostHeader(config: config))\r\nUser-Agent: \(ProxyUserAgent.chrome)\r\nAccept: */*\r\nCache-Control: no-cache\r\nPragma: no-cache\r\nConnection: close\r\nX-Sudoku-Tunnel: \(modeName)\r\n"
-        if let contentType { requestHead += "Content-Type: \(contentType)\r\n" }
-        requestHead += "Content-Length: \(body.count)\r\n\r\n"
-        var data = Data(requestHead.utf8)
-        data.append(body)
         do {
-            try await stream.sendAll(data)
-            return try await readHeaders(stream: stream)
+            let pull = try await task.value
+            let kept = state.withLock { s -> Bool in
+                s.pulling = nil
+                guard s.error == nil else { return false }
+                s.pull = pull
+                return true
+            }
+            guard kept else {
+                pull.close()
+                throw SudokuError.closed
+            }
+            return pull
         } catch {
-            stream.cancel()
+            fail(error)
             throw error
         }
     }
 
-    private func sendSessionControl(path: String, attempts: Int = 3) async throws {
-        guard !path.isEmpty else {
-            throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "HTTPMask session control path is empty"))
-        }
-        var lastError: Error = AnywhereError.proxy(.sudoku, .connectionClosed(detail: "HTTPMask session control failed"))
-        for _ in 0..<max(1, attempts) {
-            do {
-                let opened = try await Self.request(
-                    config: config,
-                    factory: factory,
-                    mode: mode,
-                    method: "POST",
-                    requestPath: path,
-                    body: Data()
-                )
-                defer { opened.finish() }
-                _ = try await opened.readAll(limit: 256)
-                if opened.status == 200 {
-                    return
-                }
-                if [403, 404, 410].contains(opened.status) {
-                    return
-                }
-                lastError = AnywhereError.proxy(.sudoku, .connectionClosed(detail:
-                    "HTTPMask session control status \(opened.status)"
-                ))
-            } catch {
-                lastError = error
-            }
-        }
-        throw lastError
-    }
-
-    private static func readHeaders(stream: BlockingProxyStream) async throws -> SudokuHTTPBodyReader {
-        let statusLine = try await sudokuReadHTTPLine(from: stream)
-        let parts = statusLine.split(separator: " ")
-        guard parts.count >= 2, let status = Int(parts[1]) else { throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "bad HTTP response")) }
-        var chunked = false
-        var contentLength: Int?
-        while true {
-            let header = try await sudokuReadHTTPLine(from: stream)
-            if header.isEmpty { break }
-            let lower = header.lowercased()
-            if lower.hasPrefix("transfer-encoding:") && lower.contains("chunked") { chunked = true }
-            if lower.hasPrefix("content-length:"),
-               let value = Int(header.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)),
-               value >= 0 { contentLength = value }
-        }
-        return SudokuHTTPBodyReader(stream: stream, status: status, chunked: chunked, contentLength: contentLength)
-    }
-    
-    private static func authorize(
-        config: SudokuNativeConfig,
-        factory: SudokuConnectionFactory,
-        mode: SudokuHTTPMaskMode,
-        earlyRequestPayload: Data?
-    ) async throws -> (paths: Paths, earlyResponse: Data) {
-        let sessionPath = applyPathRoot(config: config, "/session")
-        let opened = try await request(config: config, factory: factory, mode: mode, method: "GET", requestPath: appendEarlyData(sessionPath, payload: earlyRequestPayload), body: Data())
-        defer { opened.finish() }
-        guard opened.status == 200 else { throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: "HTTPMask authorize status \(opened.status)")) }
-        let body = try await opened.readAll(limit: 4096)
-        guard let text = String(data: body, encoding: .utf8), let range = text.range(of: "token=") else {
-            throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: "HTTPMask authorize missing token"))
-        }
-        let tail = text[range.upperBound...]
-        let token = String(tail.prefix { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
-        guard !token.isEmpty else { throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: "HTTPMask empty token")) }
-        guard text.split(whereSeparator: \.isNewline).contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "cap=\(sudokuHTTPMaskUploadSequenceCapability)" }) else {
-            throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: "HTTPMask server does not support upload sequencing"))
-        }
-        var earlyResponse = Data()
-        for line in text.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("ed=") else { continue }
-            let encoded = String(trimmed.dropFirst(3))
-            if let decoded = Data(base64URLEncoded: encoded) {
-                earlyResponse = decoded
-            }
-            break
-        }
-        let streamPath = applyPathRoot(config: config, "/stream")
-        let uploadPath = applyPathRoot(config: config, "/api/v1/upload")
-        let pushPath = "\(uploadPath)?token=\(token)"
-        let paths = Paths(
-            pullPath: "\(streamPath)?token=\(token)",
-            pushPath: pushPath,
-            closePath: "\(pushPath)&close=1"
-        )
-        return (paths, earlyResponse)
-    }
-
-    private func markReadEOF() {
-        let conts = state.withLock { s -> [AsyncStream<Never>.Continuation] in
-            guard !s.readEOF else { return [] }
-            s.readEOF = true
-            return drainWaitersLocked(&s)
-        }
-        for cont in conts { cont.finish() }
-    }
-
-    private func markClosed(fatal: Bool) {
-        var tasksToCancel: [Task<Void, Never>] = []
-        let conts = state.withLock { s -> [AsyncStream<Never>.Continuation] in
-            s.fatal = s.fatal || fatal
-            _ = s.transition(to: .closed)
-            tasksToCancel = [s.runTask, s.closeTask].compactMap { $0 }
-            s.runTask = nil
-            s.closeTask = nil
-            return drainWaitersLocked(&s)
-        }
-        for cont in conts { cont.finish() }
-        for task in tasksToCancel { task.cancel() }
-    }
-
-    private func pullLoop() async {
-        var retryDelayMs = 10
-        while true {
-            if state.withLock({ $0.phase == .closed }) { return }
-
-            do {
-                let opened = try await Self.request(config: config, factory: factory, mode: mode, method: "GET", requestPath: paths.pullPath, body: Data())
-                defer { opened.finish() }
-                guard opened.status == 200 else {
-                    if Self.isTerminalHTTPMaskStatus(opened.status) {
-                        markClosed(fatal: true)
-                        return
-                    }
-                    guard await waitForHTTPMaskRetry(delayMilliseconds: &retryDelayMs) else { return }
-                    continue
-                }
-
-                let conts = state.withLock { s -> [AsyncStream<Never>.Continuation] in
-                    s.pullReady = true
-                    return drainWaitersLocked(&s)
-                }
-                for cont in conts { cont.finish() }
-
-                var pollLine = Data()
-                while true {
-                    let data = try await opened.readSome()
-                    if data.isEmpty { break }
-                    retryDelayMs = 10
-                    if mode == .poll {
-                        for byte in data where byte != 0x0d {
-                            if byte == 0x0a {
-                                if !pollLine.isEmpty {
-                                    guard let decoded = Data(base64Encoded: pollLine) else {
-                                        throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "invalid HTTPMask poll payload"))
-                                    }
-                                    await enqueueRX(decoded)
-                                    pollLine.removeAll()
-                                }
-                            } else {
-                                pollLine.append(byte)
-                                if pollLine.count > sudokuHTTPMaskMaxPollLineBytes {
-                                    throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "HTTPMask poll line too long"))
-                                }
-                            }
-                        }
-                    } else {
-                        await enqueueRX(data)
-                    }
-                }
-                if opened.streamEOF {
-                    markReadEOF()
-                    return
-                }
-            } catch {
-                if case AnywhereError.proxy(.sudoku, .protocolViolation) = error {
-                    markClosed(fatal: true)
-                    return
-                }
-            }
-            guard await waitForHTTPMaskRetry(delayMilliseconds: &retryDelayMs) else { return }
-        }
-    }
-
-    private static func isTerminalHTTPMaskStatus(_ status: Int) -> Bool {
-        [403, 404, 409, 410].contains(status)
-    }
-
-    private func waitForHTTPMaskRetry(delayMilliseconds: inout Int) async -> Bool {
-        if state.withLock({ $0.phase == .closed }) { return false }
-        do {
-            try await Task.sleep(for: .milliseconds(delayMilliseconds), precision: .prompt)
-        } catch {
-            return false
-        }
-        delayMilliseconds = min(delayMilliseconds * 2, 250)
-        return !state.withLock { $0.phase == .closed }
-    }
-
-    private func enqueueRX(_ data: Data) async {
-        let queueLimit = max(sudokuHTTPMaskMaxQueueBytes, data.count)
-        while true {
-            var toResume: [AsyncStream<Never>.Continuation] = []
-            let step: Step<Void> = state.withLock { s in
-                if s.phase == .closed { return .done(()) }
-                if s.rxQueue.count + data.count > queueLimit { return .wait(s.generation) }
-                s.rxQueue.append(data)
-                toResume = drainWaitersLocked(&s)
-                return .done(())
-            }
-            for cont in toResume { cont.finish() }
-            switch step {
-            case .done, .fail: return
-            case .wait(let generation): await waitSignal(observed: generation)
-            }
-        }
-    }
-
-    private func pushLoop() async {
-        let maxBatchBytes = mode == .poll ? 49_152 : 262_144
-        let flushInterval: TimeInterval = 0.005
-        while true {
-            waitData: while true {
-                let step: Step<Void> = state.withLock { s in
-                    if s.phase == .closed || !s.txQueue.isEmpty { return .done(()) }
-                    return .wait(s.generation)
-                }
-                switch step {
-                case .done, .fail: break waitData
-                case .wait(let generation): await waitSignal(observed: generation)
-                }
-            }
-            if state.withLock({ $0.phase == .closed }) { return }
-            
-            let flushDeadline = MonotonicClock.now + flushInterval
-            coalesce: while true {
-                let step: Step<Void> = state.withLock { s in
-                    if s.phase == .closed || s.txQueue.isEmpty { return .done(()) }
-                    if s.txQueue.count >= maxBatchBytes { return .done(()) }
-                    return .wait(s.generation)
-                }
-                switch step {
-                case .done, .fail: break coalesce
-                case .wait(let generation):
-                    if MonotonicClock.now >= flushDeadline { break coalesce }
-                    await waitSignal(observed: generation, until: flushDeadline)
-                }
-            }
-            
-            var toResume: [AsyncStream<Never>.Continuation] = []
-            let (batch, isClosed): (Data?, Bool) = state.withLock { s in
-                if s.phase == .closed { return (nil, true) }
-                if s.txQueue.isEmpty { return (nil, false) }
-                let n = min(maxBatchBytes, s.txQueue.count)
-                let batch = s.txQueue.readCoalesced(max: n)
-                if s.txQueue.isEmpty { s.txQueue.removeAll(keepingCapacity: false) }
-                toResume = drainWaitersLocked(&s)
-                return (batch, false)
-            }
-            for cont in toResume { cont.finish() }
-            if isClosed { return }
-
-            guard let batch, !batch.isEmpty else { continue }
-            do {
+    private func push() {
+        state.withLock { s in
+            while s.error == nil, !s.writeBuffer.isEmpty, s.pushes.count < SudokuHTTPMask.pushers, s.sequence &- s.low < SudokuHTTPMask.window {
                 let body: Data
-                let contentType: String
-                if mode == .poll {
-                    var encoded = batch.base64EncodedData()
-                    encoded.append(0x0a)
-                    body = encoded
-                    contentType = "text/plain"
+                if s.writeBuffer.count <= SudokuHTTPMask.maxPush {
+                    body = s.writeBuffer
+                    s.writeBuffer = Data()
                 } else {
-                    body = batch
-                    contentType = "application/octet-stream"
+                    let end = s.writeBuffer.startIndex + SudokuHTTPMask.maxPush
+                    body = s.writeBuffer.subdata(in: s.writeBuffer.startIndex..<end)
+                    s.writeBuffer.removeSubrange(..<end)
                 }
-                let sequence = state.withLock { $0.nextUploadSequence }
-                let requestPath = paths.pushPath + "&seq=\(sequence)"
-                var retryDelayMs = 10
-                while true {
-                    do {
-                        let opened = try await Self.request(config: config, factory: factory, mode: mode, method: "POST", requestPath: requestPath, contentType: contentType, body: body)
-                        defer { opened.finish() }
-                        let status = opened.status
-                        _ = try await opened.readAll(limit: 256)
-                        guard status == 200 else { throw SudokuHTTPMaskStatusError(status: status) }
-                        break
-                    } catch let error as SudokuHTTPMaskStatusError {
-                        guard !Self.isTerminalHTTPMaskStatus(error.status) else { throw error }
-                        guard await waitForHTTPMaskRetry(delayMilliseconds: &retryDelayMs) else { return }
-                    } catch {
-                        guard await waitForHTTPMaskRetry(delayMilliseconds: &retryDelayMs) else { return }
-                    }
-                }
-                state.withLock { s in
-                    if s.nextUploadSequence == sequence { s.nextUploadSequence &+= 1 }
-                }
-                let conts = state.withLock { s -> [AsyncStream<Never>.Continuation] in
-                    s.pushReady = true
-                    return drainWaitersLocked(&s)
-                }
-                for cont in conts { cont.finish() }
-            } catch {
-                markClosed(fatal: true)
-                return
+                let sequence = s.sequence
+                s.sequence &+= 1
+                s.pushes[sequence] = Task { await self.run(sequence, body) }
             }
         }
+        writable.notify()
+    }
+
+    private func run(_ sequence: UInt32, _ body: Data) async {
+        do {
+            let response = try await mask.post(SudokuHTTPMask.kindPush, sessionID, sequence, body)
+            while try await response.read() != nil {}
+        } catch {
+            return fail(error)
+        }
+        state.withLock { s in
+            s.pushes[sequence] = nil
+            s.acks.insert(sequence)
+            while s.acks.remove(s.low) != nil { s.low &+= 1 }
+        }
+        push()
+    }
+
+    private func fail(_ error: Error) {
+        guard let (pull, pulling, pushes) = state.withLock({ s -> ((any SudokuHTTPResponse)?, Task<any SudokuHTTPResponse, Error>?, [Task<Void, Never>])? in
+            guard s.error == nil else { return nil }
+            s.error = error
+            defer {
+                s.pull = nil
+                s.pulling = nil
+                s.pushes = [:]
+                s.writeBuffer = Data()
+            }
+            return (s.pull, s.pulling, Array(s.pushes.values))
+        }) else { return }
+        pull?.close()
+        pulling?.cancel()
+        for p in pushes { p.cancel() }
+        writable.notify()
+    }
+}
+
+// MARK: - HTTP
+
+nonisolated protocol SudokuHTTPResponse: AnyObject, Sendable {
+    func read() async throws -> Data?
+    func close()
+}
+
+extension XHTTPH2Stream: SudokuHTTPResponse {
+    func read() async throws -> Data? { try await receive() }
+}
+
+nonisolated final class SudokuHTTP: Sendable {
+    private struct State {
+        var idle: [SudokuH1Connection] = []
+        var h2: Task<XHTTPH2Multiplexer?, Error>?
+        var closed = false
+    }
+    private let route: SudokuRoute
+    private let serverName: String?
+    private let authority: String
+    private let head: String
+    private let state = Mutex(State())
+
+    init(_ route: SudokuRoute, authority: String, serverName: String?) {
+        self.route = route
+        self.serverName = serverName
+        self.authority = authority
+        head = "Host: \(authority)\r\nUser-Agent: \(ProxyUserAgent.default)\r\nContent-Type: application/octet-stream\r\n"
+    }
+
+    func post(_ path: String, _ body: Data) async throws -> any SudokuHTTPResponse {
+        if let mux = try await h2() {
+            let (stream, sent) = mux.openStream(headerBlock: HPACKEncoder.encodeHeaderBlock([
+                (":method", "POST"),
+                (":authority", authority),
+                (":scheme", "https"),
+                (":path", path),
+                ("content-length", String(body.count)),
+                ("content-type", "application/octet-stream"),
+                ("user-agent", ProxyUserAgent.default),
+            ]), endStream: body.isEmpty)
+            do {
+                try await sent.value()
+                if !body.isEmpty { try await stream.sendData(body, endStream: true) }
+            } catch {
+                stream.close()
+                throw error
+            }
+            return stream
+        }
+        var request = Data("POST \(path) HTTP/1.1\r\n\(head)Content-Length: \(body.count)\r\n\r\n".utf8)
+        request.append(body)
+        while let c = try reuse() {
+            do { return try await c.exchange(request, self) } catch where c.silent && !Task.isCancelled {}
+        }
+        return try await SudokuH1Connection(try await dial(alpn: ["http/1.1"]).connection).exchange(request, self)
+    }
+
+    private func h2() async throws -> XHTTPH2Multiplexer? {
+        guard serverName != nil else { return nil }
+        let task = try state.withLock { s in
+            if s.closed { throw SudokuError.closed }
+            if let t = s.h2 { return t }
+            let t = Task { try await self.dialH2() }
+            s.h2 = t
+            return t
+        }
+        let mux: XHTTPH2Multiplexer?
+        do { mux = try await task.value } catch {
+            state.withLock { s in if s.h2 == task { s.h2 = nil } }
+            throw error
+        }
+        guard let mux, mux.isPoolClosed else { return mux }
+        state.withLock { s in if s.h2 == task { s.h2 = nil } }
+        return try await h2()
+    }
+
+    private func dialH2() async throws -> XHTTPH2Multiplexer? {
+        let (connection, record) = try await dial(alpn: nil)
+        guard let record, record.negotiatedALPN == "h2" else {
+            release(SudokuH1Connection(connection))
+            return nil
+        }
+        let mux = XHTTPH2Multiplexer(transport: TLSByteTransport(record))
+        do { try await mux.connect() } catch {
+            mux.poolClose()
+            throw error
+        }
+        return mux
+    }
+
+    private func dial(alpn: [String]?) async throws -> (connection: ProxyConnection, record: TLSRecordConnection?) {
+        let base = try await route.connect()
+        guard let serverName else { return (base, nil) }
+        let client = TLSClient(configuration: TLSConfiguration(serverName: serverName, alpn: alpn))
+        do {
+            let record = try await client.connect(overTunnel: base)
+            return (TLSProxyConnection(tlsConnection: record), record)
+        } catch {
+            client.cancel()
+            base.cancel()
+            throw error
+        }
+    }
+
+    func close() {
+        let (idle, h2) = state.withLock { s in
+            s.closed = true
+            defer { s.idle = []; s.h2 = nil }
+            return (s.idle, s.h2)
+        }
+        for c in idle { c.connection.cancel() }
+        if let h2 { Task { try? await h2.value?.poolClose() } }
+    }
+
+    private func reuse() throws -> SudokuH1Connection? {
+        let now = ContinuousClock.now
+        let (c, stale) = try state.withLock { s in
+            if s.closed { throw SudokuError.closed }
+            let fresh = s.idle.firstIndex { now - $0.idleSince < .seconds(30) } ?? s.idle.endIndex
+            let stale = Array(s.idle[..<fresh])
+            s.idle.removeFirst(fresh)
+            return (s.idle.popLast(), stale)
+        }
+        for c in stale { c.connection.cancel() }
+        return c
+    }
+
+    fileprivate func release(_ c: SudokuH1Connection) {
+        c.idleSince = .now
+        let drop = state.withLock { s -> SudokuH1Connection? in
+            if s.closed { return c }
+            s.idle.append(c)
+            return s.idle.count > 2 * SudokuHTTPMask.pushers + 2 ? s.idle.removeFirst() : nil
+        }
+        drop?.connection.cancel()
+    }
+}
+
+nonisolated final class SudokuH1Connection: @unchecked Sendable {
+    let connection: ProxyConnection
+    var silent = true
+    var idleSince = ContinuousClock.now
+    private var buffer = Data()
+    private var position = 0
+
+    init(_ connection: ProxyConnection) {
+        self.connection = connection
+        position = buffer.startIndex
+    }
+
+    func exchange(_ request: Data, _ owner: SudokuHTTP) async throws -> SudokuH1Response {
+        do {
+            return try await withTaskCancellationHandler {
+                silent = true
+                try await connection.sendRaw(request)
+                let status = try await line()
+                guard status.hasPrefix("HTTP/1."), status.split(separator: " ", maxSplits: 2).dropFirst().first == "200" else {
+                    throw SudokuHTTPMask.status
+                }
+                var keep = status.hasPrefix("HTTP/1.1")
+                var length: Int?
+                var chunked = false
+                while true {
+                    let h = try await line()
+                    if h.isEmpty { break }
+                    guard let colon = h.firstIndex(of: ":") else { continue }
+                    let name = h[..<colon].lowercased()
+                    let value = h[h.index(after: colon)...].trimmingCharacters(in: .whitespaces).lowercased()
+                    switch name {
+                    case "content-length":
+                        guard let n = Int(value), n >= 0 else { throw SudokuHTTPMask.status }
+                        length = n
+                    case "transfer-encoding": chunked = value.hasSuffix("chunked")
+                    case "connection": keep = keep && value != "close"
+                    default: break
+                    }
+                }
+                let body: SudokuH1Response.Body = chunked ? .chunk(0) : length.map { .length($0) } ?? .eof
+                if case .eof = body { keep = false }
+                return SudokuH1Response(self, owner, body, keep: keep)
+            } onCancel: {
+                connection.cancel()
+            }
+        } catch {
+            connection.cancel()
+            throw error
+        }
+    }
+
+    private func fill() async throws {
+        guard let d = try await connection.receiveRaw(), !d.isEmpty else { throw SudokuError.closed }
+        silent = false
+        if position == buffer.endIndex {
+            buffer = d
+        } else {
+            var b = Data(buffer[position...])
+            b.append(d)
+            buffer = b
+        }
+        position = buffer.startIndex
+    }
+
+    func line() async throws -> String {
+        var scanned = 0
+        while true {
+            if let lineFeed = buffer[(position + scanned)...].firstIndex(of: 0x0A) {
+                let end = lineFeed > position && buffer[lineFeed - 1] == 0x0D ? lineFeed - 1 : lineFeed
+                defer { position = lineFeed + 1 }
+                return String(decoding: buffer[position..<end], as: UTF8.self)
+            }
+            scanned = buffer.endIndex - position
+            guard scanned < 16 << 10 else { throw SudokuError.violation("httpmask: header line too long") }
+            try await fill()
+        }
+    }
+
+    func take(_ max: Int) async throws -> Data {
+        if position == buffer.endIndex { try await fill() }
+        let n = min(max, buffer.endIndex - position)
+        defer { position += n }
+        return position == buffer.startIndex && n == buffer.count ? buffer : buffer[position..<(position + n)]
+    }
+}
+
+nonisolated final class SudokuH1Response: SudokuHTTPResponse, @unchecked Sendable {
+    enum Body {
+        case length(Int)
+        case chunk(Int)
+        case chunkEnd
+        case eof
+        case done
+    }
+    private let c: SudokuH1Connection
+    private let owner: SudokuHTTP
+    private let keep: Bool
+    private var body: Body
+    private let settled = Atomic<Bool>(false)
+
+    init(_ c: SudokuH1Connection, _ owner: SudokuHTTP, _ body: Body, keep: Bool) {
+        self.c = c
+        self.owner = owner
+        self.body = body
+        self.keep = keep
+        if case .length(0) = body { finish() }
+    }
+
+    func read() async throws -> Data? {
+        while true {
+            switch body {
+            case .done, .length(0):
+                finish()
+                return nil
+            case .length(let n):
+                let d = try await c.take(n)
+                body = .length(n - d.count)
+                return d
+            case .chunk(0):
+                let size = try await c.line()
+                guard let n = Int(size.prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces), radix: 16), n >= 0 else {
+                    throw SudokuError.violation("httpmask: bad chunk")
+                }
+                if n == 0 {
+                    while try await !c.line().isEmpty {}
+                    body = .done
+                } else {
+                    body = .chunk(n)
+                }
+            case .chunk(let n):
+                let d = try await c.take(n)
+                body = d.count == n ? .chunkEnd : .chunk(n - d.count)
+                return d
+            case .chunkEnd:
+                guard try await c.line().isEmpty else { throw SudokuError.violation("httpmask: bad chunk") }
+                body = .chunk(0)
+            case .eof:
+                do { return try await c.take(.max) } catch AnywhereError.proxy(.sudoku, .connectionClosed) {
+                    body = .done
+                }
+            }
+        }
+    }
+
+    private func finish() {
+        body = .done
+        guard !settled.exchange(true, ordering: .relaxed) else { return }
+        if keep { owner.release(c) } else { c.connection.cancel() }
+    }
+
+    func close() {
+        guard !settled.exchange(true, ordering: .relaxed) else { return }
+        c.connection.cancel()
     }
 }

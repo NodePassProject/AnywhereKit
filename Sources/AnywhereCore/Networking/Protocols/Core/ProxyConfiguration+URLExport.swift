@@ -187,28 +187,29 @@ extension ProxyConfiguration {
     
     private func toSudokuURLString() -> String {
         guard case .sudoku(let configuration) = outbound else { return "sudoku://" }
-        var payload: [String: Any] = [
-            "h": serverAddress,
-            "p": Int(serverPort),
-            "k": configuration.key,
-            "a": configuration.asciiMode.shortLinkToken,
-            "e": configuration.aeadMethod.rawValue,
-            "x": !configuration.enablePureDownlink
-        ]
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedName.isEmpty { payload["n"] = trimmedName }
-        if !configuration.customTables.isEmpty { payload["ts"] = configuration.customTables }
-        if configuration.httpMask.disable { payload["hd"] = true }
-        if configuration.httpMask.mode != .legacy { payload["hm"] = configuration.httpMask.mode.rawValue }
-        if configuration.httpMask.tls { payload["ht"] = true }
-        if !configuration.httpMask.host.isEmpty { payload["hh"] = configuration.httpMask.host }
-        if configuration.multiplex != .off { payload["hx"] = configuration.multiplex.rawValue }
-        if !configuration.httpMask.pathRoot.isEmpty { payload["hy"] = configuration.httpMask.pathRoot }
-
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
-            return "sudoku://"
+        let usernameCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~:"))
+        let encodedKey = configuration.key.addingPercentEncoding(withAllowedCharacters: usernameCharacters) ?? ""
+        let fragment = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name
+        var parameters: [String] = []
+        if configuration.asciiMode == .preferEntropy {
+            parameters.append("\(sudokuEntropyParameter)=true")
         }
-        return "sudoku://\(data.base64URLEncodedString())"
+        if configuration.paddingRate > 0 {
+            parameters.append("padding-rate=\(configuration.paddingRate)")
+        }
+        let httpMask = configuration.httpMask
+        if !httpMask.disable {
+            var payload: [String: Any] = ["enable": true]
+            if httpMask.tls || !httpMask.host.isEmpty {
+                let host = httpMask.host.isEmpty ? "\(bracketedServerAddress):\(serverPort)" : httpMask.host
+                payload["host"] = (httpMask.tls ? "https://" : "http://") + host
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]) {
+                parameters.append("\(sudokuMaskParameter)=\(encodedQueryValue(String(decoding: data, as: UTF8.self)))")
+            }
+        }
+        let query = parameters.isEmpty ? "" : "?\(parameters.joined(separator: "&"))"
+        return "sudoku://\(encodedKey)@\(bracketedServerAddress):\(serverPort)\(query)#\(fragment)"
     }
 
     private func toTrojanURLString() -> String {

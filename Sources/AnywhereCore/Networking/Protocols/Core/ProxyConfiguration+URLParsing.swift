@@ -253,72 +253,33 @@ nonisolated extension ProxyConfiguration {
     }
     
     private static func parseSudoku(url: String) throws -> ProxyConfiguration {
-        let encoded = String(url.dropFirst("sudoku://".count))
-        guard let payload = Data(base64URLEncoded: encoded),
-              let json = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
-            throw AnywhereError.parse(.invalidURL("Invalid Sudoku short link payload"))
+        let body = try splitLinkBody(url, scheme: "sudoku://", label: "sudoku")
+        let parameters = body.parameters
+
+        let key = body.userInfo.removingPercentEncoding ?? body.userInfo
+        guard key.split(separator: ":").count == 2 else {
+            throw AnywhereError.parse(.invalidURL("Sudoku key must be SERVER-KEY:PRIVATE-KEY"))
         }
 
-        guard let host = json["h"] as? String,
-              let portValue = json["p"],
-              let key = json["k"] as? String,
-              !host.isEmpty,
-              !key.isEmpty else {
-            throw AnywhereError.parse(.invalidURL("Sudoku short link is missing required fields"))
+        var httpMask = SudokuHTTPMaskConfiguration()
+        if let raw = parameters[sudokuMaskParameter],
+           let json = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+           (json["enable"] as? Bool) == true {
+            httpMask = SudokuHTTPMaskConfiguration(url: (json["host"] as? String) ?? "")
         }
-
-        let portInt: Int
-        if let number = portValue as? NSNumber {
-            portInt = number.intValue
-        } else {
-            portInt = Int("\(portValue)") ?? 0
-        }
-        guard let port = UInt16(exactly: portInt), port > 0 else {
-            throw AnywhereError.parse(.invalidURL("Invalid Sudoku short link port"))
-        }
-
-        let aead = SudokuAEADMethod(rawValue: (json["e"] as? String) ?? SudokuAEADMethod.none.rawValue) ?? .none
-        let asciiMode = SudokuASCIIMode(normalized: (json["a"] as? String) ?? SudokuASCIIMode.preferEntropy.shortLinkToken) ?? .preferEntropy
-        let name = (json["n"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayName = name.flatMap { $0.isEmpty ? nil : $0 } ?? host
-        let legacyCustomTable = (
-            (json["t"] as? String)
-                ?? (json["table"] as? String)
-                ?? (json["custom_table"] as? String)
-                ?? ""
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawCustomTables = json["ts"] as? [String]
-        let customTables = SudokuConfiguration.normalizeCustomTables(
-            rawCustomTables ?? [],
-            legacy: legacyCustomTable,
-            legacyFallback: true
-        )
-        let enablePureDownlink = !((json["x"] as? Bool) ?? false)
-        let httpMask = SudokuHTTPMaskConfiguration(
-            disable: (json["hd"] as? Bool) ?? false,
-            mode: SudokuHTTPMaskMode(rawValue: (json["hm"] as? String) ?? SudokuHTTPMaskMode.legacy.rawValue) ?? .legacy,
-            tls: (json["ht"] as? Bool) ?? false,
-            host: (json["hh"] as? String) ?? "",
-            pathRoot: (json["hy"] as? String) ?? ""
-        )
-
-        let config = SudokuConfiguration(
-            key: key,
-            aeadMethod: aead,
-            paddingMin: 5,
-            paddingMax: 15,
-            asciiMode: asciiMode,
-            customTables: customTables,
-            enablePureDownlink: enablePureDownlink,
-            multiplex: SudokuMultiplex(normalized: (json["hx"] as? String) ?? ""),
-            httpMask: httpMask
-        )
 
         return ProxyConfiguration(
-            name: displayName,
-            serverAddress: host,
-            serverPort: port,
-            outbound: .sudoku(config)
+            name: body.fragment ?? "Untitled",
+            serverAddress: body.host,
+            serverPort: body.port,
+            outbound: .sudoku(
+                SudokuConfiguration(
+                    key: key,
+                    asciiMode: parameters[sudokuEntropyParameter] == "true" ? .preferEntropy : .preferASCII,
+                    paddingRate: parameters["padding-rate"].flatMap { Double($0) } ?? 0,
+                    httpMask: httpMask
+                )
+            )
         )
     }
     

@@ -2,414 +2,637 @@
 //  SudokuMux.swift
 //  Anywhere
 //
-//  Created by saba-futai on 10/18/26.
+//  Created by saba-futai on 12/15/26.
 //
 
 import Foundation
-import Darwin
 import Synchronization
 
-nonisolated private let sudokuLogger = AnywhereLogger(category: "SudokuProxyConnection")
-nonisolated private let sudokuMuxMaxQueueBytes = 4 * 1024 * 1024
+nonisolated enum SudokuMux {
+    static let data: UInt8 = 0x00, open: UInt8 = 0x01, fin: UInt8 = 0x02, reset: UInt8 = 0x03
+    static let window: UInt8 = 0x04, datagram: UInt8 = 0x05, ping: UInt8 = 0x06, pong: UInt8 = 0x07
 
-package nonisolated enum SudokuAddress {
-    package static func encode(host: String, port: UInt16) throws -> Data {
-        var out = Data()
-        var ipv4 = in_addr()
-        var ipv6 = in6_addr()
-        if host.withCString({ inet_pton(AF_INET, $0, &ipv4) }) == 1 {
-            out.append(0x01)
-            withUnsafeBytes(of: ipv4.s_addr) { out.append(contentsOf: $0) }
-        } else if host.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1 {
-            out.append(0x04)
-            withUnsafeBytes(of: ipv6) { out.append(contentsOf: $0) }
-        } else {
-            let bytes = Array(host.utf8)
-            guard bytes.count <= 255 else { throw AnywhereError.proxy(.sudoku, .invalidConfiguration(detail: "domain too long")) }
-            out.append(0x03)
-            out.append(UInt8(bytes.count))
-            out.append(contentsOf: bytes)
-        }
-        out.append(UInt8(port >> 8))
-        out.append(UInt8(port & 0xff))
-        return out
+    static let kindStream: UInt8 = 0x00
+    static let kindDatagram: UInt8 = 0x01
+
+    static let maxPayload = 16 << 10
+    static let initialWindow = 256 << 10
+    static let maxWindow = 16 << 20
+    static let batchSize = 64 << 10
+    static let datagramQueue = 64 << 10
+    static let maxUrgent = 1 << 20
+    static let datagramBacklog = 128
+
+    static let second: Int64 = 1_000_000_000
+    static let minimumTick = 10 * second
+    static let probeAfter = 10 * second
+    static let silentPing = 120 * second
+    static let pongTimeout = 30 * second
+    static let retireAfter = 60 * second
+
+    static let streamReset = SudokuError.violation("sudoku mux: stream reset")
+    static let violation = SudokuError.violation("sudoku mux: protocol violation")
+    static let silent = SudokuError.violation("sudoku mux: no reply from the server")
+
+    static func now() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) }
+
+    static func appendFrame(_ b: inout Data, _ type: UInt8, _ id: UInt32, _ p: Data = Data()) {
+        let h = (type, UInt8(truncatingIfNeeded: id >> 24), UInt8(truncatingIfNeeded: id >> 16),
+                 UInt8(truncatingIfNeeded: id >> 8), UInt8(truncatingIfNeeded: id),
+                 UInt8(truncatingIfNeeded: p.count >> 8), UInt8(truncatingIfNeeded: p.count))
+        withUnsafeBytes(of: h) { b.append(contentsOf: $0) }
+        b.append(p)
+    }
+
+    static func uint32(_ v: Int) -> Data {
+        Data([UInt8(truncatingIfNeeded: v >> 24), UInt8(truncatingIfNeeded: v >> 16),
+              UInt8(truncatingIfNeeded: v >> 8), UInt8(truncatingIfNeeded: v)])
+    }
+
+    static func bigEndian<T: FixedWidthInteger>(_ b: Data, _ at: Data.Index, as: T.Type) -> T {
+        var v: T = 0
+        for i in 0..<MemoryLayout<T>.size { v = v << 8 | T(b[at + i]) }
+        return v
     }
 }
 
-package nonisolated final class SudokuMuxClient: Multiplexer, Sendable {
-    private static let keepaliveInterval: TimeInterval = 15
-    private let record: SudokuRecordStream
-    private let factory: SudokuConnectionFactory?
-    private let usesHTTPMaskControlFrames: Bool
-    
-    private let onClose: (@Sendable (SudokuMuxClient) -> Void)?
-
-    private struct State: PhaseHolding {
-        var streams: [UInt32: SudokuMuxStream] = [:]
-        var nextStreamID: UInt32 = 0
-        var lastWrite: ContinuousClock.Instant = ContinuousClock.now
-        var lastPong: ContinuousClock.Instant = ContinuousClock.now
-        var phase: SudokuLifecycle = .open
-        var runTask: Task<Void, Never>?
-        var keepalive: DeadlineToken?
+nonisolated final class SudokuSignal: Sendable {
+    private struct State {
+        var pending = false
+        var waiter: CheckedContinuation<Void, Never>?
     }
     private let state = Mutex(State())
 
-    package var isClosed: Bool {
-        state.withLock { $0.phase == .closed }
-    }
-    
-    package var activeStreamCount: Int {
-        state.withLock { $0.streams.count }
-    }
-
-    package init(
-        record: SudokuRecordStream,
-        factory: SudokuConnectionFactory? = nil,
-        usesHTTPMaskControlFrames: Bool = false,
-        onClose: (@Sendable (SudokuMuxClient) -> Void)? = nil
-    ) {
-        self.record = record
-        self.factory = factory
-        self.usesHTTPMaskControlFrames = usesHTTPMaskControlFrames
-        self.onClose = onClose
-        let task = Task { await self.readerLoop() }
-        state.withLock { $0.runTask = task }
-        armKeepalive()
-    }
-
-    private func armKeepalive() {
-        state.withLock { state in
-            guard state.phase == .open else { return }
-            state.keepalive?.cancel()
-            state.keepalive = TickScheduler.shared.schedule(
-                in: .seconds(Self.keepaliveInterval),
-                precision: .relaxed
-            ) { [weak self] in
-                guard let self else { return }
-                self.sendKeepaliveIfIdle()
-                self.armKeepalive()
+    func notify() {
+        state.withLock { s -> CheckedContinuation<Void, Never>? in
+            guard let w = s.waiter else {
+                s.pending = true
+                return nil
             }
-        }
+            s.waiter = nil
+            return w
+        }?.resume()
     }
 
-    package func dialTCP(host: String, port: UInt16) async throws -> SudokuMuxStream {
-        let stream = SudokuMuxStream(client: self, id: allocateStreamID())
-        let closed = state.withLock { state -> Bool in
-            if state.phase == .closed { return true }
-            state.streams[stream.id] = stream
-            return false
+    func wait() async {
+        await withCheckedContinuation { c in
+            let now = state.withLock { s -> Bool in
+                if s.pending {
+                    s.pending = false
+                    return true
+                }
+                s.waiter = c
+                return false
+            }
+            if now { c.resume() }
         }
-        if closed { throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil)) }
-        do {
-            try await sendFrame(type: 0x01, streamID: stream.id, payload: SudokuAddress.encode(host: host, port: port))
-        } catch {
-            state.withLock { _ = $0.streams.removeValue(forKey: stream.id) }
-            stream.markClosed(discardQueuedData: true, error: error)
-            throw error
+    }
+}
+
+// MARK: - Session
+
+nonisolated final class SudokuMuxSession: Sendable {
+    private let connection: SudokuConnection
+
+    private struct State {
+        var streams: [UInt32: SudokuMuxStream] = [:]
+        var nextID: UInt32 = 1
+        var error: Error?
+        var retired = false
+        var empty: Int64
+    }
+    private let state: Mutex<State>
+
+    private struct Writer {
+        var urgent = Data()
+        var ready: [SudokuMuxStream] = []
+        var queued: Set<UInt32> = []
+    }
+    private let writer = Mutex(Writer())
+    private let wake = SudokuSignal()
+
+    private let done = Atomic<Bool>(false)
+    let rtt = Atomic<Int64>(0)
+    private let lastReceived: Atomic<Int64>
+    private let pinged = Atomic<Int64>(0)
+    private let busy = Atomic<Bool>(false)
+    private let closing = Atomic<Int64>(0)
+    private let keepalive = Mutex<Task<Void, Never>?>(nil)
+
+    init(connection: SudokuConnection) {
+        self.connection = connection
+        let now = SudokuMux.now()
+        state = Mutex(State(empty: now))
+        lastReceived = Atomic(now)
+        Task { await self.readLoop() }
+        Task { await self.writeLoop() }
+        keepalive.withLock { $0 = Task { await self.keepaliveLoop() } }
+    }
+
+    var isDone: Bool { done.load(ordering: .acquiring) }
+
+    func open(kind: UInt8, address: Data) throws -> SudokuMuxStream {
+        let now = SudokuMux.now()
+        let (stream, end) = state.withLock { s -> (SudokuMuxStream?, Bool) in
+            if s.error != nil || retire(&s, now) { return (nil, s.error == nil && s.streams.isEmpty) }
+            let opened = SudokuMuxStream(session: self, id: s.nextID, now: now)
+            s.streams[s.nextID] = opened
+            s.nextID += 2
+            return (opened, false)
         }
+        guard let stream else {
+            if end { self.end() }
+            throw SudokuError.closed
+        }
+        var p = Data([kind])
+        p.append(address)
+        control(SudokuMux.open, stream.id, p)
         return stream
     }
 
-    package func sendFrame(type: UInt8, streamID: UInt32, payload: Data) async throws {
-        guard payload.count <= 256 * 1024 else { throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "mux frame too large")) }
-        let isClosed = state.withLock { $0.phase == .closed }
-        guard !isClosed else { throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil)) }
-        var header = Data([type])
-        var sid = streamID.bigEndian
-        var length = UInt32(payload.count).bigEndian
-        header.append(Data(bytes: &sid, count: 4))
-        header.append(Data(bytes: &length, count: 4))
+    func close() { fail(SudokuError.closed) }
+
+    private func fail(_ error: Error) {
+        let streams = state.withLock { s -> [SudokuMuxStream]? in
+            guard s.error == nil else { return nil }
+            s.error = error
+            defer { s.streams.removeAll() }
+            return Array(s.streams.values)
+        }
+        guard let streams else { return }
+        done.store(true, ordering: .releasing)
+        connection.close()
+        wake.notify()
+        keepalive.withLock { $0?.cancel() }
+        for stream in streams { stream.end(error) }
+    }
+
+    func remove(_ id: UInt32) {
+        let end = state.withLock { s -> Bool in
+            s.streams[id] = nil
+            if s.streams.isEmpty { s.empty = SudokuMux.now() }
+            return s.retired && s.streams.isEmpty
+        }
+        if end { self.end() }
+    }
+
+    private func retire(_ s: inout State, _ now: Int64) -> Bool {
+        if !s.retired && (now - lastReceived.load(ordering: .relaxed) > SudokuMux.retireAfter ||
+                          s.streams.isEmpty && now - s.empty > SudokuMux.retireAfter) {
+            s.retired = true
+        }
+        return s.retired
+    }
+
+    private func end() {
+        let now = SudokuMux.now()
+        if closing.compareExchange(expected: 0, desired: now, ordering: .relaxed).exchanged {
+            sendPing(now)
+        }
+    }
+
+    // MARK: Writing
+
+    func control(_ type: UInt8, _ id: UInt32, _ p: Data = Data()) {
+        guard !isDone else { return }
+        let abusive = writer.withLock { w -> Bool in
+            SudokuMux.appendFrame(&w.urgent, type, id, p)
+            return w.urgent.count > SudokuMux.maxUrgent
+        }
+        if abusive { fail(SudokuMux.violation) }
+        wake.notify()
+    }
+
+    func datagram(_ id: UInt32, _ p: Data) {
+        guard !isDone else { return }
+        writer.withLock { w in
+            if w.urgent.count < SudokuMux.datagramQueue { SudokuMux.appendFrame(&w.urgent, SudokuMux.datagram, id, p) }
+        }
+        wake.notify()
+    }
+
+    func schedule(_ stream: SudokuMuxStream) {
+        writer.withLock { w in
+            if w.queued.insert(stream.id).inserted { w.ready.append(stream) }
+        }
+        wake.notify()
+    }
+
+    private func batch() -> Data {
+        writer.withLock { w in
+            var b = w.urgent
+            w.urgent = Data()
+            let end = b.count + SudokuMux.batchSize
+            if !w.ready.isEmpty { b.reserveCapacity(end + SudokuMux.maxPayload + 7) }
+            while b.count < end, !w.ready.isEmpty {
+                let stream = w.ready.removeFirst()
+                if stream.take(&b) {
+                    w.ready.append(stream)
+                } else {
+                    w.queued.remove(stream.id)
+                }
+            }
+            return b
+        }
+    }
+
+    private func writeLoop() async {
+        while true {
+            await wake.wait()
+            if isDone { return }
+            probe()
+            while true {
+                let b = batch()
+                if b.isEmpty { break }
+                do {
+                    try await connection.write(b)
+                } catch {
+                    fail(error)
+                    return
+                }
+            }
+        }
+    }
+
+    // MARK: Reading
+
+    private func readLoop() async {
+        var buffer = Data()
         do {
-            try await record.sendBuffers([header, payload])
-            state.withLock { $0.lastWrite = ContinuousClock.now }
-        } catch is CancellationError {
-            throw CancellationError()
+            while true {
+                let chunk = try await connection.read()
+                if buffer.isEmpty { buffer = chunk } else { buffer.append(chunk) }
+                var i = buffer.startIndex
+                while buffer.endIndex - i >= 7 {
+                    let n = Int(buffer[i + 5]) << 8 | Int(buffer[i + 6])
+                    guard n <= SudokuMux.maxPayload else { throw SudokuMux.violation }
+                    guard buffer.endIndex - i - 7 >= n else { break }
+                    lastReceived.store(SudokuMux.now(), ordering: .relaxed)
+                    try handle(buffer[i], SudokuMux.bigEndian(buffer, i + 1, as: UInt32.self), buffer[(i + 7)..<(i + 7 + n)])
+                    i += 7 + n
+                }
+                buffer = i == buffer.endIndex ? Data() : Data(buffer[i...])
+            }
         } catch {
-            close(error: error)
-            throw error
+            fail(error)
         }
     }
 
-    package func removeStream(id: UInt32) {
-        state.withLock { _ = $0.streams.removeValue(forKey: id) }
-    }
-    
-    package func close(error: Error? = nil) {
-        typealias Drained = (streams: [SudokuMuxStream], run: Task<Void, Never>?, keepalive: DeadlineToken?)
-        let drained: Drained? = state.withLock { state in
-            guard state.transition(to: .closed) else { return nil }
-            let streamsToClose = Array(state.streams.values)
-            state.streams.removeAll()
-            let run = state.runTask
-            state.runTask = nil
-            let keepalive = state.keepalive
-            state.keepalive = nil
-            return (streamsToClose, run, keepalive)
-        }
-        guard let drained else { return }
-        drained.run?.cancel()
-        drained.keepalive?.cancel()
-        for stream in drained.streams {
-            stream.markClosed(discardQueuedData: true, error: error)
-        }
-        record.close()
-        factory?.closeAll()
-        onClose?(self)
-    }
-
-    private func allocateStreamID() -> UInt32 {
-        state.withLock { state in
-            repeat { state.nextStreamID &+= 1 } while state.nextStreamID == 0
-            return state.nextStreamID
-        }
-    }
-
-    private func sendKeepaliveIfIdle() {
-        if usesHTTPMaskControlFrames {
-            let timedOut = state.withLock { state in
-                state.phase == .open && state.lastPong.duration(to: ContinuousClock.now) >= .seconds(Self.keepaliveInterval * 3)
+    private func handle(_ type: UInt8, _ id: UInt32, _ p: Data) throws {
+        if type != SudokuMux.ping && type != SudokuMux.pong { busy.store(true, ordering: .relaxed) }
+        switch type {
+        case SudokuMux.ping:
+            control(SudokuMux.pong, 0, Data(p))
+            return
+        case SudokuMux.pong:
+            if p.count == 8 {
+                let t = SudokuMux.bigEndian(p, p.startIndex, as: Int64.self)
+                if t == pinged.load(ordering: .relaxed) { sampleRTT(SudokuMux.now() - t) }
+                if t == closing.load(ordering: .relaxed) { throw SudokuError.closed }
             }
-            if timedOut {
-                close(error: AnywhereError.proxy(.sudoku, .connectionClosed(detail: "mux keepalive timeout")))
-                return
-            }
-            Task { [weak self] in try? await self?.sendFrame(type: 0x05, streamID: 0, payload: Data()) }
+            return
+        case SudokuMux.open:
+            throw SudokuMux.violation
+        case 0x80...:
+            return
+        case (SudokuMux.pong + 1)...:
+            throw SudokuMux.violation
+        default:
+            break
+        }
+        guard let stream = state.withLock({ $0.streams[id] }) else { return }
+        switch type {
+        case SudokuMux.data:
+            try stream.receive(p)
+        case SudokuMux.fin:
+            stream.receiveFin()
+        case SudokuMux.reset:
+            stream.abort()
+        case SudokuMux.window:
+            guard p.count == 4 else { throw SudokuMux.violation }
+            stream.addCredit(Int(SudokuMux.bigEndian(p, p.startIndex, as: UInt32.self)))
+        default:
+            stream.receiveDatagram(p)
+        }
+    }
+
+    private func sampleRTT(_ d: Int64) {
+        let d = max(d, 1)
+        let old = rtt.load(ordering: .relaxed)
+        rtt.store(old == 0 ? d : (7 * old + d) / 8, ordering: .relaxed)
+    }
+
+    // MARK: Liveness
+
+    private func keepaliveLoop() async {
+        while !isDone {
+            try? await Task.sleep(nanoseconds: UInt64(SudokuMux.minimumTick + Int64.random(in: 0..<SudokuMux.minimumTick)))
+            if isDone || Task.isCancelled { return }
+            check(SudokuMux.now())
+        }
+    }
+
+    private func check(_ now: Int64) {
+        let received = lastReceived.load(ordering: .relaxed), last = pinged.load(ordering: .relaxed)
+        if last > received && now - last > SudokuMux.pongTimeout {
+            fail(SudokuMux.silent)
             return
         }
-        let shouldSend = state.withLock { state in
-            state.phase == .open && state.lastWrite.duration(to: ContinuousClock.now) >= .seconds(Self.keepaliveInterval)
+        if busy.exchange(false, ordering: .relaxed) || now - received > SudokuMux.silentPing {
+            ping(now)
         }
-        if shouldSend {
-            Task { [weak self] in try? await self?.sendFrame(type: 0x02, streamID: 0, payload: Data()) }
+        let end = state.withLock { s in s.error == nil && retire(&s, now) && s.streams.isEmpty }
+        if end { self.end() }
+    }
+
+    private func probe() {
+        let now = SudokuMux.now()
+        if pinged.load(ordering: .relaxed) == 0 || now - lastReceived.load(ordering: .relaxed) > SudokuMux.probeAfter {
+            ping(now)
         }
     }
 
-    private func readerLoop() async {
-        while true {
-            do {
-                let header = try await record.readExact(9)
-                let type = header.uint8(at: 0)
-                let streamID = header.uint32BE(at: 1)
-                let length = Int(header.uint32BE(at: 5))
-                guard length <= 256 * 1024 else { throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "mux frame too large")) }
-                let payload = try await record.readExact(length)
-                let stream = state.withLock { $0.streams[streamID] }
-                switch type {
-                case 0x05:
-                    guard streamID == 0, payload.isEmpty else {
-                        throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "invalid mux ping frame"))
-                    }
-                    Task { [weak self] in try? await self?.sendFrame(type: 0x06, streamID: 0, payload: Data()) }
-                case 0x06:
-                    guard streamID == 0, payload.isEmpty else {
-                        throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "invalid mux pong frame"))
-                    }
-                    state.withLock { $0.lastPong = ContinuousClock.now }
-                case 0x02:
-                    guard let stream, !payload.isEmpty else { continue }
-                    if case .overflow = stream.enqueue(payload) {
-                        let error = AnywhereError.proxy(.sudoku, .connectionClosed(detail: "mux receive queue full"))
-                        sudokuLogger.warning(.sudoku, "Mux receive queue full")
-                        stream.markClosed(discardQueuedData: true, error: error)
-                        removeStream(id: streamID)
-                        Task { [weak self] in
-                            try? await self?.sendFrame(type: 0x04, streamID: streamID, payload: Data("receive queue full".utf8))
-                            try? await self?.sendFrame(type: 0x03, streamID: streamID, payload: Data())
-                        }
-                    }
-                case 0x03:
-                    if stream?.markRemoteWriteClosed() == true {
-                        removeStream(id: streamID)
-                    }
-                case 0x04:
-                    let rawMessage = String(data: payload, encoding: .utf8)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let message = rawMessage.isEmpty ? "mux stream reset" : rawMessage
-                    stream?.markClosed(
-                        discardQueuedData: true,
-                        error: AnywhereError.proxy(.sudoku, .connectionClosed(detail: message))
-                    )
-                    removeStream(id: streamID)
-                default: throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "bad mux frame"))
-                }
-            } catch AnywhereError.proxy(.sudoku, .connectionClosed(nil)) {
-                close()
-                return
-            } catch {
-                let wasClosed = state.withLock { $0.phase == .closed }
-                if !wasClosed {
-                    sudokuLogger.report(.sudoku, "Mux read failed", error: error)
-                }
-                close(error: error)
-                return
-            }
-        }
+    private func ping(_ now: Int64) {
+        if pinged.load(ordering: .relaxed) <= lastReceived.load(ordering: .relaxed) { sendPing(now) }
+    }
+
+    private func sendPing(_ now: Int64) {
+        pinged.store(now, ordering: .relaxed)
+        var p = SudokuMux.uint32(Int(now >> 32))
+        p.append(SudokuMux.uint32(Int(now & 0xffff_ffff)))
+        control(SudokuMux.ping, 0, p)
     }
 }
 
-package nonisolated final class SudokuMuxStream: Sendable {
-    package enum EnqueueResult {
-        case accepted
-        case ignored
-        case overflow
+// MARK: - Stream
+
+nonisolated final class SudokuMuxStream: Sendable {
+    let id: UInt32
+    private let session: SudokuMuxSession
+
+    private struct State {
+        var buffer = Data()
+        var unacked = 0
+        var window = SudokuMux.initialWindow
+        var epoch: Int64
+        var credit = SudokuMux.initialWindow
+        var out = Data()
+        var taken = 0
+        var readError: Error?
+        var writeError: Error?
+        var finSent = false
+        var finReceived = false
+        var closed = false
+        var datagrams: [Data] = []
+
+        mutating func end(_ error: Error) {
+            if readError == nil && !finReceived { readError = error }
+            if writeError == nil { writeError = error }
+            out = Data()
+        }
+    }
+    private let state: Mutex<State>
+    private let readable = SudokuSignal()
+    private let writable = SudokuSignal()
+
+    fileprivate init(session: SudokuMuxSession, id: UInt32, now: Int64) {
+        self.session = session
+        self.id = id
+        state = Mutex(State(epoch: now))
     }
 
-    package let id: UInt32
-    private struct WeakClient { weak var value: SudokuMuxClient? }
-    private let clientBox: Mutex<WeakClient>
-    private let sendChain = SerialSender()
-    
-    private func chainedSend(_ body: @escaping @Sendable () async throws -> Void) async throws {
-        try await sendChain.run(body)
+    func read() async throws -> Data? {
+        while true {
+            let (data, increment) = try state.withLock { s -> (Data?, Int) in
+                if !s.buffer.isEmpty {
+                    let d = s.buffer
+                    s.buffer = Data()
+                    return (d, consumed(&s, d.count))
+                }
+                if let e = s.readError { throw e }
+                return (s.finReceived ? Data() : nil, 0)
+            }
+            if increment > 0 { session.control(SudokuMux.window, id, SudokuMux.uint32(increment)) }
+            if let data { return data.isEmpty ? nil : data }
+            await readable.wait()
+        }
     }
 
-    private enum Phase: PhaseTransitionable {
-        case open
-        case remoteWriteClosed
-        case closed
+    private func consumed(_ s: inout State, _ n: Int) -> Int {
+        s.unacked += n
+        guard s.unacked >= s.window / 4 else { return 0 }
+        var increment = s.unacked
+        s.unacked = 0
+        let now = SudokuMux.now()
+        if s.window < SudokuMux.maxWindow && Double(now - s.epoch) * Double(s.window) < Double(increment) * 2 * Double(session.rtt.load(ordering: .relaxed)) {
+            increment += s.window
+            s.window *= 2
+        }
+        s.epoch = now
+        return increment
+    }
 
-        static func canTransition(from old: Phase, to new: Phase) -> Bool {
-            switch (old, new) {
-            case (.open, .remoteWriteClosed):
-                return true
-            case (_, .closed):
-                return old != .closed
-            default:
+    func write(_ data: Data) async throws {
+        guard !data.isEmpty else { return }
+        let ready = try state.withLock { s -> Bool in
+            if let e = s.writeError { throw e }
+            s.out = data
+            s.taken = 0
+            return s.credit > 0
+        }
+        if ready { session.schedule(self) }
+        while true {
+            await writable.wait()
+            let finished = try state.withLock { s -> Bool in
+                if let e = s.writeError {
+                    s.out = Data()
+                    throw e
+                }
+                return s.out.isEmpty
+            }
+            if finished { return }
+        }
+    }
+
+    fileprivate func take(_ b: inout Data) -> Bool {
+        state.withLock { s in
+            let n = min(s.out.count - s.taken, s.credit, SudokuMux.maxPayload)
+            guard n > 0 else { return false }
+            let start = s.out.startIndex + s.taken
+            SudokuMux.appendFrame(&b, SudokuMux.data, id, s.out[start..<(start + n)])
+            s.taken += n
+            s.credit -= n
+            if s.taken == s.out.count {
+                s.out = Data()
+                writable.notify()
                 return false
             }
+            return s.credit > 0
         }
-
-        var isClosed: Bool { self == .closed }
-        var readsFinished: Bool { self != .open }
     }
 
-    private struct State: PhaseHolding {
-        var phase: Phase = .open
+    func closeWrite() {
+        let done = state.withLock { s -> Bool? in
+            guard s.writeError == nil else { return nil }
+            s.writeError = SudokuError.closed
+            s.finSent = true
+            return s.finReceived
+        }
+        guard let done else { return }
+        session.control(SudokuMux.fin, id)
+        if done { session.remove(id) }
+    }
 
-        var queue = SudokuDataQueue()
-        var terminalError: Error?
-        var receiveWaiter: AsyncStream<Void>.Continuation?
+    func close() {
+        let frame = state.withLock { s -> UInt8?? in
+            guard !s.closed else { return nil }
+            s.closed = true
+            let graceful = s.finReceived, finSent = s.finSent
+            s.end(SudokuError.closed)
+            s.buffer = Data()
+            s.datagrams = []
+            return !graceful ? SudokuMux.reset : !finSent ? SudokuMux.fin : .some(nil)
+        }
+        guard let frame else { return }
+        readable.notify()
+        writable.notify()
+        if let frame { session.control(frame, id) }
+        session.remove(id)
+    }
+
+    func end(_ error: Error) {
+        state.withLock { $0.end(error) }
+        readable.notify()
+        writable.notify()
+    }
+
+    fileprivate func receive(_ p: Data) throws {
+        try state.withLock { s in
+            if s.closed { return }
+            if s.finReceived || s.buffer.count + p.count > s.window { throw SudokuMux.violation }
+            s.buffer.append(p)
+        }
+        readable.notify()
+    }
+
+    fileprivate func receiveFin() {
+        let done = state.withLock { s -> Bool in
+            s.finReceived = true
+            return s.finSent
+        }
+        readable.notify()
+        if done { session.remove(id) }
+    }
+
+    fileprivate func addCredit(_ n: Int) {
+        let pending = state.withLock { s -> Bool in
+            s.credit += n
+            return s.out.count > s.taken
+        }
+        if pending { session.schedule(self) }
+    }
+
+    fileprivate func abort() {
+        end(SudokuMux.streamReset)
+        session.remove(id)
+    }
+
+    fileprivate func receiveDatagram(_ p: Data) {
+        let queued = state.withLock { s -> Bool in
+            guard !s.closed, s.datagrams.count < SudokuMux.datagramBacklog else { return false }
+            s.datagrams.append(Data(p))
+            return true
+        }
+        if queued { readable.notify() }
+    }
+
+    func readDatagram() async throws -> Data? {
+        while true {
+            let d = try state.withLock { s -> Data?? in
+                if !s.datagrams.isEmpty { return s.datagrams.removeFirst() }
+                if let e = s.readError { throw e }
+                return s.finReceived ? .some(nil) : nil
+            }
+            if let d { return d }
+            await readable.wait()
+        }
+    }
+
+    func writeDatagram(_ p: Data) throws {
+        guard p.count <= SudokuMux.maxPayload else { throw SudokuError.violation("sudoku mux: datagram too large") }
+        if let e = state.withLock({ $0.writeError }) { throw e }
+        session.datagram(id, p)
+    }
+}
+
+// MARK: - Pool
+
+nonisolated final class SudokuMuxPool: Sendable {
+    private let dial: @Sendable () async throws -> SudokuConnection
+    private let slots = [SudokuMuxSlot(), SudokuMuxSlot()]
+    private let next = Atomic<Int>(0)
+
+    init(dial: @escaping @Sendable () async throws -> SudokuConnection) {
+        self.dial = dial
+    }
+
+    func open(kind: UInt8, address: Data) async throws -> SudokuMuxStream {
+        let slot = slots[next.add(1, ordering: .relaxed).newValue % slots.count]
+        let dial: @Sendable () async throws -> SudokuMuxSession = { [dial] in SudokuMuxSession(connection: try await dial()) }
+        let session = try await slot.get(replacing: nil, dial)
+        do {
+            return try session.open(kind: kind, address: address)
+        } catch {
+            return try await slot.get(replacing: session, dial).open(kind: kind, address: address)
+        }
+    }
+
+    func closeAll() {
+        for slot in slots { slot.close() }
+    }
+}
+
+nonisolated final class SudokuMuxSlot: Sendable {
+    private struct State {
+        var value: SudokuMuxSession?
+        var dialing: Task<SudokuMuxSession, Error>?
+        var closed = false
     }
     private let state = Mutex(State())
-    
-    private func wakeReceiveWaiterLocked(_ state: inout State) {
-        state.receiveWaiter?.finish()
-        state.receiveWaiter = nil
+
+    func get(replacing old: SudokuMuxSession?, _ dial: @escaping @Sendable () async throws -> SudokuMuxSession) async throws -> SudokuMuxSession {
+        let (live, dialing) = try state.withLock { s -> (SudokuMuxSession?, Task<SudokuMuxSession, Error>?) in
+            if s.closed { throw SudokuError.closed }
+            if let current = s.value, current !== old, !current.isDone { return (current, nil) }
+            if let dialing = s.dialing { return (nil, dialing) }
+            let dialing = Task { try await dial() }
+            s.dialing = dialing
+            return (nil, dialing)
+        }
+        guard let task = dialing else { return live! }
+        let result = await task.result
+        let closed = state.withLock { s -> Bool in
+            if s.dialing == task {
+                s.dialing = nil
+                if case .success(let value) = result { s.value = value }
+            }
+            return s.closed
+        }
+        let value = try result.get()
+        if closed {
+            value.close()
+            throw SudokuError.closed
+        }
+        return value
     }
 
-    package init(client: SudokuMuxClient, id: UInt32) { self.clientBox = Mutex(WeakClient(value: client)); self.id = id }
-
-    package func send(_ data: Data) async throws {
-        if data.isEmpty { return }
-        try await chainedSend { [self] in
-            guard let client = clientBox.withLock({ $0.value }) else { throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil)) }
-            let (cannotWrite, error) = state.withLock { state in
-                (state.phase.isClosed, state.terminalError)
-            }
-            if let error { throw error }
-            guard !cannotWrite else { throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil)) }
-
-            var offset = 0
-            while offset < data.count {
-                let count = min(128 * 1024, data.count - offset)
-                try await client.sendFrame(type: 0x02, streamID: id, payload: data.rangeData(offset: offset, count: count))
-                offset += count
-            }
+    func close() {
+        let (value, dialing) = state.withLock { s in
+            s.closed = true
+            defer { s.value = nil; s.dialing = nil }
+            return (s.value, s.dialing)
         }
-    }
-    
-    package func receive(max: Int) async throws -> Data? {
-        enum Outcome { case data(Data), eof, error(Error), concurrent, wait(AsyncStream<Void>) }
-        while true {
-            let outcome: Outcome = state.withLock { state in
-                if !state.queue.isEmpty {
-                    return .data(state.queue.read(max: max))
-                }
-                if state.phase.isClosed {
-                    if let error = state.terminalError { return .error(error) }
-                    return .eof
-                }
-                if state.phase.readsFinished {
-                    return .eof
-                }
-                if state.receiveWaiter != nil {
-                    return .concurrent
-                }
-                let (stream, continuation) = AsyncStream<Void>.makeStream()
-                state.receiveWaiter = continuation
-                return .wait(stream)
-            }
-            switch outcome {
-            case .data(let out): return out
-            case .eof: return nil
-            case .error(let error): throw error
-            case .concurrent: throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "concurrent mux receive"))
-            case .wait(let stream):
-                for await _ in stream { break }
-                try Task.checkCancellation()
-            }
-        }
-    }
-
-    package func enqueue(_ data: Data) -> EnqueueResult {
-        state.withLock { state in
-            if state.phase.readsFinished {
-                return .ignored
-            }
-            guard state.queue.count + data.count <= sudokuMuxMaxQueueBytes else {
-                return .overflow
-            }
-            state.queue.append(data)
-            wakeReceiveWaiterLocked(&state)
-            return .accepted
-        }
-    }
-
-    package func close() {
-        let closedNow: Bool = state.withLock { state in
-            guard state.transition(to: .closed) else { return false }
-            state.terminalError = nil
-            state.queue.removeAll(keepingCapacity: false)
-            wakeReceiveWaiterLocked(&state)
-            return true
-        }
-        guard closedNow else { return }
-
-        if let client = clientBox.withLock({ $0.value }) {
-            Task { await self.sendCloseFrame(to: client) }
-            client.removeStream(id: id)
-        }
-    }
-
-    private func sendCloseFrame(to client: SudokuMuxClient) async {
-        try? await chainedSend { [self] in
-            try? await client.sendFrame(type: 0x03, streamID: id, payload: Data())
-        }
-    }
-
-    @discardableResult
-    package func markRemoteWriteClosed() -> Bool {
-        state.withLock { state in
-            guard state.transition(to: .remoteWriteClosed) else { return false }
-            if state.queue.isEmpty {
-                wakeReceiveWaiterLocked(&state)
-            }
-            return state.phase.isClosed
-        }
-    }
-
-    package func markClosed(discardQueuedData: Bool = false, error: Error? = nil) {
-        let closedNow: Bool = state.withLock { state in
-            guard state.transition(to: .closed) else { return false }
-            state.terminalError = error
-            if discardQueuedData {
-                state.queue.removeAll(keepingCapacity: false)
-            }
-            wakeReceiveWaiterLocked(&state)
-            return true
-        }
-        guard closedNow else { return }
-        sendChain.cancel()
+        value?.close()
+        dialing?.cancel()
     }
 }
