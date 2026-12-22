@@ -7,14 +7,14 @@
 
 import Foundation
 
-package nonisolated enum DNSMode: String, CaseIterable {
-    case `default`
+package nonisolated enum DNSMode: String, CaseIterable, Codable, Sendable {
+    case system
     case udp
     case doh
 
     package var title: String {
         switch self {
-        case .default: return String(localized: "Default", bundle: .module)
+        case .system: return String(localized: "System", bundle: .module)
         case .udp: return String(localized: "UDP", bundle: .module)
         case .doh: return String(localized: "DoH", bundle: .module)
         }
@@ -61,13 +61,11 @@ package nonisolated enum DNSUpstream: Sendable, Equatable {
 
     package init(mode: DNSMode, udpServer: String, dohURL: String) {
         switch mode {
-        case .default: self = .system
+        case .system: self = .system
         case .udp: self = Self.parseUDP(udpServer) ?? Self.defaultUDP
         case .doh: self = Self.parseDoH(dohURL) ?? Self.defaultDoH
         }
     }
-
-    package var isSystem: Bool { self == .system }
     
     package static func parseUDP(_ server: String) -> DNSUpstream? {
         let trimmed = server.trimmingCharacters(in: .whitespacesAndNewlines)

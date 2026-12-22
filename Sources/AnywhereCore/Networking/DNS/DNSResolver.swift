@@ -62,7 +62,7 @@ package nonisolated final class DNSResolver: Sendable {
 
     // MARK: - Public API
 
-    package var usesSystemUpstream: Bool { upstreamSource().isSystem }
+    package var usesSystemUpstream: Bool { upstreamSource() == .system }
 
     package func mappedAddress(for host: String, family: DNSAddressFamily = .preferIPv4) -> String? {
         hosts.addresses(for: DNSName.stripBrackets(host), family: family)?.first
@@ -125,7 +125,7 @@ package nonisolated final class DNSResolver: Sendable {
         family: DNSAddressFamily,
         upstream: DNSUpstream
     ) async -> (value: [String], ttl: TimeInterval)? {
-        if !upstream.isSystem {
+        if upstream != .system {
             let resolved = (try? await DNSUpstreamClient.resolve(host, via: upstream, family: family)) ?? []
             guard resolved.isEmpty, fallsBackToSystem else { return Self.cacheable(resolved) }
         }

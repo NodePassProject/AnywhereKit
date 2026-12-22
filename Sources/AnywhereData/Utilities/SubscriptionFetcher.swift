@@ -21,7 +21,10 @@ package nonisolated struct SubscriptionFetcher {
         package let iconDark: Data?
     }
 
-    package static func fetch(url urlString: String) async throws -> Result {
+    package static func fetch(
+        url urlString: String,
+        dnsUpstream: DNSUpstream = AWCore.getSubscriptionDNSUpstream()
+    ) async throws -> Result {
         guard let url = URL(string: urlString) else {
             throw AnywhereError.subscription(.invalidURL)
         }
@@ -37,7 +40,7 @@ package nonisolated struct SubscriptionFetcher {
         let allowInsecure = AWCore.getAllowInsecure()
         let (data, response): (Data, URLResponse)
         do {
-            if let viaUpstream = try await fetchViaConfiguredDNS(request, allowInsecure: allowInsecure) {
+            if let viaUpstream = try await fetchViaConfiguredDNS(request, upstream: dnsUpstream, allowInsecure: allowInsecure) {
                 (data, response) = viaUpstream
             } else if allowInsecure {
                 let session = URLSession(configuration: .default, delegate: InsecureSessionDelegate(), delegateQueue: nil)
@@ -133,9 +136,12 @@ package nonisolated struct SubscriptionFetcher {
 
     // MARK: - Configured DNS
     
-    private static func fetchViaConfiguredDNS(_ request: URLRequest, allowInsecure: Bool) async throws -> (Data, URLResponse)? {
-        let upstream = AWCore.getSubscriptionDNSUpstream()
-        guard !upstream.isSystem else { return nil }
+    private static func fetchViaConfiguredDNS(
+        _ request: URLRequest,
+        upstream: DNSUpstream,
+        allowInsecure: Bool
+    ) async throws -> (Data, URLResponse)? {
+        guard upstream != .system else { return nil }
 
         let result = try await ResolvedHostFetcher.fetch(request, allowInsecure: allowInsecure) { host in
             try await DNSUpstreamClient.resolve(host, via: upstream).first

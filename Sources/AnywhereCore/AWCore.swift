@@ -481,7 +481,7 @@ package nonisolated enum AWCore {
     }
     
     package static func getSubscriptionDNSMode() -> DNSMode {
-        store.string(forKey: .subscriptionDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .default
+        store.string(forKey: .subscriptionDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .system
     }
 
     package static func setSubscriptionDNSMode(_ value: DNSMode) {
@@ -533,7 +533,7 @@ package nonisolated enum AWCore {
     }
 
     package static func getProxyDNSMode() -> DNSMode {
-        store.string(forKey: .proxyDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .default
+        store.string(forKey: .proxyDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .system
     }
 
     package static func setProxyDNSMode(_ value: DNSMode) {
@@ -557,7 +557,7 @@ package nonisolated enum AWCore {
     }
 
     package static func getECHDNSMode() -> DNSMode {
-        store.string(forKey: .echDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .default
+        store.string(forKey: .echDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .system
     }
 
     package static func setECHDNSMode(_ value: DNSMode) {
@@ -581,7 +581,7 @@ package nonisolated enum AWCore {
     }
 
     package static func getLocalRequestDNSMode() -> DNSMode {
-        store.string(forKey: .localRequestDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .default
+        store.string(forKey: .localRequestDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .system
     }
 
     package static func setLocalRequestDNSMode(_ value: DNSMode) {

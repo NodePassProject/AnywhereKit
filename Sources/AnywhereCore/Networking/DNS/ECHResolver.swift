@@ -39,7 +39,7 @@ package nonisolated final class ECHResolver: Sendable {
     // MARK: - Internal
 
     private func lookup(_ host: String, upstream: DNSUpstream) async -> (payload: Data, ttl: UInt32)? {
-        if upstream.isSystem {
+        if upstream == .system {
             return await blockingBridge.queryFirstRecord(
                 host: host,
                 rrtype: DNSMessage.typeHTTPS,
