@@ -14,11 +14,15 @@ package nonisolated final class UDPSourcePort: Sendable {
     package init() {}
 
     package func bind(_ descriptor: Int32, family: Int32) -> Bool {
-        SocketAddress.setOption(descriptor, SOL_SOCKET, SO_REUSEPORT, 1)
         if family == AF_INET6 { SocketAddress.setOption(descriptor, IPPROTO_IPV6, IPV6_V6ONLY, 1) }
         return ports.withLock { ports in
-            if let port = ports[family], Self.bind(descriptor, family: family, port: port) != nil { return true }
+            if let port = ports[family] {
+                SocketAddress.setOption(descriptor, SOL_SOCKET, SO_REUSEPORT, 1)
+                if Self.bind(descriptor, family: family, port: port) != nil { return true }
+                SocketAddress.setOption(descriptor, SOL_SOCKET, SO_REUSEPORT, 0)
+            }
             guard let port = Self.bind(descriptor, family: family, port: 0) else { return false }
+            SocketAddress.setOption(descriptor, SOL_SOCKET, SO_REUSEPORT, 1)
             ports[family] = port
             return true
         }
