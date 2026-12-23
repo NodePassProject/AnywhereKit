@@ -28,12 +28,11 @@ extension TunnelStack {
     
     package static func interceptExemptDNSServers() -> Set<String> {
         let upstreams = [
-            AWCore.getSubscriptionDNSUpstream(),
             AWCore.getProxyDNSUpstream(),
             AWCore.getECHDNSUpstream(),
-            AWCore.getLocalRequestDNSUpstream(),
-            AWCore.getFallbackDNSUpstream()
-        ]
+            AWCore.getRequestDNSUpstream(),
+            AWCore.getFallbackDNSUpstream(),
+        ] + AWCore.getSubscriptionProxyDNS().values.map(\.upstream)
         var addresses: Set<String> = []
         for case .udp(let host, _) in upstreams
         where interceptedDNSServers[host] == .publicResolver {

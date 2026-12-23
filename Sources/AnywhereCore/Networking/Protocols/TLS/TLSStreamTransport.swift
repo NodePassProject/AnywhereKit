@@ -69,7 +69,7 @@ package nonisolated final class TLSStreamTransport: Sendable {
             if let tunnel {
                 connection = try await client.connect(overTunnel: tunnel)
             } else {
-                connection = try await client.connect(host: host, port: port)
+                connection = try await client.connect(host: host, port: port, resolution: .proxies(subscriptionId: nil))
             }
             let published = phase.withLock { Phase.transition(&$0, to: .ready(connection)) }
             guard published else {

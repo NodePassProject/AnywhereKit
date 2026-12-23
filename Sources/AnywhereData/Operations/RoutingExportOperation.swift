@@ -42,6 +42,16 @@ package struct RoutingExportScheduler {
 
 @MainActor
 package struct RoutingExportOperation {
+    private nonisolated struct Server: Hashable {
+        let address: String
+        let subscriptionId: UUID?
+
+        init(_ configuration: ProxyConfiguration) {
+            address = configuration.serverAddress
+            subscriptionId = configuration.subscriptionId
+        }
+    }
+
     package let snapshot: RoutingSnapshot
 
     package func run() async {
@@ -75,12 +85,12 @@ package struct RoutingExportOperation {
             }
         }
 
-        var resolvedIPsByAddress: [String: String] = [:]
+        var resolvedIPs: [Server: String] = [:]
         for configuration in resolvedTargets.values where configuration.chain?.isEmpty ?? true {
-            let address = configuration.serverAddress
-            guard !address.isEmpty, resolvedIPsByAddress[address] == nil else { continue }
-            if let ip = await DNSResolver.proxies.resolveHost(address) {
-                resolvedIPsByAddress[address] = ip
+            let server = Server(configuration)
+            guard !server.address.isEmpty, resolvedIPs[server] == nil else { continue }
+            if let ip = await DNSResolver.proxies(for: server.subscriptionId).resolveHost(server.address) {
+                resolvedIPs[server] = ip
             }
         }
 
@@ -98,9 +108,7 @@ package struct RoutingExportOperation {
                 }
                 guard let configuration = resolvedTargets[explicitId],
                       let id = UUID(uuidString: explicitId) else { return nil }
-                configurationsById[explicitId] = configuration.withResolvedIP(
-                    resolvedIPsByAddress[configuration.serverAddress]
-                )
+                configurationsById[explicitId] = configuration.withResolvedIP(resolvedIPs[Server(configuration)])
                 return (.proxy, id)
             }
             

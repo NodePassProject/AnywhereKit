@@ -42,6 +42,7 @@ package nonisolated struct HysteriaConfiguration: Hashable, Sendable {
 package nonisolated struct HysteriaRuntimeConfiguration {
     package let proxyHost: String
     package let proxyPort: UInt16
+    package let resolution: DialResolution
     package let password: String
     
     package let congestionControl: HysteriaCongestionControl
@@ -61,9 +62,10 @@ package nonisolated struct HysteriaRuntimeConfiguration {
     
     package let sni: String
 
-    package init(configuration: HysteriaConfiguration, proxyHost: String, proxyPort: UInt16) {
+    package init(configuration: HysteriaConfiguration, proxyHost: String, proxyPort: UInt16, resolution: DialResolution) {
         self.proxyHost = proxyHost
         self.proxyPort = proxyPort
+        self.resolution = resolution
         self.password = configuration.password
         self.congestionControl = configuration.congestionControl
         self.uploadMbps = configuration.uploadMbps

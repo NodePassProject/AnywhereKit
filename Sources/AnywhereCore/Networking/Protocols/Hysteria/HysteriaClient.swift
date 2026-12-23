@@ -12,6 +12,7 @@ package nonisolated final class HysteriaClient: Sendable {
     private struct Key: Hashable {
         let host: String
         let port: UInt16
+        let resolution: DialResolution
         let sni: String
         let password: String
         let chain: [ProxyConfiguration]
@@ -28,6 +29,7 @@ package nonisolated final class HysteriaClient: Sendable {
         let key = Key(
             host: configuration.proxyHost,
             port: configuration.proxyPort,
+            resolution: configuration.resolution,
             sni: configuration.sni,
             password: configuration.password,
             chain: []
@@ -65,6 +67,7 @@ package nonisolated final class HysteriaClient: Sendable {
         let key = Key(
             host: configuration.proxyHost,
             port: configuration.proxyPort,
+            resolution: configuration.resolution,
             sni: configuration.sni,
             password: configuration.password,
             chain: chain

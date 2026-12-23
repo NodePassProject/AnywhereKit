@@ -33,13 +33,13 @@ package actor RealityClient {
 
     // MARK: - Public API
     
-    package func connect(host: String, port: UInt16) async throws -> TLSRecordConnection {
+    package func connect(host: String, port: UInt16, resolution: DialResolution) async throws -> TLSRecordConnection {
         try await withHandshakeDeadline(endpoint: "\(host):\(port)") {
-            try await self.performConnect(host: host, port: port)
+            try await self.performConnect(host: host, port: port, resolution: resolution)
         }
     }
 
-    private func performConnect(host: String, port: UInt16) async throws -> TLSRecordConnection {
+    private func performConnect(host: String, port: UInt16, resolution: DialResolution) async throws -> TLSRecordConnection {
         ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
         guard let privateKey = ephemeralPrivateKey else {
             throw AnywhereError.tls(.handshakeFailed(detail: "ephemeral key unavailable"))
@@ -48,7 +48,7 @@ package actor RealityClient {
         let clientHello = try buildRealityClientHello(privateKey: privateKey)
         storedClientHello = clientHello.subdata(in: 5..<clientHello.count)
 
-        let transport = TCPTransport(host: host, port: port, resolution: .proxies)
+        let transport = TCPTransport(host: host, port: port, resolution: resolution)
         self.connection = transport
         try await transport.connect(initialData: clientHello)
 

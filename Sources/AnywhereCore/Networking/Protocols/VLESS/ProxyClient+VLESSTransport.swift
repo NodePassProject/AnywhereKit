@@ -64,7 +64,11 @@ nonisolated extension ProxyClient {
         if let tunnel = self.tunnel {
             return try await realityClient.connect(overTunnel: tunnel)
         } else {
-            return try await realityClient.connect(host: self.directDialHost, port: self.configuration.serverPort)
+            return try await realityClient.connect(
+                host: self.directDialHost,
+                port: self.configuration.serverPort,
+                resolution: self.configuration.dialResolution
+            )
         }
     }
 

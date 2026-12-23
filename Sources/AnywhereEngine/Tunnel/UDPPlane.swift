@@ -218,7 +218,7 @@ package actor UDPPlane {
         pendingResolutions[flowKey] = PendingDatagrams(datagrams: [datagram],
                                                        byteCount: datagram.payload.count)
         Task { [weak self] in
-            _ = await DNSResolver.localRequests.resolveHost(domain)
+            _ = await DNSResolver.requests.resolveHost(domain)
             await self?.resumeAfterResolution(flowKey: flowKey, source: source)
         }
         return true
@@ -961,7 +961,7 @@ package actor UDPPlane {
             var resolved = source
             var forwardsUnmatched = true
             if case .domain(let host, _) = source {
-                guard let address = DNSResolver.localRequests.uniqueCachedIP(for: host, family: isIPv6 ? .ipv6 : .ipv4),
+                guard let address = DNSResolver.requests.uniqueCachedIP(for: host, family: isIPv6 ? .ipv6 : .ipv4),
                       let target = try? NowhereProtocol.Target(host: address, port: sender.port) else { return nil }
                 resolved = target
                 forwardsUnmatched = false
@@ -1016,7 +1016,8 @@ package actor UDPPlane {
         let session = ShadowsocksUDPSession(
             mode: mode,
             serverHost: configuration.serverAddress,
-            serverPort: configuration.serverPort
+            serverPort: configuration.serverPort,
+            resolution: configuration.dialResolution
         )
         ssSessions[configuration.id] = session
         return .success(session)

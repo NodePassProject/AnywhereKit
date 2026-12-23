@@ -16,6 +16,8 @@ package struct SubscriptionOperations {
 
     @discardableResult
     package func add(_ subscription: Subscription, result: SubscriptionFetcher.Result) -> [ProxyConfiguration] {
+        var subscription = subscription
+        subscription.proxyDNS = result.proxyDNS
         store.add(subscription)
         let stableIDs = AJSONParser.stableIDs(for: result.stableKeys, in: subscription.id)
         let tagged = result.configurations.map { configuration in
@@ -41,8 +43,9 @@ package struct SubscriptionOperations {
         store.rename(subscription, to: newName)
     }
 
-    package func setDNS(_ dns: SubscriptionDNS?, for subscription: Subscription) {
-        store.setDNS(dns, for: subscription)
+    package func setProxyDNS(_ proxyDNS: ProxyDNS?, for subscription: Subscription) {
+        store.setProxyDNS(proxyDNS, for: subscription)
+        reaction.run()
     }
 
     package func move(fromOffsets source: IndexSet, toOffset destination: Int) {
@@ -51,11 +54,8 @@ package struct SubscriptionOperations {
     
     package func refresh(_ subscription: Subscription) async throws {
         let subscriptionId = subscription.id
-        let latest = store.subscriptions.first { $0.id == subscriptionId } ?? subscription
-        let result = try await SubscriptionFetcher.fetch(
-            url: latest.url,
-            dnsUpstream: latest.dns?.upstream ?? AWCore.getSubscriptionDNSUpstream()
-        )
+        let url = store.subscriptions.first { $0.id == subscriptionId }?.url ?? subscription.url
+        let result = try await SubscriptionFetcher.fetch(url: url)
 
         guard let current = store.subscriptions.first(where: { $0.id == subscriptionId }) else { return }
 

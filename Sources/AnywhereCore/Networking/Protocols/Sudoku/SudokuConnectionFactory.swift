@@ -414,7 +414,7 @@ package nonisolated final class SudokuConnectionFactory: Sendable {
             return tunnel
         }
 
-        let transport = TCPTransport(host: directDialHost, port: port, resolution: .proxies)
+        let transport = TCPTransport(host: directDialHost, port: port, resolution: configuration.dialResolution)
         guard retainTransport(transport) else {
             throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil))
         }
@@ -443,7 +443,11 @@ package nonisolated final class SudokuConnectionFactory: Sendable {
             if let tunnel {
                 connection = try await tls.connect(overTunnel: tunnel)
             } else {
-                connection = try await tls.connect(host: directDialHost, port: port)
+                connection = try await tls.connect(
+                    host: directDialHost,
+                    port: port,
+                    resolution: configuration.dialResolution
+                )
             }
             releaseTLSClient(tls)
             return TLSProxyConnection(tlsConnection: connection)

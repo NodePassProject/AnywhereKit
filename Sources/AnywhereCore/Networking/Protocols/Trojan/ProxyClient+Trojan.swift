@@ -20,7 +20,11 @@ extension ProxyClient {
         if let tunnel = self.tunnel {
             tlsConnection = try await tlsClient.connect(overTunnel: tunnel)
         } else {
-            tlsConnection = try await tlsClient.connect(host: directDialHost, port: configuration.serverPort)
+            tlsConnection = try await tlsClient.connect(
+                host: directDialHost,
+                port: configuration.serverPort,
+                resolution: configuration.dialResolution
+            )
         }
 
         let tlsProxyConnection = TLSProxyConnection(tlsConnection: tlsConnection)

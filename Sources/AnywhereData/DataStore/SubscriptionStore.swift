@@ -142,10 +142,12 @@ extension SubscriptionStore {
         }
     }
 
-    package func setDNS(_ dns: SubscriptionDNS?, for subscription: Subscription) {
-        mutate(id: subscription.id) { $0.dns = dns }
+    package func setProxyDNS(_ proxyDNS: ProxyDNS?, for subscription: Subscription) {
+        mutate(id: subscription.id) {
+            $0.proxyDNS = proxyDNS
+            $0.isProxyDNSCustomized = true
+        }
     }
-
     
     package func applyRefreshResult(_ result: SubscriptionFetcher.Result, to subscriptionId: UUID) {
         mutate(id: subscriptionId) { record in
@@ -158,6 +160,9 @@ extension SubscriptionStore {
             record.iconDark = result.iconDark
             if let name = result.name, !record.isNameCustomized {
                 record.name = name
+            }
+            if !record.isProxyDNSCustomized {
+                record.proxyDNS = result.proxyDNS
             }
         }
     }

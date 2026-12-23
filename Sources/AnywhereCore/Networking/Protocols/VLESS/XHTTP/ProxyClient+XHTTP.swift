@@ -230,6 +230,7 @@ nonisolated extension ProxyClient {
         let chainHost: String
         let serverName: String
         let port: UInt16
+        let resolution: DialResolution
         let security: XraySecurityLayer
     }
 
@@ -258,6 +259,7 @@ nonisolated extension ProxyClient {
             chainHost: configuration.serverAddress,
             serverName: configuration.xraySecurityLayer.serverName(fallback: configuration.serverAddress),
             port: configuration.serverPort,
+            resolution: configuration.dialResolution,
             security: configuration.xraySecurityLayer
         )
     }
@@ -268,6 +270,7 @@ nonisolated extension ProxyClient {
             chainHost: downloadSettings.serverAddress,
             serverName: downloadSettings.xraySecurityLayer.serverName(fallback: downloadSettings.serverAddress),
             port: downloadSettings.serverPort,
+            resolution: configuration.dialResolution,
             security: downloadSettings.xraySecurityLayer
         )
     }
@@ -340,11 +343,13 @@ nonisolated extension ProxyClient {
     ) async throws -> XHTTPConnection {
         let host = chain.isEmpty ? endpoint.directHost : endpoint.chainHost
         let port = endpoint.port
+        let resolution = endpoint.resolution
         let serverName = endpoint.serverName
         let useResolvedAddress = useResolvedAddressForDirectDial
         let key = "h3|\(host)|\(port)|\(serverName)"
         let manager = XHTTPXMUXMultiplexerRegistry.shared.manager(
             key: key,
+            resolution: resolution,
             chain: chain,
             config: xmux,
             dialingSessionLimit:
@@ -362,6 +367,7 @@ nonisolated extension ProxyClient {
                     HTTP3Multiplexer(
                         host: host,
                         port: port,
+                        resolution: resolution,
                         serverName: serverName,
                         tuning: .xhttp,
                         transport: tunnel.map { ProxyConnectionDatagramTransport(connection: $0) }
@@ -393,14 +399,15 @@ nonisolated extension ProxyClient {
     ) async throws -> XHTTPConnection {
         let host = chain.isEmpty ? endpoint.directHost : endpoint.chainHost
         let port = endpoint.port
+        let resolution = endpoint.resolution
         let security = endpoint.security
         let serverName = endpoint.serverName
         let useResolvedAddress = useResolvedAddressForDirectDial
         let key = "h2|\(host)|\(port)|\(serverName)|\(Self.xmuxSecurityKey(security))"
-        let manager = XHTTPXMUXMultiplexerRegistry.shared.manager(key: key, chain: chain, config: xmux) {
+        let manager = XHTTPXMUXMultiplexerRegistry.shared.manager(key: key, resolution: resolution, chain: chain, config: xmux) {
             { () async -> XHTTPXMUXMultiplexerPoolable? in
                 try? await ProxyClient.dialSharedH2(
-                    host: host, port: port, security: security,
+                    host: host, port: port, resolution: resolution, security: security,
                     chain: chain, useResolvedAddressForDirectDial: useResolvedAddress
                 )
             }
@@ -428,6 +435,7 @@ nonisolated extension ProxyClient {
     private static func dialSharedH2(
         host: String,
         port: UInt16,
+        resolution: DialResolution,
         security: XraySecurityLayer,
         chain: [ProxyConfiguration],
         useResolvedAddressForDirectDial: Bool
@@ -470,7 +478,7 @@ nonisolated extension ProxyClient {
                 if let tunnel {
                     return try await bringUp(TunneledTransport(tunnel: tunnel), retaining: nil)
                 }
-                let transport = TCPTransport(host: host, port: port, resolution: .proxies)
+                let transport = TCPTransport(host: host, port: port, resolution: resolution)
                 try await transport.connect()
                 return try await bringUp(transport, retaining: transport)
             case .tls(let tlsConfig):
@@ -483,7 +491,7 @@ nonisolated extension ProxyClient {
                 if let tunnel {
                     connection = try await client.connect(overTunnel: tunnel)
                 } else {
-                    connection = try await client.connect(host: host, port: port)
+                    connection = try await client.connect(host: host, port: port, resolution: resolution)
                 }
                 return try await bringUp(TLSByteTransport(connection), retaining: client)
             case .reality(let realityConfig):
@@ -492,7 +500,7 @@ nonisolated extension ProxyClient {
                 if let tunnel {
                     connection = try await client.connect(overTunnel: tunnel)
                 } else {
-                    connection = try await client.connect(host: host, port: port)
+                    connection = try await client.connect(host: host, port: port, resolution: resolution)
                 }
                 return try await bringUp(TLSByteTransport(connection), retaining: client)
             }
@@ -512,6 +520,7 @@ nonisolated extension ProxyClient {
             return try await dialXHTTPByteStream(
                 host: endpoint.directHost,
                 port: endpoint.port,
+                resolution: endpoint.resolution,
                 security: endpoint.security,
                 httpVersion: httpVersion,
                 overTunnel: nil
@@ -520,6 +529,7 @@ nonisolated extension ProxyClient {
             return try await dialXHTTPByteStream(
                 host: endpoint.chainHost,
                 port: endpoint.port,
+                resolution: endpoint.resolution,
                 security: endpoint.security,
                 httpVersion: httpVersion,
                 overTunnel: tunnel
@@ -533,6 +543,7 @@ nonisolated extension ProxyClient {
             return try await dialXHTTPByteStream(
                 host: endpoint.chainHost,
                 port: endpoint.port,
+                resolution: endpoint.resolution,
                 security: endpoint.security,
                 httpVersion: httpVersion,
                 overTunnel: tunnel
@@ -543,6 +554,7 @@ nonisolated extension ProxyClient {
     private func dialXHTTPByteStream(
         host: String,
         port: UInt16,
+        resolution: DialResolution,
         security: XraySecurityLayer,
         httpVersion: XHTTPHTTPVersion,
         overTunnel: ProxyConnection?
@@ -552,7 +564,7 @@ nonisolated extension ProxyClient {
             if let tunnel = overTunnel {
                 return .byteStream(TunneledTransport(tunnel: tunnel))
             } else {
-                let transport = TCPTransport(host: host, port: port, resolution: .proxies)
+                let transport = TCPTransport(host: host, port: port, resolution: resolution)
                 try await transport.connect()
                 return .byteStream(transport)
             }
@@ -562,7 +574,7 @@ nonisolated extension ProxyClient {
             if let tunnel = overTunnel {
                 connection = try await client.connect(overTunnel: tunnel)
             } else {
-                connection = try await client.connect(host: host, port: port)
+                connection = try await client.connect(host: host, port: port, resolution: resolution)
             }
             return .byteStream(TLSByteTransport(connection))
         case .reality(let realityConfig):
@@ -571,7 +583,7 @@ nonisolated extension ProxyClient {
             if let tunnel = overTunnel {
                 connection = try await client.connect(overTunnel: tunnel)
             } else {
-                connection = try await client.connect(host: host, port: port)
+                connection = try await client.connect(host: host, port: port, resolution: resolution)
             }
             return .byteStream(TLSByteTransport(connection))
         }
@@ -586,6 +598,7 @@ nonisolated extension ProxyClient {
                 HTTP3Multiplexer(
                     host: host,
                     port: endpoint.port,
+                    resolution: endpoint.resolution,
                     serverName: endpoint.serverName,
                     tuning: .xhttp,
                     transport: transport
@@ -618,16 +631,17 @@ nonisolated extension ProxyClient {
             let endpoint = mainXHTTPEndpoint()
             let host = chain.isEmpty ? endpoint.directHost : endpoint.chainHost
             let port = endpoint.port
+            let resolution = endpoint.resolution
             let sec = endpoint.security
             let serverName = endpoint.serverName
             let useResolvedAddress = useResolvedAddressForDirectDial
             var uploadXMUX = xmux
             uploadXMUX.maxConcurrency = XHTTPXMUXMultiplexerRange(from: 1, to: 1)
             let key = "h1up|\(host)|\(port)|\(serverName)|\(Self.xmuxSecurityKey(sec))"
-            let manager = XHTTPXMUXMultiplexerRegistry.shared.manager(key: key, chain: chain, config: uploadXMUX) {
+            let manager = XHTTPXMUXMultiplexerRegistry.shared.manager(key: key, resolution: resolution, chain: chain, config: uploadXMUX) {
                 { () async -> XHTTPXMUXMultiplexerPoolable? in
                     await ProxyClient.dialH1UploadConnection(
-                        host: host, port: port, security: sec,
+                        host: host, port: port, resolution: resolution, security: sec,
                         chain: chain, useResolvedAddressForDirectDial: useResolvedAddress
                     )
                 }
@@ -663,6 +677,7 @@ nonisolated extension ProxyClient {
     private static func dialH1UploadConnection(
         host: String,
         port: UInt16,
+        resolution: DialResolution,
         security: XraySecurityLayer,
         chain: [ProxyConfiguration],
         useResolvedAddressForDirectDial: Bool
@@ -682,7 +697,7 @@ nonisolated extension ProxyClient {
                 if let tunnel {
                     return wrap(TunneledTransport(tunnel: tunnel), retaining: nil)
                 }
-                let transport = TCPTransport(host: host, port: port, resolution: .proxies)
+                let transport = TCPTransport(host: host, port: port, resolution: resolution)
                 do {
                     try await transport.connect()
                 } catch {
@@ -700,7 +715,7 @@ nonisolated extension ProxyClient {
                 if let tunnel {
                     connection = try await client.connect(overTunnel: tunnel)
                 } else {
-                    connection = try await client.connect(host: host, port: port)
+                    connection = try await client.connect(host: host, port: port, resolution: resolution)
                 }
                 return wrap(TLSByteTransport(connection), retaining: client)
             case .reality(let realityConfig):
@@ -709,7 +724,7 @@ nonisolated extension ProxyClient {
                 if let tunnel {
                     connection = try await client.connect(overTunnel: tunnel)
                 } else {
-                    connection = try await client.connect(host: host, port: port)
+                    connection = try await client.connect(host: host, port: port, resolution: resolution)
                 }
                 return wrap(TLSByteTransport(connection), retaining: client)
             }

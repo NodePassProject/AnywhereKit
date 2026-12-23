@@ -410,7 +410,7 @@ package nonisolated final class ProxyClient: Sendable {
     }
     
     package func dialServerTransport() async throws -> TCPTransport {
-        let transport = TCPTransport(host: directDialHost, port: configuration.serverPort, resolution: .proxies)
+        let transport = TCPTransport(host: directDialHost, port: configuration.serverPort, resolution: configuration.dialResolution)
         try await transport.connect()
         return transport
     }
@@ -426,7 +426,11 @@ package nonisolated final class ProxyClient: Sendable {
         if let tunnel = self.tunnel {
             return try await tlsClient.connect(overTunnel: tunnel)
         } else {
-            return try await tlsClient.connect(host: self.directDialHost, port: self.configuration.serverPort)
+            return try await tlsClient.connect(
+                host: self.directDialHost,
+                port: self.configuration.serverPort,
+                resolution: self.configuration.dialResolution
+            )
         }
     }
 }

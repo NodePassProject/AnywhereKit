@@ -14,6 +14,7 @@ package nonisolated final class AnyTLSMultiplexerRegistry: Sendable {
     private struct Key: Hashable {
         let host: String
         let port: UInt16
+        let resolution: DialResolution
         let password: String
         let chain: [ProxyConfiguration]
     }
@@ -38,6 +39,7 @@ package nonisolated final class AnyTLSMultiplexerRegistry: Sendable {
         let key = Key(
             host: configuration.serverAddress,
             port: configuration.serverPort,
+            resolution: configuration.dialResolution,
             password: anytls.password,
             chain: configuration.chain ?? []
         )

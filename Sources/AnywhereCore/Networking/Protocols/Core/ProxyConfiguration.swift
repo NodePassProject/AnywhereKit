@@ -173,6 +173,8 @@ package nonisolated struct ProxyConfiguration: Identifiable, Hashable, Codable, 
 
     package var connectAddress: String { resolvedIP ?? serverAddress }
 
+    package var dialResolution: DialResolution { .proxies(subscriptionId: subscriptionId) }
+
     package var outboundProtocol: OutboundProtocol { outbound.outboundProtocol }
 
     package var isDirect: Bool { outboundProtocol == .direct }

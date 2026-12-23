@@ -31,7 +31,7 @@ extension ProxyClient {
 
         switch request.network {
         case .tcp:
-            let transport = TCPTransport(host: request.host, port: request.port, resolution: .localRequests)
+            let transport = TCPTransport(host: request.host, port: request.port, resolution: .requests)
             do {
                 try await transport.connect()
                 if let initialData = request.initialData, !initialData.isEmpty {
@@ -44,7 +44,7 @@ extension ProxyClient {
             return DirectProxyConnection(transport: transport)
 
         case .udp:
-            let transport = UDPTransport(host: request.host, port: request.port, resolution: .localRequests)
+            let transport = UDPTransport(host: request.host, port: request.port, resolution: .requests)
             do {
                 try await transport.connect()
             } catch {

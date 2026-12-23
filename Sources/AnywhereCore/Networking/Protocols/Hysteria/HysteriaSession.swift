@@ -104,6 +104,7 @@ package nonisolated final class HysteriaSession: Sendable {
         self.quic = QUICConnection(
             host: configuration.proxyHost,
             port: configuration.proxyPort,
+            resolution: configuration.resolution,
             serverName: configuration.sni,
             alpn: ["h3"],
             datagramsEnabled: true,

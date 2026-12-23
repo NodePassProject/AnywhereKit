@@ -175,6 +175,7 @@ package nonisolated final class NowhereSession: Sendable, DeadlineSource {
         let quic = QUICConnection(
             host: configuration.connectHost,
             port: configuration.proxyPort,
+            resolution: configuration.resolution,
             serverName: configuration.proxyHost,
             alpn: [NowhereProtocol.applicationProtocol],
             datagramsEnabled: true,

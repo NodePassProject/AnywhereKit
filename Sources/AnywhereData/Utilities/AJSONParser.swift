@@ -28,6 +28,7 @@ package nonisolated enum AJSONParser {
         package let expire: Date?
         package let iconLight: Data?
         package let iconDark: Data?
+        package let proxyDNS: ProxyDNS?
     }
 
     package static func looksLikeDocument(_ text: String) -> Bool {
@@ -98,8 +99,28 @@ package nonisolated enum AJSONParser {
             total: (try? usage?.int("total")).map { Int64($0) },
             expire: (try? usage?.int("expire")).map { Date(timeIntervalSince1970: TimeInterval($0)) },
             iconLight: (try? icon?.string("light")).flatMap(Data.init(iconBase64:)),
-            iconDark: (try? icon?.string("dark")).flatMap(Data.init(iconBase64:))
+            iconDark: (try? icon?.string("dark")).flatMap(Data.init(iconBase64:)),
+            proxyDNS: try? parseProxyDNS(document)
         )
+    }
+
+    // MARK: - DNS
+
+    private static func parseProxyDNS(_ document: Fields) throws -> ProxyDNS? {
+        guard let layer = try document.layer("dns") else { return nil }
+        guard let mode = DNSMode(rawValue: layer.type) else { throw Invalid() }
+        switch mode {
+        case .system:
+            return ProxyDNS()
+        case .udp:
+            let server = try layer.fields.requiredString("server").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard DNSUpstream.parseUDP(server) != nil else { throw Invalid() }
+            return ProxyDNS(mode: .udp, udpServer: server)
+        case .doh:
+            let server = try layer.fields.requiredString("server").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard DNSUpstream.parseDoH(server) != nil else { throw Invalid() }
+            return ProxyDNS(mode: .doh, dohURL: server)
+        }
     }
 
     // MARK: - Entries

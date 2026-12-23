@@ -90,17 +90,15 @@ package nonisolated enum AWCore {
             .echDNSDoHURL: DNSUpstream.defaultDoHURL,
             .echDNSUDPServer: DNSUpstream.defaultUDPServer,
             .fallbackDNSServer: DNSUpstream.defaultUDPServer,
-            .localRequestDNSDoHURL: DNSUpstream.defaultDoHURL,
-            .localRequestDNSUDPServer: DNSUpstream.defaultUDPServer,
             .powerMode: PowerMode.blaze.rawValue,
             .proxyDNSDoHURL: DNSUpstream.defaultDoHURL,
             .proxyDNSUDPServer: DNSUpstream.defaultUDPServer,
             .proxyMode: ProxyMode.routed.rawValue,
             .quicPolicy: QUICPolicy.automatic.rawValue,
             .remnawaveHWID: UUID().uuidString,
+            .requestDNSDoHURL: DNSUpstream.defaultDoHURL,
+            .requestDNSUDPServer: DNSUpstream.defaultUDPServer,
             .showVoyagerCard: true,
-            .subscriptionDNSDoHURL: DNSUpstream.defaultDoHURL,
-            .subscriptionDNSUDPServer: DNSUpstream.defaultUDPServer,
             .syntheticAddressExcludedDomainSuffixes: [String](),
             .trustedCertificateSHA256s: [String](),
         ])
@@ -150,9 +148,6 @@ package nonisolated enum AWCore {
         case iCloudSyncEnabled
         case identifier
         case latencyResults
-        case localRequestDNSDoHURL
-        case localRequestDNSMode
-        case localRequestDNSUDPServer
         case mitmEnabled
         case mitmGatewayEnabled
         case mitmHostEnabled
@@ -168,14 +163,15 @@ package nonisolated enum AWCore {
         case quicPolicy
         case remnawaveHWID
         case remnawaveHWIDEnabled
+        case requestDNSDoHURL
+        case requestDNSMode
+        case requestDNSUDPServer
         case ruleSetAssignments
         case selectedChainId
         case selectedConfigurationId
         case showVoyagerCard
         case ssidProxyModes
-        case subscriptionDNSDoHURL
-        case subscriptionDNSMode
-        case subscriptionDNSUDPServer
+        case subscriptionProxyDNS
         case syntheticAddressExcludedDomainSuffixes
         case trustedCertificateSHA256s
         case tunnelExcludeAPNs
@@ -480,30 +476,6 @@ package nonisolated enum AWCore {
         store.set(suffixes, forKey: .syntheticAddressExcludedDomainSuffixes)
     }
     
-    package static func getSubscriptionDNSMode() -> DNSMode {
-        store.string(forKey: .subscriptionDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .system
-    }
-
-    package static func setSubscriptionDNSMode(_ value: DNSMode) {
-        store.set(value.rawValue, forKey: .subscriptionDNSMode)
-    }
-
-    package static func getSubscriptionDNSUDPServer() -> String {
-        store.string(forKey: .subscriptionDNSUDPServer)!
-    }
-
-    package static func setSubscriptionDNSUDPServer(_ value: String) {
-        store.set(value, forKey: .subscriptionDNSUDPServer)
-    }
-
-    package static func getSubscriptionDNSDoHURL() -> String {
-        store.string(forKey: .subscriptionDNSDoHURL)!
-    }
-
-    package static func setSubscriptionDNSDoHURL(_ value: String) {
-        store.set(value, forKey: .subscriptionDNSDoHURL)
-    }
-
     package static func getHostMappingsData() -> Data? {
         store.data(forKey: .hostMappings)
     }
@@ -556,6 +528,30 @@ package nonisolated enum AWCore {
         store.set(value, forKey: .proxyDNSDoHURL)
     }
 
+    package static func getSubscriptionProxyDNS() -> [UUID: ProxyDNS] {
+        let entries = store.dictionary(forKey: .subscriptionProxyDNS) ?? [:]
+        return entries.reduce(into: [:]) { result, entry in
+            guard let subscriptionId = UUID(uuidString: entry.key) else { return }
+            result[subscriptionId] = proxyDNS(from: entry.value)
+        }
+    }
+
+    package static func setSubscriptionProxyDNS(_ value: [UUID: ProxyDNS]) {
+        let entries = value.map { subscriptionId, dns in
+            (subscriptionId.uuidString, ["mode": dns.mode.rawValue, "udpServer": dns.udpServer, "dohURL": dns.dohURL])
+        }
+        store.set(Dictionary(uniqueKeysWithValues: entries), forKey: .subscriptionProxyDNS)
+    }
+
+    private static func proxyDNS(from entry: Any?) -> ProxyDNS? {
+        guard let entry = entry as? [String: String],
+              let mode = entry["mode"].flatMap(DNSMode.init(rawValue:)),
+              let udpServer = entry["udpServer"],
+              let dohURL = entry["dohURL"]
+        else { return nil }
+        return ProxyDNS(mode: mode, udpServer: udpServer, dohURL: dohURL)
+    }
+
     package static func getECHDNSMode() -> DNSMode {
         store.string(forKey: .echDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .system
     }
@@ -580,38 +576,30 @@ package nonisolated enum AWCore {
         store.set(value, forKey: .echDNSDoHURL)
     }
 
-    package static func getLocalRequestDNSMode() -> DNSMode {
-        store.string(forKey: .localRequestDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .system
+    package static func getRequestDNSMode() -> DNSMode {
+        store.string(forKey: .requestDNSMode).flatMap(DNSMode.init(rawValue:)) ?? .system
     }
 
-    package static func setLocalRequestDNSMode(_ value: DNSMode) {
-        store.set(value.rawValue, forKey: .localRequestDNSMode)
+    package static func setRequestDNSMode(_ value: DNSMode) {
+        store.set(value.rawValue, forKey: .requestDNSMode)
     }
 
-    package static func getLocalRequestDNSUDPServer() -> String {
-        store.string(forKey: .localRequestDNSUDPServer)!
+    package static func getRequestDNSUDPServer() -> String {
+        store.string(forKey: .requestDNSUDPServer)!
     }
 
-    package static func setLocalRequestDNSUDPServer(_ value: String) {
-        store.set(value, forKey: .localRequestDNSUDPServer)
+    package static func setRequestDNSUDPServer(_ value: String) {
+        store.set(value, forKey: .requestDNSUDPServer)
     }
 
-    package static func getLocalRequestDNSDoHURL() -> String {
-        store.string(forKey: .localRequestDNSDoHURL)!
+    package static func getRequestDNSDoHURL() -> String {
+        store.string(forKey: .requestDNSDoHURL)!
     }
 
-    package static func setLocalRequestDNSDoHURL(_ value: String) {
-        store.set(value, forKey: .localRequestDNSDoHURL)
+    package static func setRequestDNSDoHURL(_ value: String) {
+        store.set(value, forKey: .requestDNSDoHURL)
     }
 
-    package static func getSubscriptionDNSUpstream() -> DNSUpstream {
-        DNSUpstream(
-            mode: getSubscriptionDNSMode(),
-            udpServer: getSubscriptionDNSUDPServer(),
-            dohURL: getSubscriptionDNSDoHURL()
-        )
-    }
-    
     package static func getFallbackDNSUpstream() -> DNSUpstream {
         switch getFallbackDNSMode() {
         case .default: return .defaultUDP
@@ -619,8 +607,12 @@ package nonisolated enum AWCore {
         }
     }
 
-    package static func getProxyDNSUpstream() -> DNSUpstream {
-        DNSUpstream(
+    package static func getProxyDNSUpstream(for subscriptionId: UUID? = nil) -> DNSUpstream {
+        if let subscriptionId,
+           let dns = proxyDNS(from: store.dictionary(forKey: .subscriptionProxyDNS)?[subscriptionId.uuidString]) {
+            return dns.upstream
+        }
+        return DNSUpstream(
             mode: getProxyDNSMode(),
             udpServer: getProxyDNSUDPServer(),
             dohURL: getProxyDNSDoHURL()
@@ -635,11 +627,11 @@ package nonisolated enum AWCore {
         )
     }
 
-    package static func getLocalRequestDNSUpstream() -> DNSUpstream {
+    package static func getRequestDNSUpstream() -> DNSUpstream {
         DNSUpstream(
-            mode: getLocalRequestDNSMode(),
-            udpServer: getLocalRequestDNSUDPServer(),
-            dohURL: getLocalRequestDNSDoHURL()
+            mode: getRequestDNSMode(),
+            udpServer: getRequestDNSUDPServer(),
+            dohURL: getRequestDNSDoHURL()
         )
     }
     
@@ -878,9 +870,7 @@ package nonisolated enum AWCore {
         let modeKeys: [Key] = [
             .echDNSMode,
             .fallbackDNSMode,
-            .localRequestDNSMode,
             .proxyDNSMode,
-            .subscriptionDNSMode,
         ]
         for key in modeKeys where store.string(forKey: key) == "plain" {
             store.set("udp", forKey: key)
@@ -888,9 +878,7 @@ package nonisolated enum AWCore {
 
         let serverKeys: [(String, Key)] = [
             ("echDNSPlainServer", .echDNSUDPServer),
-            ("localRequestDNSPlainServer", .localRequestDNSUDPServer),
             ("proxyDNSPlainServer", .proxyDNSUDPServer),
-            ("subscriptionDNSPlainServer", .subscriptionDNSUDPServer),
         ]
         for (legacyKey, key) in serverKeys {
             guard let server = store.string(forKey: legacyKey) else { continue }

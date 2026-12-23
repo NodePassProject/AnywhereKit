@@ -33,7 +33,7 @@ package nonisolated enum FallbackDNSMode: String, CaseIterable {
     }
 }
 
-package nonisolated enum DNSUpstream: Sendable, Equatable {
+package nonisolated enum DNSUpstream: Sendable, Hashable {
     case system
     case udp(host: String, port: UInt16)
     case doh(URL)

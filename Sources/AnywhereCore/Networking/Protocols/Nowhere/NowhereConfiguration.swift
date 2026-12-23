@@ -130,6 +130,7 @@ package nonisolated struct NowhereRuntimeConfiguration: Hashable, Sendable {
     package let proxyHost: String
     package let connectHost: String
     package let proxyPort: UInt16
+    package let resolution: DialResolution
     package let key: String
     package let network: NowhereNetwork
     package let cipher: NowhereMorphCipher
@@ -143,6 +144,7 @@ package nonisolated struct NowhereRuntimeConfiguration: Hashable, Sendable {
         proxyHost: String,
         connectHost: String,
         proxyPort: UInt16,
+        resolution: DialResolution,
         configuration: NowhereConfiguration
     ) throws {
         guard proxyPort != 0 else {
@@ -151,6 +153,7 @@ package nonisolated struct NowhereRuntimeConfiguration: Hashable, Sendable {
         self.proxyHost = proxyHost
         self.connectHost = connectHost
         self.proxyPort = proxyPort
+        self.resolution = resolution
         key = configuration.key
         network = configuration.network
         cipher = configuration.cipher

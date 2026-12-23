@@ -55,11 +55,11 @@ package nonisolated enum LatencyTester {
         guard let chain = configuration.chain, let entry = chain.first else {
             guard !configuration.isDirect else { return configuration }
             return configuration.withResolvedIP(
-                await DNSResolver.proxies.resolveHost(configuration.serverAddress, forceFresh: true)
+                await DNSResolver.proxies(for: configuration.subscriptionId).resolveHost(configuration.serverAddress, forceFresh: true)
             )
         }
         let resolvedEntry = entry.withResolvedIP(
-            await DNSResolver.proxies.resolveHost(entry.serverAddress, forceFresh: true)
+            await DNSResolver.proxies(for: entry.subscriptionId).resolveHost(entry.serverAddress, forceFresh: true)
         )
         return configuration.withChain([resolvedEntry] + chain.dropFirst())
     }
@@ -67,7 +67,7 @@ package nonisolated enum LatencyTester {
     private static func performTest(_ configuration: ProxyConfiguration) async throws -> Int {
         let entry = configuration.chain?.first ?? configuration
         if !entry.isDirect {
-            _ = await DNSResolver.proxies.resolveAll(entry.serverAddress)
+            _ = await DNSResolver.proxies(for: entry.subscriptionId).resolveAll(entry.serverAddress)
         }
 
         let client = ProxyClient(configuration: configuration, useResolvedAddressForDirectDial: true)

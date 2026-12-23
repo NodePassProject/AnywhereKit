@@ -17,7 +17,8 @@ extension ProxyClient {
         let hysteriaRuntimeConfiguration = HysteriaRuntimeConfiguration(
             configuration: hysteriaConfiguration,
             proxyHost: configuration.serverAddress,
-            proxyPort: configuration.serverPort
+            proxyPort: configuration.serverPort,
+            resolution: configuration.dialResolution
         )
         
         let bracketedHost = request.host.contains(":") ? "[\(request.host)]" : request.host

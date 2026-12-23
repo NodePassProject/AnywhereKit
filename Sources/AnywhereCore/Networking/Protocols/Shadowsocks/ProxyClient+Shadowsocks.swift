@@ -54,7 +54,7 @@ nonisolated extension ProxyClient {
             setChainTunnel(nil)
             udpInner = tunnel
         } else {
-            let transport = UDPTransport(host: directDialHost, port: configuration.serverPort, resolution: .proxies)
+            let transport = UDPTransport(host: directDialHost, port: configuration.serverPort, resolution: configuration.dialResolution)
             try await traced(LogScope(.shadowsocks), "UDP connect", subject: serverEndpoint) {
                 try await transport.connect()
             }

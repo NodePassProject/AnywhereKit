@@ -128,12 +128,13 @@ package actor ShadowsocksUDPSession {
 
     package init(mode: Mode,
          serverHost: String,
-         serverPort: UInt16) {
+         serverPort: UInt16,
+         resolution: DialResolution) {
         self.mode = mode
         self.serverHost = serverHost
         self.serverPort = serverPort
 
-        let asyncTransport = UDPTransport(host: serverHost, port: serverPort, resolution: .proxies)
+        let asyncTransport = UDPTransport(host: serverHost, port: serverPort, resolution: resolution)
         self.asyncTransport = asyncTransport
 
         switch mode {

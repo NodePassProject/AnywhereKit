@@ -124,7 +124,8 @@ package final class TunnelController {
         if configuration.chain?.isEmpty == false || configuration.isDirect {
             resolved = configuration
         } else {
-            let resolvedIP = await DNSResolver.proxies.resolveHost(configuration.serverAddress, forceFresh: refreshingIP)
+            let resolvedIP = await DNSResolver.proxies(for: configuration.subscriptionId)
+                .resolveHost(configuration.serverAddress, forceFresh: refreshingIP)
             resolved = configuration.withResolvedIP(resolvedIP ?? configuration.resolvedIP)
         }
         do {

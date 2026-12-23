@@ -125,6 +125,7 @@ package nonisolated final class HTTP3Multiplexer: Multiplexer, Sendable {
     package init(
         host: String,
         port: UInt16,
+        resolution: DialResolution,
         serverName: String,
         tuning: QUICTuning = .http3,
         transport: QUICDatagramTransport? = nil
@@ -132,6 +133,7 @@ package nonisolated final class HTTP3Multiplexer: Multiplexer, Sendable {
         self.quic = QUICConnection(
             host: host,
             port: port,
+            resolution: resolution,
             serverName: serverName,
             alpn: ["h3"],
             tuning: tuning,

@@ -57,7 +57,7 @@ package nonisolated enum OutboundConnector {
         if isLoopbackOrPrivate(host) { return (.direct, nil) }
 
         if !isLiteral, !context.preventDNSLeak,
-           let ip = await DNSResolver.localRequests.resolveHost(host),
+           let ip = await DNSResolver.requests.resolveHost(host),
            let ruleMatch = router.matchIP(ip, scope: scope, ignoringRejectIf: context.mitmPolicy.matches(host)) {
             return (ruleMatch.action, ruleMatch.ruleSetName)
         }
@@ -99,7 +99,7 @@ package nonisolated enum OutboundConnector {
     }
 
     private static func dialDirect(host: String, port: UInt16) async throws -> Dialed {
-        let transport = TCPTransport(host: host, port: port, resolution: .localRequests)
+        let transport = TCPTransport(host: host, port: port, resolution: .requests)
         let connection = DirectProxyConnection(transport: transport)
         do {
             try await transport.connect()

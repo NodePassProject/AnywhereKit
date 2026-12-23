@@ -19,12 +19,10 @@ package nonisolated struct SubscriptionFetcher {
         package let expire: Date?
         package let iconLight: Data?
         package let iconDark: Data?
+        package let proxyDNS: ProxyDNS?
     }
 
-    package static func fetch(
-        url urlString: String,
-        dnsUpstream: DNSUpstream = AWCore.getSubscriptionDNSUpstream()
-    ) async throws -> Result {
+    package static func fetch(url urlString: String) async throws -> Result {
         guard let url = URL(string: urlString) else {
             throw AnywhereError.subscription(.invalidURL)
         }
@@ -40,9 +38,7 @@ package nonisolated struct SubscriptionFetcher {
         let allowInsecure = AWCore.getAllowInsecure()
         let (data, response): (Data, URLResponse)
         do {
-            if let viaUpstream = try await fetchViaConfiguredDNS(request, upstream: dnsUpstream, allowInsecure: allowInsecure) {
-                (data, response) = viaUpstream
-            } else if allowInsecure {
+            if allowInsecure {
                 let session = URLSession(configuration: .default, delegate: InsecureSessionDelegate(), delegateQueue: nil)
                 defer { session.finishTasksAndInvalidate() }
                 (data, response) = try await session.data(for: request)
@@ -78,7 +74,8 @@ package nonisolated struct SubscriptionFetcher {
                 total: document.total ?? userInfo.total,
                 expire: document.expire ?? userInfo.expire,
                 iconLight: document.iconLight ?? iconLight,
-                iconDark: document.iconDark ?? iconDark
+                iconDark: document.iconDark ?? iconDark,
+                proxyDNS: document.proxyDNS
             )
         }
 
@@ -107,7 +104,8 @@ package nonisolated struct SubscriptionFetcher {
                 total: userInfo.total,
                 expire: userInfo.expire,
                 iconLight: iconLight,
-                iconDark: iconDark
+                iconDark: iconDark,
+                proxyDNS: nil
             )
         }
 
@@ -130,23 +128,9 @@ package nonisolated struct SubscriptionFetcher {
             total: userInfo.total,
             expire: userInfo.expire,
             iconLight: iconLight,
-            iconDark: iconDark
+            iconDark: iconDark,
+            proxyDNS: nil
         )
-    }
-
-    // MARK: - Configured DNS
-    
-    private static func fetchViaConfiguredDNS(
-        _ request: URLRequest,
-        upstream: DNSUpstream,
-        allowInsecure: Bool
-    ) async throws -> (Data, URLResponse)? {
-        guard upstream != .system else { return nil }
-
-        let result = try await ResolvedHostFetcher.fetch(request, allowInsecure: allowInsecure) { host in
-            try await DNSUpstreamClient.resolve(host, via: upstream).first
-        }
-        return (result.data, result.response)
     }
 
     // MARK: - Header Parsing

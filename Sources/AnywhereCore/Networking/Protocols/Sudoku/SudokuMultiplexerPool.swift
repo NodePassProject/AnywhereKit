@@ -17,6 +17,7 @@ package nonisolated final class SudokuMultiplexerRegistry: Sendable {
         let serverAddress: String
         let serverPort: UInt16
         let directDialHost: String
+        let resolution: DialResolution
         let outbound: Outbound
         let chain: [ProxyConfiguration]
     }
@@ -41,6 +42,7 @@ package nonisolated final class SudokuMultiplexerRegistry: Sendable {
             serverAddress: configuration.serverAddress,
             serverPort: configuration.serverPort,
             directDialHost: directDialHost,
+            resolution: configuration.dialResolution,
             outbound: configuration.outbound,
             chain: configuration.chain ?? []
         )

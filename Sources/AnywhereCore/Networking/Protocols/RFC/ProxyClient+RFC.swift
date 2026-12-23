@@ -119,7 +119,11 @@ extension ProxyClient {
             if let tunnel {
                 record = try await tlsClient.connect(overTunnel: tunnel)
             } else {
-                record = try await tlsClient.connect(host: directDialHost, port: configuration.serverPort)
+                record = try await tlsClient.connect(
+                    host: directDialHost,
+                    port: configuration.serverPort,
+                    resolution: configuration.dialResolution
+                )
             }
             let alpn = record.negotiatedALPN
             return RFCDial(
@@ -136,7 +140,7 @@ extension ProxyClient {
                 let tcp = TCPTransport(
                     host: directDialHost,
                     port: configuration.serverPort,
-                    resolution: .proxies
+                    resolution: configuration.dialResolution
                 )
                 try await tcp.connect()
                 transport = tcp

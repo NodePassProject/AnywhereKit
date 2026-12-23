@@ -14,6 +14,7 @@ package nonisolated final class RFCMultiplexerRegistry: Sendable {
     private struct Key: Hashable {
         let host: String
         let port: UInt16
+        let resolution: DialResolution
         let serverName: String
         let alpn: String
         let fingerprint: String
@@ -44,6 +45,7 @@ package nonisolated final class RFCMultiplexerRegistry: Sendable {
         let key = Key(
             host: configuration.serverAddress,
             port: configuration.serverPort,
+            resolution: configuration.dialResolution,
             serverName: tls.serverName,
             alpn: (tls.alpn ?? RFCProtocol.defaultALPN).joined(separator: ","),
             fingerprint: tls.fingerprint.rawValue,

@@ -1,14 +1,13 @@
 //
-//  SubscriptionDNS.swift
+//  ProxyDNS.swift
 //  Anywhere
 //
-//  Created by NodePassProject on 12/21/26.
+//  Created by NodePassProject on 12/22/26.
 //
 
 import Foundation
-import AnywhereCore
 
-package nonisolated struct SubscriptionDNS: Codable, Equatable, Sendable {
+package nonisolated struct ProxyDNS: Codable, Hashable, Sendable {
     package var mode: DNSMode
     package var udpServer: String
     package var dohURL: String

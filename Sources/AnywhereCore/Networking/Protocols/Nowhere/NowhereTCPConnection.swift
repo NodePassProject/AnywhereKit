@@ -113,7 +113,7 @@ package actor NowhereTCPConnection: ProxyConnection {
                     let tcp = TCPTransport(
                         host: connectHost,
                         port: configuration.proxyPort,
-                        resolution: .proxies
+                        resolution: configuration.resolution
                     )
                     base = tcp
                     directTCP = tcp
@@ -146,7 +146,8 @@ package actor NowhereTCPConnection: ProxyConnection {
             } else {
                 record = try await client.connect(
                     host: connectHost,
-                    port: configuration.proxyPort
+                    port: configuration.proxyPort,
+                    resolution: configuration.resolution
                 )
             }
 

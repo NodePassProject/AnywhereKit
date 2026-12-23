@@ -19,7 +19,7 @@ extension ProxyClient {
         if let tunnel = self.tunnel {
             transport = TunneledTransport(tunnel: tunnel)
         } else {
-            let tcp = TCPTransport(host: directDialHost, port: configuration.serverPort, resolution: .proxies)
+            let tcp = TCPTransport(host: directDialHost, port: configuration.serverPort, resolution: configuration.dialResolution)
             try await tcp.connect()
             transport = tcp
         }
@@ -97,7 +97,7 @@ extension ProxyClient {
                 finalDestination: (relayHost, relayPort)
             )
         } else {
-            let transport = UDPTransport(host: relayHost, port: relayPort, resolution: .proxies)
+            let transport = UDPTransport(host: relayHost, port: relayPort, resolution: configuration.dialResolution)
             try await transport.connect()
             return DirectUDPProxyConnection(transport: transport)
         }

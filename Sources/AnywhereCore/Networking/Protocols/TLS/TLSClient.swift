@@ -175,14 +175,14 @@ package actor TLSClient {
         }
     }
 
-    package func connect(host: String, port: UInt16) async throws -> TLSRecordConnection {
+    package func connect(host: String, port: UInt16, resolution: DialResolution) async throws -> TLSRecordConnection {
         try claimConnect()
         return try await withHandshakeDeadline(endpoint: "\(host):\(port)") {
-            try await self.performConnect(host: host, port: port)
+            try await self.performConnect(host: host, port: port, resolution: resolution)
         }
     }
 
-    private func performConnect(host: String, port: UInt16) async throws -> TLSRecordConnection {
+    private func performConnect(host: String, port: UInt16, resolution: DialResolution) async throws -> TLSRecordConnection {
         try await prepareECH()
 
         ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
@@ -193,7 +193,7 @@ package actor TLSClient {
         let clientHello = try buildTLSClientHello(privateKey: privateKey)
         storedClientHello = clientHello.subdata(in: 5..<clientHello.count)
 
-        let transport = TCPTransport(host: host, port: port, resolution: .proxies)
+        let transport = TCPTransport(host: host, port: port, resolution: resolution)
         adoptTransport(transport)
         try await transport.connect(initialData: clientHello)
 

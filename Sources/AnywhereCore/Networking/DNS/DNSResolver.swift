@@ -8,15 +8,20 @@
 import Foundation
 
 package nonisolated final class DNSResolver: Sendable {
-    package static let proxies = DNSResolver(
+    private static let proxies = DNSResolver(
         upstream: { AWCore.getProxyDNSUpstream() },
         fallsBackToSystem: true,
         servesStaleOnFailure: true,
         waitLimit: nil
     )
-    
-    package static let localRequests = DNSResolver(
-        upstream: { AWCore.getLocalRequestDNSUpstream() },
+
+    package static func proxies(for subscriptionId: UUID?) -> DNSResolver {
+        guard let subscriptionId else { return proxies }
+        return DNSResolver(sharing: proxies) { AWCore.getProxyDNSUpstream(for: subscriptionId) }
+    }
+
+    package static let requests = DNSResolver(
+        upstream: { AWCore.getRequestDNSUpstream() },
         fallsBackToSystem: false,
         servesStaleOnFailure: false,
         waitLimit: .seconds(4)
@@ -42,8 +47,8 @@ package nonisolated final class DNSResolver: Sendable {
     private let hosts = DNSHosts.shared
     private let fallsBackToSystem: Bool
     private let cache: DNSLookupCache<Query, [String]>
-    private let blockingBridge = DNSSyscallConcurrencyBridge()
-    
+    private let blockingBridge: DNSSyscallConcurrencyBridge
+
     private init(
         upstream: @escaping @Sendable () -> DNSUpstream,
         fallsBackToSystem: Bool,
@@ -58,6 +63,14 @@ package nonisolated final class DNSResolver: Sendable {
             servesStaleOnFailure: servesStaleOnFailure,
             waitLimit: waitLimit
         )
+        self.blockingBridge = DNSSyscallConcurrencyBridge()
+    }
+
+    private init(sharing resolver: DNSResolver, upstream: @escaping @Sendable () -> DNSUpstream) {
+        self.upstreamSource = upstream
+        self.fallsBackToSystem = resolver.fallsBackToSystem
+        self.cache = resolver.cache
+        self.blockingBridge = resolver.blockingBridge
     }
 
     // MARK: - Public API

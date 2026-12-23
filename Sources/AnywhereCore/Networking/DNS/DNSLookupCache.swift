@@ -11,6 +11,11 @@ import Synchronization
 package nonisolated final class DNSLookupCache<Key: Hashable & Sendable, Value: Sendable>: Sendable {
     package typealias Lookup = @Sendable () async -> (value: Value, ttl: TimeInterval)?
 
+    private struct Query: Hashable, Sendable {
+        let key: Key
+        let upstream: DNSUpstream
+    }
+
     private struct Entry: Sendable {
         let value: Value
         let expiry: TimeInterval
@@ -22,10 +27,8 @@ package nonisolated final class DNSLookupCache<Key: Hashable & Sendable, Value: 
     }
 
     private struct State: Sendable {
-        var entries: [Key: Entry] = [:]
-        var inFlight: [Key: LookupBroadcast<Outcome>] = [:]
-        var upstream: DNSUpstream?
-        var generation: UInt64 = 0
+        var entries: [Query: Entry] = [:]
+        var inFlight: [Query: LookupBroadcast<Outcome>] = [:]
     }
 
     private enum Join {
@@ -50,8 +53,7 @@ package nonisolated final class DNSLookupCache<Key: Hashable & Sendable, Value: 
 
     package func cachedValue(for key: Key, from upstream: DNSUpstream) -> Value? {
         state.withLock { state in
-            adopt(upstream, in: &state)
-            guard let entry = state.entries[key], entry.expiry > MonotonicClock.now else { return nil }
+            guard let entry = state.entries[Query(key: key, upstream: upstream)], entry.expiry > MonotonicClock.now else { return nil }
             return entry.value
         }
     }
@@ -78,20 +80,19 @@ package nonisolated final class DNSLookupCache<Key: Hashable & Sendable, Value: 
     // MARK: - Internal
 
     private func join(_ key: Key, from upstream: DNSUpstream, forceFresh: Bool, lookup: @escaping Lookup) -> Join {
-        state.withLock { state in
-            adopt(upstream, in: &state)
-            let entry = state.entries[key]
+        let query = Query(key: key, upstream: upstream)
+        return state.withLock { state in
+            let entry = state.entries[query]
             if let entry, !forceFresh, entry.expiry > MonotonicClock.now { return .hit(entry.value) }
-            if let existing = state.inFlight[key] {
+            if let existing = state.inFlight[query] {
                 return .wait(existing, stale: entry?.value)
             }
 
             let pending = LookupBroadcast<Outcome>()
-            let scheduledGeneration = state.generation
-            state.inFlight[key] = pending
+            state.inFlight[query] = pending
             Task { [self] in
                 let result = await lookup()
-                store(result, for: key, scheduledGeneration: scheduledGeneration, pending: pending)
+                store(result, for: query, pending: pending)
                 let outcome: Outcome = result.map { .resolved($0.value) } ?? .failed
                 pending.publish(outcome)
             }
@@ -114,32 +115,19 @@ package nonisolated final class DNSLookupCache<Key: Hashable & Sendable, Value: 
 
     private func store(
         _ result: (value: Value, ttl: TimeInterval)?,
-        for key: Key,
-        scheduledGeneration: UInt64,
+        for query: Query,
         pending: LookupBroadcast<Outcome>
     ) {
         state.withLock { state in
-            if state.inFlight[key] === pending { state.inFlight.removeValue(forKey: key) }
-            guard scheduledGeneration == state.generation, let result else { return }
+            state.inFlight.removeValue(forKey: query)
+            guard let result else { return }
             let now = MonotonicClock.now
-            state.entries[key] = Entry(value: result.value, expiry: now + result.ttl)
+            state.entries[query] = Entry(value: result.value, expiry: now + result.ttl)
             Self.compact(&state.entries, now: now, capacity: capacity)
         }
     }
     
-    private func adopt(_ upstream: DNSUpstream, in state: inout State) {
-        guard state.upstream != upstream else { return }
-        state.upstream = upstream
-        Self.reset(&state)
-    }
-
-    private static func reset(_ state: inout State) {
-        state.generation &+= 1
-        state.entries.removeAll(keepingCapacity: true)
-        state.inFlight.removeAll(keepingCapacity: true)
-    }
-
-    private static func compact(_ entries: inout [Key: Entry], now: TimeInterval, capacity: Int) {
+    private static func compact(_ entries: inout [Query: Entry], now: TimeInterval, capacity: Int) {
         if entries.contains(where: { $0.value.expiry <= now }) {
             entries = entries.filter { $0.value.expiry > now }
         }

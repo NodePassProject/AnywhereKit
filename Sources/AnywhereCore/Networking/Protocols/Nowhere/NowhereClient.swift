@@ -42,6 +42,7 @@ package nonisolated final class NowhereClient: Sendable {
         let host: String
         let connectHost: String
         let port: UInt16
+        let resolution: DialResolution
         let key: String
         let cipher: NowhereMorphCipher?
         let grade: NowhereMorphGrade?
@@ -71,6 +72,7 @@ package nonisolated final class NowhereClient: Sendable {
             host: configuration.proxyHost,
             connectHost: configuration.connectHost,
             port: configuration.proxyPort,
+            resolution: configuration.resolution,
             key: configuration.key,
             cipher: configuration.morph ? configuration.cipher : nil,
             grade: configuration.morph ? configuration.grade : nil,
@@ -113,6 +115,7 @@ package nonisolated final class NowhereClient: Sendable {
             host: configuration.proxyHost,
             connectHost: configuration.proxyHost,
             port: configuration.proxyPort,
+            resolution: configuration.resolution,
             key: configuration.key,
             cipher: configuration.morph ? configuration.cipher : nil,
             grade: configuration.morph ? configuration.grade : nil,

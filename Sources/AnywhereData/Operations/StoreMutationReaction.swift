@@ -47,7 +47,15 @@ package struct StoreMutationReaction {
         affected += moduleStore.clearOrphanedAssignments(availableIds: availableIds)
         if !affected.isEmpty { appState.orphanedRuleSetNames = affected }
 
+        exportSubscriptionProxyDNS()
         routingExportScheduler.schedule()
         mitmExportScheduler.schedule()
+    }
+
+    private func exportSubscriptionProxyDNS() {
+        let proxyDNS = subscriptionStore.subscriptions.reduce(into: [:]) { $0[$1.id] = $1.proxyDNS }
+        guard proxyDNS != AWCore.getSubscriptionProxyDNS() else { return }
+        AWCore.setSubscriptionProxyDNS(proxyDNS)
+        AWNotificationCenter.post(.tunnelSettings)
     }
 }

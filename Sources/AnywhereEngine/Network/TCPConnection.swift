@@ -277,7 +277,7 @@ package actor TCPConnection: MITMSessionHost {
     private func applyIPRuleMatch() async {
         guard hostIsResolvedDomain, !ruleMatched, !routeIsPinned, phase != .closed,
               let stack, let policy, !policy.preventDNSLeak,
-              let ip = await DNSResolver.localRequests.resolveHost(dstHost),
+              let ip = await DNSResolver.requests.resolveHost(dstHost),
               phase != .closed,
               let match = stack.domainRouter.matchIP(ip, scope: policy.ruleScope, ignoringRejectIf: ignoresReject(for: mitmSNI ?? dstHost))
         else { return }
@@ -492,7 +492,7 @@ package actor TCPConnection: MITMSessionHost {
             pendingData.removeAll(keepingCapacity: true)
         }
 
-        let transport = TCPTransport(host: dstHost, port: dstPort, resolution: .localRequests)
+        let transport = TCPTransport(host: dstHost, port: dstPort, resolution: .requests)
         let connection = DirectProxyConnection(transport: transport)
         self.proxyConnection = connection
 
@@ -1094,7 +1094,7 @@ package actor TCPConnection: MITMSessionHost {
     }
 
     private func dialDirectUpstream(host: String, port: UInt16) async throws -> MITMDialResult {
-        let transport = TCPTransport(host: host, port: port, resolution: .localRequests)
+        let transport = TCPTransport(host: host, port: port, resolution: .requests)
         let connection = DirectProxyConnection(transport: transport)
         do {
             try await withDialDeadline(.seconds(TunnelConstants.handshakeTimeout), onExpiry: {
@@ -1233,7 +1233,7 @@ package actor TCPConnection: MITMSessionHost {
     private func ipRuleCandidate(forDialHost host: String) async -> String? {
         if let literal = Self.bareIPLiteral(host) { return literal }
         guard let policy, !policy.preventDNSLeak else { return nil }
-        return await DNSResolver.localRequests.resolveHost(host)
+        return await DNSResolver.requests.resolveHost(host)
     }
 
     nonisolated private static func bareIPLiteral(_ host: String) -> String? {

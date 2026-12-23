@@ -20,7 +20,8 @@ package nonisolated struct Subscription: Identifiable, Codable, SoftDeletable {
     package var iconLight: Data?
     package var iconDark: Data?
     package var isNameCustomized: Bool
-    package var dns: SubscriptionDNS? = nil
+    package var proxyDNS: ProxyDNS? = nil
+    package var isProxyDNSCustomized = false
     package var updatedAt: Date
     package var deletedAt: Date? = nil
 
@@ -52,7 +53,8 @@ package nonisolated struct Subscription: Identifiable, Codable, SoftDeletable {
         iconLight = try container.decodeIfPresent(Data.self, forKey: .iconLight)
         iconDark = try container.decodeIfPresent(Data.self, forKey: .iconDark)
         isNameCustomized = (try? container.decode(Bool.self, forKey: .isNameCustomized)) ?? false
-        dns = try? container.decodeIfPresent(SubscriptionDNS.self, forKey: .dns)
+        proxyDNS = try? container.decodeIfPresent(ProxyDNS.self, forKey: .proxyDNS)
+        isProxyDNSCustomized = (try? container.decode(Bool.self, forKey: .isProxyDNSCustomized)) ?? false
         deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? deletedAt ?? .distantPast
     }

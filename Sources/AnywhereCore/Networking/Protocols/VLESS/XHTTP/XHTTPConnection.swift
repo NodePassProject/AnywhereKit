@@ -877,6 +877,7 @@ package nonisolated final class XHTTPXMUXMultiplexerRegistry: Sendable {
 
     fileprivate struct Key: Hashable {
         let endpoint: String
+        let resolution: DialResolution
         let chain: [ProxyConfiguration]
     }
 
@@ -886,12 +887,13 @@ package nonisolated final class XHTTPXMUXMultiplexerRegistry: Sendable {
 
     package func manager(
         key endpoint: String,
+        resolution: DialResolution,
         chain: [ProxyConfiguration] = [],
         config: XHTTPXMUXMultiplexerConfiguration,
         dialingSessionLimit: Int? = nil,
         makeFactory: () -> (@Sendable () async -> XHTTPXMUXMultiplexerPoolable?)
     ) -> XHTTPXMUXMultiplexerManager {
-        let key = Key(endpoint: endpoint, chain: chain)
+        let key = Key(endpoint: endpoint, resolution: resolution, chain: chain)
         let factory = makeFactory()
         return managers.withLock { managers in
             if let existing = managers[key] { return existing }

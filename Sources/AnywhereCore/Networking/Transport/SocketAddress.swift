@@ -201,16 +201,16 @@ nonisolated extension SocketAddress {
 
 // MARK: - Dial resolution
 
-package nonisolated enum DialResolution: Sendable {
+package nonisolated enum DialResolution: Hashable, Sendable {
     case system
-    case proxies
-    case localRequests
+    case proxies(subscriptionId: UUID?)
+    case requests
 
     package var resolver: DNSResolver {
         switch self {
         case .system: .system
-        case .proxies: .proxies
-        case .localRequests: .localRequests
+        case .proxies(let subscriptionId): .proxies(for: subscriptionId)
+        case .requests: .requests
         }
     }
 }

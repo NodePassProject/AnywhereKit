@@ -17,6 +17,7 @@ extension ProxyClient {
         let directHost = directDialHost
         let serverHost = configuration.serverAddress
         let directPort = configuration.serverPort
+        let resolution = configuration.dialResolution
         let tunnel = self.tunnel
         let chain = undialedChain
         let useResolvedAddress = useResolvedAddressForDirectDial
@@ -32,7 +33,7 @@ extension ProxyClient {
                 if let tunnel = chainTunnel ?? tunnel {
                     tlsConnection = try await tlsClient.connect(overTunnel: tunnel)
                 } else {
-                    tlsConnection = try await tlsClient.connect(host: directHost, port: directPort)
+                    tlsConnection = try await tlsClient.connect(host: directHost, port: directPort, resolution: resolution)
                 }
                 return TLSProxyConnection(tlsConnection: tlsConnection)
             }

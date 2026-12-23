@@ -25,6 +25,7 @@ nonisolated extension ProxyClient {
             proxyHost: self.configuration.serverAddress,
             connectHost: directDialHost,
             proxyPort: self.configuration.serverPort,
+            resolution: self.configuration.dialResolution,
             configuration: configuration
         )
         let attempt = NowhereFlowOpenAttempt()

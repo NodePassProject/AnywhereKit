@@ -472,7 +472,7 @@ package actor UDPFlow {
         let transport = UDPTransport(
             host: dstHost,
             port: dstPort,
-            resolution: .localRequests,
+            resolution: .requests,
             sourcePort: sourcePortLease?.port
         )
 

@@ -90,7 +90,7 @@ package nonisolated final class ConnectionRouter: Sendable {
         }
 
         if !policy.preventDNSLeak, scope != nil {
-            if let resolvedIP = DNSResolver.localRequests.cachedIPs(for: domain)?.first {
+            if let resolvedIP = DNSResolver.requests.cachedIPs(for: domain)?.first {
                 if let match = domainRouter.matchIP(resolvedIP, scope: scope, ignoringRejectIf: ignoresReject(for: domain, policy: policy)) {
                     return RouteDecision(
                         host: domain,
@@ -99,7 +99,7 @@ package nonisolated final class ConnectionRouter: Sendable {
                     )
                 }
             } else {
-                DNSResolver.localRequests.prewarm(domain)
+                DNSResolver.requests.prewarm(domain)
                 return RouteDecision(
                     host: domain,
                     hostIsResolvedDomain: true,
