@@ -19,7 +19,7 @@ package nonisolated enum AJSONParser {
     }
 
     package struct ParseResult {
-        package let configurations: [ProxyConfiguration]
+        package let proxies: [Proxy]
         package let stableKeys: [UUID: String]
         package let name: String?
         package let upload: Int64?
@@ -74,22 +74,22 @@ package nonisolated enum AJSONParser {
             return template
         }
 
-        var configurations: [ProxyConfiguration] = []
+        var proxies: [Proxy] = []
         var stableKeys: [UUID: String] = [:]
         var seenKeys = Set<String>()
         for entry in entries {
             guard let parsed = try? parseEntry(entry, templates: templates) else { continue }
             if let key = parsed.key {
                 guard seenKeys.insert(key).inserted else { continue }
-                stableKeys[parsed.configuration.id] = key
+                stableKeys[parsed.proxy.id] = key
             }
-            configurations.append(parsed.configuration)
+            proxies.append(parsed.proxy)
         }
 
         let usage = try? document.object("usage")
         let icon = try? document.object("icon")
         return ParseResult(
-            configurations: configurations,
+            proxies: proxies,
             stableKeys: stableKeys,
             name: (try? document.string("name"))?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,7 +128,7 @@ package nonisolated enum AJSONParser {
     private static func parseEntry(
         _ entry: Any,
         templates: [String: [String: Any]]
-    ) throws -> (configuration: ProxyConfiguration, key: String?) {
+    ) throws -> (proxy: Proxy, key: String?) {
         if let link = entry as? String {
             return (try parseLink(link, name: nil), nil)
         }
@@ -158,23 +158,23 @@ package nonisolated enum AJSONParser {
         return result
     }
 
-    private static func parseLink(_ link: String, name: String?) throws -> ProxyConfiguration {
+    private static func parseLink(_ link: String, name: String?) throws -> Proxy {
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ProxyConfiguration.canParseSubscriptionEntry(trimmed) else { throw Invalid() }
-        let configuration = try ProxyConfiguration.parseSubscriptionEntry(url: trimmed)
-        guard var name else { return configuration }
+        guard Proxy.canParseSubscriptionEntry(trimmed) else { throw Invalid() }
+        let proxy = try Proxy.parseSubscriptionEntry(url: trimmed)
+        guard var name else { return proxy }
         DeviceCensorship.deCensor(&name)
-        return ProxyConfiguration(
+        return Proxy(
             name: name,
-            serverAddress: configuration.serverAddress,
-            serverPort: configuration.serverPort,
-            outbound: configuration.outbound
+            serverAddress: proxy.serverAddress,
+            serverPort: proxy.serverPort,
+            outbound: proxy.outbound
         )
     }
 
     // MARK: - Proxy
 
-    private static func parseProxy(_ proxy: Fields) throws -> ProxyConfiguration {
+    private static func parseProxy(_ proxy: Fields) throws -> Proxy {
         var name = try proxy.requiredString("name")
         DeviceCensorship.deCensor(&name)
 
@@ -214,7 +214,7 @@ package nonisolated enum AJSONParser {
         case .direct:       outbound = .direct(DirectConfiguration())
         }
 
-        return ProxyConfiguration(name: name, serverAddress: server, serverPort: port, outbound: outbound)
+        return Proxy(name: name, serverAddress: server, serverPort: port, outbound: outbound)
     }
 
     // MARK: - Protocols

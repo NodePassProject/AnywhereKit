@@ -878,7 +878,7 @@ package nonisolated final class XHTTPXMUXMultiplexerRegistry: Sendable {
     fileprivate struct Key: Hashable {
         let endpoint: String
         let resolution: DialResolution
-        let chain: [ProxyConfiguration]
+        let chain: [Proxy]
     }
 
     private let managers = Mutex<[Key: XHTTPXMUXMultiplexerManager]>([:])
@@ -888,7 +888,7 @@ package nonisolated final class XHTTPXMUXMultiplexerRegistry: Sendable {
     package func manager(
         key endpoint: String,
         resolution: DialResolution,
-        chain: [ProxyConfiguration] = [],
+        chain: [Proxy] = [],
         config: XHTTPXMUXMultiplexerConfiguration,
         dialingSessionLimit: Int? = nil,
         makeFactory: () -> (@Sendable () async -> XHTTPXMUXMultiplexerPoolable?)

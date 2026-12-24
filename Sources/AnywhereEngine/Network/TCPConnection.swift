@@ -31,7 +31,7 @@ package actor TCPConnection: MITMSessionHost {
 
     package private(set) var dstHost: String
 
-    package private(set) var configuration: ProxyConfiguration
+    package private(set) var proxy: Proxy
 
     private var proxyClient: ProxyClient?
     private var proxyConnection: ProxyConnection?
@@ -137,7 +137,7 @@ package actor TCPConnection: MITMSessionHost {
     }
     private enum DialRoute: Sendable {
         case direct
-        case proxy(configuration: ProxyConfiguration, isDefault: Bool)
+        case proxy(Proxy, isDefault: Bool)
     }
     private enum NurseryJob: Sendable {
         case dial(DialJob)
@@ -159,7 +159,7 @@ package actor TCPConnection: MITMSessionHost {
         source: RequestSource,
         dstHost: String,
         dstPort: UInt16,
-        configuration: ProxyConfiguration,
+        proxy: Proxy,
         routeTarget: RouteTarget,
         ruleSetName: String? = nil,
         routeIsPinned: Bool = false,
@@ -174,7 +174,7 @@ package actor TCPConnection: MITMSessionHost {
         self.routeIsPinned = routeIsPinned
         self.dstHost = dstHost
         self.dstPort = dstPort
-        self.configuration = configuration
+        self.proxy = proxy
         self.routeTarget = routeTarget
         self.ruleMatched = ruleSetName != nil
         self.ruleSetName = ruleSetName
@@ -299,11 +299,11 @@ package actor TCPConnection: MITMSessionHost {
             publishRoute()
             rejectSilently()
         case .proxy(let id):
-            guard let resolved = router.resolveConfiguration(action: match.action) else { return }
+            guard let resolved = router.resolveProxy(action: match.action) else { return }
             ruleMatched = true
             ruleSetName = match.ruleSetName
             routeTarget = .proxy(id)
-            configuration = resolved
+            proxy = resolved
         }
     }
 
@@ -439,8 +439,8 @@ package actor TCPConnection: MITMSessionHost {
             ruleMatched = true
             ruleSetName = match.ruleSetName
             routeTarget = match.action
-            if let defaultConfiguration = stack.udpConfig().configuration {
-                configuration = defaultConfiguration
+            if let defaultProxy = stack.udpConfig().proxy {
+                proxy = defaultProxy
             }
         case .direct:
             ruleMatched = true
@@ -453,11 +453,11 @@ package actor TCPConnection: MITMSessionHost {
             publishRoute()
             rejectSilently()
         case .proxy(let id):
-            guard let resolved = router.resolveConfiguration(action: match.action) else { return }
+            guard let resolved = router.resolveProxy(action: match.action) else { return }
             ruleMatched = true
             ruleSetName = match.ruleSetName
             routeTarget = .proxy(id)
-            configuration = resolved
+            proxy = resolved
         }
     }
 
@@ -532,7 +532,7 @@ package actor TCPConnection: MITMSessionHost {
     private func connectProxy() async -> Establishment {
         // Protocol-specific policy selects the prefix that can ride the opening write.
         let initialData: Data?
-        let prefixLength = configuration.outboundProtocol.initialDataPolicy.prefixLength(
+        let prefixLength = proxy.outboundProtocol.initialDataPolicy.prefixLength(
             for: pendingData.count
         )
         if prefixLength > 0 {
@@ -543,8 +543,8 @@ package actor TCPConnection: MITMSessionHost {
         }
 
         let client = ProxyClient(
-            configuration: configuration,
-            isDefaultProxy: stack?.isDefaultConfiguration(configuration.id) ?? false
+            proxy: proxy,
+            isDefaultProxy: stack?.isDefaultProxy(proxy.id) ?? false
         )
         self.proxyClient = client
 
@@ -1012,7 +1012,7 @@ package actor TCPConnection: MITMSessionHost {
     }
 
     private enum UpstreamRoute {
-        case route(target: RouteTarget, configuration: ProxyConfiguration?)
+        case route(target: RouteTarget, proxy: Proxy?)
         case reject
 
         var target: RouteTarget {
@@ -1033,9 +1033,9 @@ package actor TCPConnection: MITMSessionHost {
             throw AnywhereError.routing(.rejectedByRule(host: host))
         case .route(_, nil):
             route = .direct
-        case .route(_, let configuration?):
-            route = .proxy(configuration: configuration,
-                           isDefault: stack?.isDefaultConfiguration(configuration.id) ?? false)
+        case .route(_, let proxy?):
+            route = .proxy(proxy,
+                           isDefault: stack?.isDefaultProxy(proxy.id) ?? false)
         }
 
         nextDialID += 1
@@ -1083,9 +1083,9 @@ package actor TCPConnection: MITMSessionHost {
         switch job.route {
         case .direct:
             return try await dialDirectUpstream(host: job.host, port: job.port)
-        case .proxy(let configuration, let isDefault):
+        case .proxy(let proxy, let isDefault):
             return try await dialProxyUpstream(
-                configuration: configuration,
+                proxy: proxy,
                 isDefault: isDefault,
                 host: job.host,
                 port: job.port
@@ -1115,9 +1115,9 @@ package actor TCPConnection: MITMSessionHost {
         }
     }
 
-    private func dialProxyUpstream(configuration: ProxyConfiguration, isDefault: Bool,
+    private func dialProxyUpstream(proxy: Proxy, isDefault: Bool,
                                    host: String, port: UInt16) async throws -> MITMDialResult {
-        let client = ProxyClient(configuration: configuration, isDefaultProxy: isDefault)
+        let client = ProxyClient(proxy: proxy, isDefaultProxy: isDefault)
         do {
             let connection = try await withDialDeadline(.seconds(TunnelConstants.handshakeTimeout), onExpiry: {
                 client.cancel()
@@ -1186,8 +1186,8 @@ package actor TCPConnection: MITMSessionHost {
         guard phase != .closed else { return resolved.route }
         if isOwnHost {
             routeTarget = resolved.route.target
-            if case .route(_, let configuration?) = resolved.route {
-                self.configuration = configuration
+            if case .route(_, let proxy?) = resolved.route {
+                self.proxy = proxy
             }
             ruleSetName = resolved.ruleSetName
             publishRoute()
@@ -1204,7 +1204,7 @@ package actor TCPConnection: MITMSessionHost {
             return applied
         }
         if routeIsPinned || host.caseInsensitiveCompare(mitmSNI ?? dstHost) == .orderedSame {
-            let route: UpstreamRoute = .route(target: routeTarget, configuration: bypass ? nil : configuration)
+            let route: UpstreamRoute = .route(target: routeTarget, proxy: bypass ? nil : proxy)
             return (route, ruleSetName)
         }
         if let router = stack?.domainRouter,
@@ -1221,12 +1221,12 @@ package actor TCPConnection: MITMSessionHost {
         case .default, .defaultProxy:
             return (defaultUpstreamRoute(as: match.action), match.ruleSetName)
         case .direct:
-            return (.route(target: .direct, configuration: nil), match.ruleSetName)
+            return (.route(target: .direct, proxy: nil), match.ruleSetName)
         case .reject:
             return (.reject, match.ruleSetName)
         case .proxy:
-            guard let configuration = stack?.domainRouter.resolveConfiguration(action: match.action) else { return nil }
-            return (.route(target: match.action, configuration: configuration), match.ruleSetName)
+            guard let proxy = stack?.domainRouter.resolveProxy(action: match.action) else { return nil }
+            return (.route(target: match.action, proxy: proxy), match.ruleSetName)
         }
     }
 
@@ -1252,9 +1252,9 @@ package actor TCPConnection: MITMSessionHost {
 
     private func defaultUpstreamRoute(as target: RouteTarget = .default) -> UpstreamRoute {
         guard let stack, case .proxy = policy?.defaultRouteTarget else {
-            return .route(target: target, configuration: nil)
+            return .route(target: target, proxy: nil)
         }
-        return .route(target: target, configuration: stack.udpConfig().configuration)
+        return .route(target: target, proxy: stack.udpConfig().proxy)
     }
 
     // MARK: - Close / abort / teardown

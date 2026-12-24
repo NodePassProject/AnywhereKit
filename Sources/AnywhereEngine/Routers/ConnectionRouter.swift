@@ -11,7 +11,7 @@ import AnywhereCore
 
 package nonisolated struct RouteDecision {
     package enum Action {
-        case route(target: RouteTarget, configuration: ProxyConfiguration?, ruleSetName: String?)
+        case route(target: RouteTarget, proxy: Proxy?, ruleSetName: String?)
         case reject(ruleSetName: String?)
         case unreachable
     }
@@ -54,7 +54,7 @@ package nonisolated final class ConnectionRouter: Sendable {
                 if TunnelAddress.isOnLink(ip), policy.defaultRouteTarget != .direct {
                     return RouteDecision(host: ip, hostIsResolvedDomain: false, action: .unreachable)
                 }
-                return RouteDecision(host: ip, hostIsResolvedDomain: false, action: .route(target: .default, configuration: nil, ruleSetName: nil))
+                return RouteDecision(host: ip, hostIsResolvedDomain: false, action: .route(target: .default, proxy: nil, ruleSetName: nil))
             }
             return RouteDecision(
                 host: ip,
@@ -103,13 +103,13 @@ package nonisolated final class ConnectionRouter: Sendable {
                 return RouteDecision(
                     host: domain,
                     hostIsResolvedDomain: true,
-                    action: .route(target: .default, configuration: nil, ruleSetName: nil),
+                    action: .route(target: .default, proxy: nil, ruleSetName: nil),
                     ipRuleLookupPending: true
                 )
             }
         }
 
-        return RouteDecision(host: domain, hostIsResolvedDomain: true, action: .route(target: .default, configuration: nil, ruleSetName: nil))
+        return RouteDecision(host: domain, hostIsResolvedDomain: true, action: .route(target: .default, proxy: nil, ruleSetName: nil))
     }
 
     private func markingIfRejected(
@@ -217,14 +217,14 @@ package nonisolated final class ConnectionRouter: Sendable {
     private func action(for match: DomainRouter.Match) -> RouteDecision.Action {
         switch match.action {
         case .default, .defaultProxy:
-            return .route(target: match.action, configuration: nil, ruleSetName: match.ruleSetName)
+            return .route(target: match.action, proxy: nil, ruleSetName: match.ruleSetName)
         case .direct:
-            return .route(target: .direct, configuration: nil, ruleSetName: match.ruleSetName)
+            return .route(target: .direct, proxy: nil, ruleSetName: match.ruleSetName)
         case .reject:
             return .reject(ruleSetName: match.ruleSetName)
         case .proxy(let id):
-            let configuration = domainRouter.resolveConfiguration(action: match.action)
-            return .route(target: .proxy(id), configuration: configuration, ruleSetName: match.ruleSetName)
+            let proxy = domainRouter.resolveProxy(action: match.action)
+            return .route(target: .proxy(id), proxy: proxy, ruleSetName: match.ruleSetName)
         }
     }
 }

@@ -9,11 +9,11 @@ import Foundation
 import Synchronization
 
 package nonisolated final class VLESSVisionUDPMultiplexerPool: Sendable {
-    package let configuration: ProxyConfiguration
+    package let proxy: Proxy
     private let multiplexers = Mutex<[VLESSVisionUDPMultiplexer]>([])
 
-    package init(configuration: ProxyConfiguration) {
-        self.configuration = configuration
+    package init(proxy: Proxy) {
+        self.proxy = proxy
     }
     
     package func acquireStream(
@@ -33,7 +33,7 @@ package nonisolated final class VLESSVisionUDPMultiplexerPool: Sendable {
             }
             
             let created = VLESSVisionUDPMultiplexer(
-                configuration: configuration,
+                proxy: proxy,
                 reservedForXUDP: globalID != nil,
                 onClose: { [weak self] multiplexer in
                     self?.multiplexers.withLock { $0.removeAll { $0 === multiplexer } }
@@ -77,9 +77,9 @@ nonisolated extension VLESSVisionUDPMultiplexerPool: UDPMultiplexerPool {
 
 // MARK: - Configuration hook
 
-nonisolated extension ProxyConfiguration {
+nonisolated extension Proxy {
     package func makeUDPMultiplexerPool() -> (any UDPMultiplexerPool)? {
         guard case .vless = outbound else { return nil }
-        return VLESSVisionUDPMultiplexerPool(configuration: self)
+        return VLESSVisionUDPMultiplexerPool(proxy: self)
     }
 }

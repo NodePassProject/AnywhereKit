@@ -13,8 +13,8 @@ package nonisolated struct RoutingSnapshot {
     package let customRuleSets: [CustomRoutingRuleSet]
     package let modules: [Module]
     package let moduleAssignments: [String: String]
-    package let configurations: [ProxyConfiguration]
-    package let chains: [ProxyChain]
+    package let proxies: [Proxy]
+    package let chains: [Chain]
 }
 
 @MainActor
@@ -22,17 +22,17 @@ package struct RoutingExportScheduler {
     package let debouncer: Debouncer
     package let ruleSetStore: RoutingRuleSetStore
     package let moduleStore: ModuleStore
-    package let configurationStore: ConfigurationStore
+    package let proxyStore: ProxyStore
     package let chainStore: ChainStore
 
     package func schedule() {
-        debouncer.schedule { [ruleSetStore, moduleStore, configurationStore, chainStore] in
+        debouncer.schedule { [ruleSetStore, moduleStore, proxyStore, chainStore] in
             let snapshot = RoutingSnapshot(
                 ruleSets: ruleSetStore.ruleSets,
                 customRuleSets: ruleSetStore.customRuleSets,
                 modules: moduleStore.modules.filter(\.enabled),
                 moduleAssignments: moduleStore.routingRuleSetAssignments,
-                configurations: configurationStore.configurations,
+                proxies: proxyStore.proxies,
                 chains: chainStore.chains
             )
             await RoutingExportOperation(snapshot: snapshot).run()
@@ -46,9 +46,9 @@ package struct RoutingExportOperation {
         let address: String
         let subscriptionId: UUID?
 
-        init(_ configuration: ProxyConfiguration) {
-            address = configuration.serverAddress
-            subscriptionId = configuration.subscriptionId
+        init(_ proxy: Proxy) {
+            address = proxy.serverAddress
+            subscriptionId = proxy.subscriptionId
         }
     }
 
@@ -62,10 +62,10 @@ package struct RoutingExportOperation {
         let customRuleSets = snapshot.customRuleSets
         let modules = snapshot.modules
         let moduleAssignments = snapshot.moduleAssignments
-        let configurations = snapshot.configurations
+        let proxies = snapshot.proxies
         let chains = snapshot.chains
 
-        var idsToResolve = ruleSets.compactMap(\.assignedConfigurationId)
+        var idsToResolve = ruleSets.compactMap(\.assignedProxyId)
         for module in modules {
             for ruleSet in module.routingRuleSets {
                 if let assignedId = moduleAssignments[ruleSet.id.uuidString] {
@@ -73,21 +73,21 @@ package struct RoutingExportOperation {
                 }
             }
         }
-        var resolvedTargets: [String: ProxyConfiguration] = [:]
+        var resolvedTargets: [String: Proxy] = [:]
         for assignedId in idsToResolve {
             guard resolvedTargets[assignedId] == nil,
                   let id = UUID(uuidString: assignedId) else { continue }
-            if let direct = configurations.first(where: { $0.id == id }) {
+            if let direct = proxies.first(where: { $0.id == id }) {
                 resolvedTargets[assignedId] = direct
             } else if let chain = chains.first(where: { $0.id == id }),
-                      let composite = chain.resolveComposite(from: configurations) {
+                      let composite = chain.resolveComposite(from: proxies) {
                 resolvedTargets[assignedId] = composite
             }
         }
 
         var resolvedIPs: [Server: String] = [:]
-        for configuration in resolvedTargets.values where configuration.chain?.isEmpty ?? true {
-            let server = Server(configuration)
+        for proxy in resolvedTargets.values where proxy.chain?.isEmpty ?? true {
+            let server = Server(proxy)
             guard !server.address.isEmpty, resolvedIPs[server] == nil else { continue }
             if let ip = await DNSResolver.proxies(for: server.subscriptionId).resolveHost(server.address) {
                 resolvedIPs[server] = ip
@@ -96,9 +96,9 @@ package struct RoutingExportOperation {
 
         await Task.detached {
             var entries: [RoutingBinaryWriter.Entry] = []
-            var configurationsById: [String: ProxyConfiguration] = [:]
+            var proxiesById: [String: Proxy] = [:]
             
-            func resolve(_ explicitId: String?) -> (action: RoutingBinaryFormat.Action, configId: UUID?)? {
+            func resolve(_ explicitId: String?) -> (action: RoutingBinaryFormat.Action, proxyId: UUID?)? {
                 guard let explicitId else { return (.fallback, nil) }
                 switch explicitId {
                 case "PROXY": return (.defaultProxy, nil)
@@ -106,9 +106,9 @@ package struct RoutingExportOperation {
                 case "REJECT": return (.reject, nil)
                 default: break
                 }
-                guard let configuration = resolvedTargets[explicitId],
+                guard let proxy = resolvedTargets[explicitId],
                       let id = UUID(uuidString: explicitId) else { return nil }
-                configurationsById[explicitId] = configuration.withResolvedIP(resolvedIPs[Server(configuration)])
+                proxiesById[explicitId] = proxy.withResolvedIP(resolvedIPs[Server(proxy)])
                 return (.proxy, id)
             }
             
@@ -121,7 +121,7 @@ package struct RoutingExportOperation {
                         .init(
                             tier: explicitId == nil ? .neutral : .user,
                             action: resolved.action,
-                            configId: resolved.configId,
+                            proxyId: resolved.proxyId,
                             name: module.qualifiedName(for: ruleSet.name),
                             rules: ruleSet.rules
                         )
@@ -130,7 +130,7 @@ package struct RoutingExportOperation {
             }
 
             for ruleSet in ruleSets.reversed() {
-                let explicitId = ruleSet.assignedConfigurationId
+                let explicitId = ruleSet.assignedProxyId
                 if explicitId == nil, ruleSet.id == "ADBlock" { continue }
 
                 let rules: [RoutingRule]
@@ -152,7 +152,7 @@ package struct RoutingExportOperation {
                 } else {
                     tier = ruleSet.name == "ADBlock" ? .adBlock : .builtIn
                 }
-                entries.append(.init(tier: tier, action: resolved.action, configId: resolved.configId, name: ruleSet.name, rules: rules))
+                entries.append(.init(tier: tier, action: resolved.action, proxyId: resolved.proxyId, name: ruleSet.name, rules: rules))
             }
 
             let countryCode = AWCore.getBypassCountryCode()
@@ -163,7 +163,7 @@ package struct RoutingExportOperation {
                         .init(
                             tier: .bypass,
                             action: .direct,
-                            configId: nil,
+                            proxyId: nil,
                             name: String(localized: "Country Bypass", bundle: .module),
                             rules: bypass
                         )
@@ -173,8 +173,8 @@ package struct RoutingExportOperation {
 
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
-            let configurationData = (try? encoder.encode(configurationsById)) ?? Data([0x7B, 0x7D])  // "{}"
-            let data = RoutingBinaryWriter.encode(configurationData: configurationData, entries: entries)
+            let proxyData = (try? encoder.encode(proxiesById)) ?? Data([0x7B, 0x7D])
+            let data = RoutingBinaryWriter.encode(proxyData: proxyData, entries: entries)
 
             if data != AWCore.getRoutingData() {
                 AWCore.setRoutingData(data)
@@ -188,30 +188,30 @@ package nonisolated struct RoutingBinaryWriter {
     package struct Entry {
         package let tier: RoutingBinaryFormat.Tier
         package let action: RoutingBinaryFormat.Action
-        package let configId: UUID?
+        package let proxyId: UUID?
         package let name: String
         package let rules: [RoutingRule]
     }
 
     private var bytes: [UInt8] = []
 
-    package static func encode(configurationData: Data, entries: [Entry]) -> Data {
+    package static func encode(proxyData: Data, entries: [Entry]) -> Data {
         var writer = RoutingBinaryWriter()
-        writer.bytes.reserveCapacity(configurationData.count + entries.reduce(0) { $0 + $1.rules.count * 24 } + 16)
+        writer.bytes.reserveCapacity(proxyData.count + entries.reduce(0) { $0 + $1.rules.count * 24 } + 16)
 
         writer.append(RoutingBinaryFormat.magic)
-        writer.u32(UInt32(configurationData.count))
-        writer.append(configurationData)
+        writer.u32(UInt32(proxyData.count))
+        writer.append(proxyData)
         writer.u32(UInt32(entries.count))
 
         for entry in entries {
             writer.bytes.append(entry.tier.rawValue)
             writer.bytes.append(entry.action.rawValue)
-            if entry.action == .proxy, let id = entry.configId {
+            if entry.action == .proxy, let id = entry.proxyId {
                 writer.append(withUnsafeBytes(of: id.uuid) { Array($0) })
             }
             let ruleCountOffset = writer.bytes.count
-            writer.u32(0)  // back-patched once the kept rules are counted
+            writer.u32(0)
             var kept: UInt32 = 0
             for rule in entry.rules {
                 let value: String

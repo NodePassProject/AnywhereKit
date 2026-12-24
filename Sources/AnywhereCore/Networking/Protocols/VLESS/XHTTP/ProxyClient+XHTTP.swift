@@ -30,7 +30,7 @@ nonisolated extension ProxyClient {
     }
 
     private func decideXHTTPHTTPVersion(for xraySecurityLayer: XraySecurityLayer? = nil) -> XHTTPHTTPVersion {
-        let security = xraySecurityLayer ?? configuration.xraySecurityLayer
+        let security = xraySecurityLayer ?? proxy.xraySecurityLayer
         if case .reality = security {
             return .http2
         }
@@ -91,7 +91,7 @@ nonisolated extension ProxyClient {
     }
 
     package func connectWithXHTTP(_ request: ProxyRequest) async throws -> ProxyConnection {
-        guard case .xhttp(let xhttpConfig) = configuration.xrayTransportLayer else {
+        guard case .xhttp(let xhttpConfig) = proxy.xrayTransportLayer else {
             throw AnywhereError.proxy(.xhttp, .invalidConfiguration(detail: "XHTTP transport specified but no XHTTP configuration"))
         }
 
@@ -99,7 +99,7 @@ nonisolated extension ProxyClient {
 
         var resolvedMode: XHTTPMode
         if xhttpConfig.mode == .auto {
-            if case .reality = configuration.xraySecurityLayer {
+            if case .reality = proxy.xraySecurityLayer {
                 resolvedMode = .streamOne
             } else {
                 resolvedMode = .packetUp
@@ -139,7 +139,7 @@ nonisolated extension ProxyClient {
         let needsUploadFactory = httpVersion == .http11 && (mode == .packetUp || mode == .streamUp)
         let uploadFactory = needsUploadFactory
             ? makeXHTTPUploadFactory(
-                security: configuration.xraySecurityLayer,
+                security: proxy.xraySecurityLayer,
                 httpVersion: httpVersion,
                 mode: mode,
                 xmux: xhttpConfig.effectiveXMUX
@@ -237,9 +237,9 @@ nonisolated extension ProxyClient {
     private enum XHTTPLegRoute {
         case direct
         case overTunnel(ProxyConnection)
-        case buildChain([ProxyConfiguration])
+        case buildChain([Proxy])
 
-        var poolChain: [ProxyConfiguration]? {
+        var poolChain: [Proxy]? {
             switch self {
             case .direct: []
             case .buildChain(let chain): chain
@@ -256,11 +256,11 @@ nonisolated extension ProxyClient {
     private func mainXHTTPEndpoint() -> XHTTPEndpoint {
         XHTTPEndpoint(
             directHost: directDialHost,
-            chainHost: configuration.serverAddress,
-            serverName: configuration.xraySecurityLayer.serverName(fallback: configuration.serverAddress),
-            port: configuration.serverPort,
-            resolution: configuration.dialResolution,
-            security: configuration.xraySecurityLayer
+            chainHost: proxy.serverAddress,
+            serverName: proxy.xraySecurityLayer.serverName(fallback: proxy.serverAddress),
+            port: proxy.serverPort,
+            resolution: proxy.dialResolution,
+            security: proxy.xraySecurityLayer
         )
     }
 
@@ -270,13 +270,13 @@ nonisolated extension ProxyClient {
             chainHost: downloadSettings.serverAddress,
             serverName: downloadSettings.xraySecurityLayer.serverName(fallback: downloadSettings.serverAddress),
             port: downloadSettings.serverPort,
-            resolution: configuration.dialResolution,
+            resolution: proxy.dialResolution,
             security: downloadSettings.xraySecurityLayer
         )
     }
 
-    private var xhttpDialChain: [ProxyConfiguration]? {
-        if let chain = configuration.chain, !chain.isEmpty { return chain }
+    private var xhttpDialChain: [Proxy]? {
+        if let chain = proxy.chain, !chain.isEmpty { return chain }
         return parentChain.isEmpty ? nil : parentChain
     }
 
@@ -334,7 +334,7 @@ nonisolated extension ProxyClient {
 
     private func acquirePooledH3(
         endpoint: XHTTPEndpoint,
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         xmux: XHTTPXMUXMultiplexerConfiguration,
         xhttp: XHTTPConfiguration,
         mode: XHTTPMode,
@@ -390,7 +390,7 @@ nonisolated extension ProxyClient {
 
     private func acquirePooledH2(
         endpoint: XHTTPEndpoint,
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         xmux: XHTTPXMUXMultiplexerConfiguration,
         xhttp: XHTTPConfiguration,
         mode: XHTTPMode,
@@ -437,7 +437,7 @@ nonisolated extension ProxyClient {
         port: UInt16,
         resolution: DialResolution,
         security: XraySecurityLayer,
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         useResolvedAddressForDirectDial: Bool
     ) async throws -> XHTTPH2Multiplexer {
         func bringUp(_ transport: any ByteTransport, retaining object: (any Sendable)?) async throws -> XHTTPH2Multiplexer {
@@ -679,7 +679,7 @@ nonisolated extension ProxyClient {
         port: UInt16,
         resolution: DialResolution,
         security: XraySecurityLayer,
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         useResolvedAddressForDirectDial: Bool
     ) async -> XHTTPH1Multiplexer? {
         func wrap(_ transport: any ByteTransport, retaining object: (any Sendable)?) -> XHTTPH1Multiplexer {

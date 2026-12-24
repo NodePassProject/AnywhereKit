@@ -22,7 +22,7 @@ package final class AppContainer {
     package let stats = ConnectionStats()
     package let appState = AppState()
 
-    package let configurationStore: ConfigurationStore
+    package let proxyStore: ProxyStore
     package let chainStore: ChainStore
     package let groupStore: GroupStore
     package let subscriptionStore: SubscriptionStore
@@ -31,6 +31,9 @@ package final class AppContainer {
     package let moduleStore: ModuleStore
     package let certificateStore: CertificateStore
 
+    package let settingsSync: SettingsSync
+    package var onSyncedSettingsChange: ((Set<SyncedSettings.Setting>) -> Void)?
+
     private let routingExportDebouncer = Debouncer(interval: .seconds(2))
     private let mitmExportDebouncer = Debouncer(interval: .milliseconds(500))
     private var started = false
@@ -38,8 +41,11 @@ package final class AppContainer {
     package init(syncStore: SyncStore = .shared, tunnelProvider: TunnelProviding? = nil) {
         self.syncStore = syncStore
 
+        settingsSync = SettingsSync(syncStore: syncStore)
+        settingsSync.synchronize()
+
         tunnel = TunnelController(provider: tunnelProvider ?? LiveTunnelProvider())
-        configurationStore = ConfigurationStore(syncStore: syncStore)
+        proxyStore = ProxyStore(syncStore: syncStore)
         chainStore = ChainStore(syncStore: syncStore)
         groupStore = GroupStore(syncStore: syncStore)
         subscriptionStore = SubscriptionStore(syncStore: syncStore)
@@ -56,7 +62,7 @@ package final class AppContainer {
             debouncer: routingExportDebouncer,
             ruleSetStore: routingRuleSetStore,
             moduleStore: moduleStore,
-            configurationStore: configurationStore,
+            proxyStore: proxyStore,
             chainStore: chainStore
         )
     }
@@ -71,7 +77,7 @@ package final class AppContainer {
 
     package var mutationReaction: StoreMutationReaction {
         StoreMutationReaction(
-            configurationStore: configurationStore,
+            proxyStore: proxyStore,
             subscriptionStore: subscriptionStore,
             chainStore: chainStore,
             routingRuleSetStore: routingRuleSetStore,
@@ -90,7 +96,10 @@ package final class AppContainer {
         guard !started else { return }
         started = true
 
-        Task { await LoadOperation(configurationStore: configurationStore, reaction: mutationReaction).run() }
+        settingsSync.onRemoteChange = { [weak self] in self?.syncedSettingsDidChange($0) }
+        settingsSync.start()
+
+        Task { await LoadOperation(proxyStore: proxyStore, reaction: mutationReaction).run() }
         observeTunnelStatus()
         observeSelection()
         routingExportScheduler.schedule()
@@ -98,6 +107,24 @@ package final class AppContainer {
         tunnel.start()
     }
     
+    private func syncedSettingsDidChange(_ changed: Set<SyncedSettings.Setting>) {
+        if changed.contains(.hostMappings) {
+            DNSHosts.shared.invalidate()
+        }
+        if changed.contains(.trustedCertificateSHA256s) {
+            certificateStore.reload()
+        }
+        if !changed.isDisjoint(with: [.bypassCountryCode, .ruleSetAssignments, .moduleRuleSetAssignments]) {
+            routingRuleSetStore.reloadSettings()
+            moduleStore.reloadAssignments()
+            routingExportScheduler.schedule()
+        }
+        for change in Set(changed.compactMap(\.change)) {
+            AWNotificationCenter.post(change)
+        }
+        onSyncedSettingsChange?(changed)
+    }
+
     private func observeTunnelStatus() {
         withObservationTracking {
             _ = tunnel.rawStatus
@@ -112,12 +139,12 @@ package final class AppContainer {
     
     private func observeSelection() {
         withObservationTracking {
-            _ = selection.selectedConfiguration
+            _ = selection.selectedProxy
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.observeSelection()
-                await self.tunnel.publish(self.selection.selectedConfiguration)
+                await self.tunnel.publish(self.selection.selectedProxy)
             }
         }
     }

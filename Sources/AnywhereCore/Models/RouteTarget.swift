@@ -14,7 +14,7 @@ package nonisolated enum RouteTarget: Hashable, Sendable {
     case reject
     case proxy(UUID)
 
-    package var configurationID: UUID? {
+    package var proxyID: UUID? {
         if case .proxy(let id) = self { return id }
         return nil
     }

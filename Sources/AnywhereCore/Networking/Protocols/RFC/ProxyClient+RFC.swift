@@ -9,7 +9,7 @@ import Foundation
 
 extension ProxyClient {
     package func connectWithRFC(_ request: ProxyRequest) async throws -> ProxyConnection {
-        guard case .rfc(let rfc) = configuration.outbound else {
+        guard case .rfc(let rfc) = proxy.outbound else {
             throw AnywhereError.proxy(.rfc, .invalidConfiguration(detail: "RFC outbound expected"))
         }
 
@@ -22,7 +22,7 @@ extension ProxyClient {
         let credentials = rfc.basicCredentials
         
         let chained = tunnel != nil
-        let pool = chained ? nil : RFCMultiplexerRegistry.shared.pool(for: configuration)
+        let pool = chained ? nil : RFCMultiplexerRegistry.shared.pool(for: proxy)
         if let pool, let warm = pool.reserveWarmSession() {
             do {
                 return try await openRFCTunnel(
@@ -94,7 +94,7 @@ extension ProxyClient {
     private func dialRFC(securityLayer: GenericSecurityLayer) async throws -> RFCDial {
         try await Self.withChainTunnel(
             through: undialedChain,
-            to: (configuration.serverAddress, configuration.serverPort),
+            to: (proxy.serverAddress, proxy.serverPort),
             useResolvedAddressForDirectDial: useResolvedAddressForDirectDial
         ) { chainTunnel in
             try await dialRFC(securityLayer: securityLayer, tunnel: chainTunnel ?? self.tunnel)
@@ -121,8 +121,8 @@ extension ProxyClient {
             } else {
                 record = try await tlsClient.connect(
                     host: directDialHost,
-                    port: configuration.serverPort,
-                    resolution: configuration.dialResolution
+                    port: proxy.serverPort,
+                    resolution: proxy.dialResolution
                 )
             }
             let alpn = record.negotiatedALPN
@@ -139,8 +139,8 @@ extension ProxyClient {
             } else {
                 let tcp = TCPTransport(
                     host: directDialHost,
-                    port: configuration.serverPort,
-                    resolution: configuration.dialResolution
+                    port: proxy.serverPort,
+                    resolution: proxy.dialResolution
                 )
                 try await tcp.connect()
                 transport = tcp

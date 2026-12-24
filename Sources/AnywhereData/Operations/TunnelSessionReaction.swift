@@ -26,8 +26,8 @@ package struct TunnelSessionReaction {
             if status == .disconnected || status == .invalid {
                 stats.reset()
                 if tunnel.consumePendingReconnect(),
-                   let configuration = selection.selectedConfiguration {
-                    tunnel.connect(using: configuration)
+                   let proxy = selection.selectedProxy {
+                    tunnel.connect(using: proxy)
                 }
             }
         }

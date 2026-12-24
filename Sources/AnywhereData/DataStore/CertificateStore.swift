@@ -19,6 +19,12 @@ package final class CertificateStore {
         fingerprints = AWCore.getTrustedCertificateFingerprints()
     }
 
+    package func reload() {
+        let stored = AWCore.getTrustedCertificateFingerprints()
+        guard stored != fingerprints else { return }
+        fingerprints = stored
+    }
+
     @discardableResult
     package func add(_ fingerprint: String) -> Bool {
         let normalized = Self.normalize(fingerprint)

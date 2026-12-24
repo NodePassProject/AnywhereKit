@@ -1,5 +1,5 @@
 //
-//  OrphanedConfigurationCleanup.swift
+//  OrphanedProxyCleanup.swift
 //  Anywhere
 //
 //  Created by NodePassProject on 11/16/26.
@@ -9,14 +9,14 @@ import Foundation
 import AnywhereCore
 
 @MainActor
-package struct OrphanedConfigurationCleanup {
+package struct OrphanedProxyCleanup {
     package enum UnknownSubscriptionPolicy {
         case keep
         case removeStale
         case remove
     }
 
-    package let configurationStore: ConfigurationStore
+    package let proxyStore: ProxyStore
     package let subscriptionStore: SubscriptionStore
 
     package func run(unknownSubscriptions: UnknownSubscriptionPolicy, now: Date = .now) {
@@ -26,11 +26,11 @@ package struct OrphanedConfigurationCleanup {
         let staleBefore = now.addingTimeInterval(-Tombstone.lifetime)
 
         var deletionDates: [UUID: Date] = [:]
-        for configuration in configurationStore.configurations {
-            guard let subscriptionId = configuration.subscriptionId, !liveIds.contains(subscriptionId) else { continue }
+        for proxy in proxyStore.proxies {
+            guard let subscriptionId = proxy.subscriptionId, !liveIds.contains(subscriptionId) else { continue }
             if let deletedAt = subscriptionDeletionDates[subscriptionId] {
-                if configuration.updatedAt <= deletedAt {
-                    deletionDates[configuration.id] = deletedAt
+                if proxy.updatedAt <= deletedAt {
+                    deletionDates[proxy.id] = deletedAt
                 }
                 continue
             }
@@ -39,13 +39,13 @@ package struct OrphanedConfigurationCleanup {
             case .keep:
                 break
             case .removeStale:
-                if configuration.updatedAt < staleBefore {
-                    deletionDates[configuration.id] = now
+                if proxy.updatedAt < staleBefore {
+                    deletionDates[proxy.id] = now
                 }
             case .remove:
-                deletionDates[configuration.id] = now
+                deletionDates[proxy.id] = now
             }
         }
-        configurationStore.deleteConfigurations(deletedAt: deletionDates)
+        proxyStore.deleteProxies(deletedAt: deletionDates)
     }
 }

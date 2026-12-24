@@ -21,7 +21,7 @@ package nonisolated final class RFCMultiplexerRegistry: Sendable {
         let insecureSkipVerify: Bool
         let echEnabled: Bool
         let echConfig: String
-        let chain: [ProxyConfiguration]
+        let chain: [Proxy]
     }
 
     private struct State {
@@ -36,23 +36,23 @@ package nonisolated final class RFCMultiplexerRegistry: Sendable {
 
     package func unseal() { state.withLock { $0.sealed = false } }
     
-    package func pool(for configuration: ProxyConfiguration) -> RFCMultiplexerPool? {
-        guard case .rfc(let rfc) = configuration.outbound,
+    package func pool(for proxy: Proxy) -> RFCMultiplexerPool? {
+        guard case .rfc(let rfc) = proxy.outbound,
               let tls = rfc.tlsConfiguration else {
             return nil
         }
 
         let key = Key(
-            host: configuration.serverAddress,
-            port: configuration.serverPort,
-            resolution: configuration.dialResolution,
+            host: proxy.serverAddress,
+            port: proxy.serverPort,
+            resolution: proxy.dialResolution,
             serverName: tls.serverName,
             alpn: (tls.alpn ?? RFCProtocol.defaultALPN).joined(separator: ","),
             fingerprint: tls.fingerprint.rawValue,
             insecureSkipVerify: tls.insecureSkipVerify,
             echEnabled: tls.echEnabled,
             echConfig: tls.echConfig ?? "",
-            chain: configuration.chain ?? []
+            chain: proxy.chain ?? []
         )
         
         let pool = state.withLock { state -> RFCMultiplexerPool? in

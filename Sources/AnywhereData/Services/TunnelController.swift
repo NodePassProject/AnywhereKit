@@ -53,10 +53,10 @@ package final class TunnelController {
 
     // MARK: - Actions
 
-    package func connect(using configuration: ProxyConfiguration) {
+    package func connect(using proxy: Proxy) {
         guard isManagerReady else { return }
         Task {
-            await publish(configuration, refreshingIP: true)
+            await publish(proxy, refreshingIP: true)
             do {
                 var request = TunnelStartRequest()
                 #if !os(tvOS)
@@ -91,50 +91,50 @@ package final class TunnelController {
         return true
     }
 
-    // MARK: - Active Configuration
+    // MARK: - Active Proxy
     
-    package func publish(_ configuration: ProxyConfiguration?, refreshingIP: Bool = false) async {
+    package func publish(_ proxy: Proxy?, refreshingIP: Bool = false) async {
         let previous = publishQueue
         let task = Task {
             await previous?.value
-            await Self.reconcileActiveConfiguration(configuration, refreshingIP: refreshingIP)
+            await Self.reconcileActiveProxy(proxy, refreshingIP: refreshingIP)
         }
         publishQueue = task
         await task.value
     }
 
-    nonisolated private static func reconcileActiveConfiguration(
-        _ configuration: ProxyConfiguration?,
+    nonisolated private static func reconcileActiveProxy(
+        _ proxy: Proxy?,
         refreshingIP: Bool
     ) async {
-        guard let configuration else {
-            guard AWCore.getActiveConfigurationData() != nil else { return }
-            try? ActiveConfiguration.store(nil)
-            AWNotificationCenter.post(.activeConfiguration)
+        guard let proxy else {
+            guard AWCore.getActiveProxyData() != nil else { return }
+            try? ActiveProxy.store(nil)
+            AWNotificationCenter.post(.activeProxy)
             return
         }
 
-        let stored = try? ActiveConfiguration.load()
+        let stored = try? ActiveProxy.load()
         if !refreshingIP, let stored,
-           stored.withResolvedIP(nil) == configuration.withResolvedIP(nil) {
+           stored.withResolvedIP(nil) == proxy.withResolvedIP(nil) {
             return
         }
 
-        let resolved: ProxyConfiguration
-        if configuration.chain?.isEmpty == false || configuration.isDirect {
-            resolved = configuration
+        let resolved: Proxy
+        if proxy.chain?.isEmpty == false || proxy.isDirect {
+            resolved = proxy
         } else {
-            let resolvedIP = await DNSResolver.proxies(for: configuration.subscriptionId)
-                .resolveHost(configuration.serverAddress, forceFresh: refreshingIP)
-            resolved = configuration.withResolvedIP(resolvedIP ?? configuration.resolvedIP)
+            let resolvedIP = await DNSResolver.proxies(for: proxy.subscriptionId)
+                .resolveHost(proxy.serverAddress, forceFresh: refreshingIP)
+            resolved = proxy.withResolvedIP(resolvedIP ?? proxy.resolvedIP)
         }
         do {
-            try ActiveConfiguration.store(resolved)
+            try ActiveProxy.store(resolved)
         } catch {
-            logger.report(.tunnel, "Active configuration encode failed", error: error)
+            logger.report(.tunnel, "Active proxy encode failed", error: error)
             return
         }
-        AWNotificationCenter.post(.activeConfiguration)
+        AWNotificationCenter.post(.activeProxy)
     }
 
     // MARK: - Provider IPC

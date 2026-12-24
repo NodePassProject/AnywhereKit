@@ -13,45 +13,21 @@ import AnywhereCore
 @MainActor
 @Observable
 package final class ModuleStore {
-    package private(set) var modules: [Module] = []
-    private var tombstones: [Module] = []
-    
+    package var modules: [Module] { collection.items }
+
     package private(set) var routingRuleSetAssignments: [String: String]
 
-    @ObservationIgnored private let syncStore: SyncStore
-    @ObservationIgnored private var loadedItems: [Data]?
-    @ObservationIgnored private var mutationEpoch = 0
+    @ObservationIgnored private let collection: SyncedCollection<Module>
 
     package init(syncStore: SyncStore) {
-        self.syncStore = syncStore
-        routingRuleSetAssignments = AWCore.getModuleRoutingRuleSetAssignments()
-        let items = syncStore.loadItems(.modules)
-        loadedItems = items
-        let split = Self.decodeSplit(from: items)
-        modules = split.live
-        tombstones = split.tombstones
-        pruneAssignments()
+        collection = SyncedCollection(.modules, in: syncStore)
+        routingRuleSetAssignments = [:]
+        reloadAssignments()
     }
 
     package func reload() async {
-        while true {
-            let previous = loadedItems
-            let epoch = mutationEpoch
-            let outcome = await Task.detached(priority: .utility) {
-                [syncStore] () -> (items: [Data], live: [Module], tombstones: [Module])? in
-                let items = syncStore.loadItems(.modules)
-                guard items != previous else { return nil }
-                let split = Self.decodeSplit(from: items)
-                return (items, split.live, split.tombstones)
-            }.value
-            guard let outcome else { return }
-            guard epoch == mutationEpoch else { continue }
-            loadedItems = outcome.items
-            modules = outcome.live
-            tombstones = outcome.tombstones
-            pruneAssignments()
-            return
-        }
+        guard await collection.reload() else { return }
+        reloadAssignments()
     }
 
     // MARK: - Lookup
@@ -71,26 +47,19 @@ package final class ModuleStore {
     // MARK: - Module CRUD
 
     package func add(_ module: Module, routingSeeds: [UUID: String] = [:]) {
-        let tombstone = tombstones.first { $0.id == module.id }
-        tombstones.removeAll { $0.id == module.id }
-        var stamped = module
-        stamped.updatedAt = SyncStamp.after(tombstone)
-        modules.append(stamped)
-        save()
+        collection.insert(module)
 
-        var assignments = routingRuleSetAssignments
+        var seeded: [String: String?] = [:]
         for (ruleSetId, assignment) in routingSeeds where module.routingRuleSet(id: ruleSetId) != nil {
-            assignments[ruleSetId.uuidString] = assignment
+            seeded[ruleSetId.uuidString] = assignment
         }
-        replaceAssignments(assignments)
+        storeAssignments(seeded)
     }
 
     package func remove(id: UUID) {
-        guard let index = modules.firstIndex(where: { $0.id == id }) else { return }
-        let removed = modules.remove(at: index)
-        recordTombstone(removed)
-        save()
-        pruneAssignments()
+        guard let module = modules.first(where: { $0.id == id }) else { return }
+        collection.remove(id)
+        storeAssignments(Self.cleared(module.routingRuleSets.map(\.id)))
     }
 
     package func remove(atOffsets offsets: IndexSet) {
@@ -101,8 +70,7 @@ package final class ModuleStore {
     }
 
     package func move(fromOffsets source: IndexSet, toOffset destination: Int) {
-        modules.move(fromOffsets: source, toOffset: destination)
-        save()
+        collection.reorder { $0.move(fromOffsets: source, toOffset: destination) }
     }
 
     package func rename(id: UUID, name: String) {
@@ -123,13 +91,7 @@ package final class ModuleStore {
     
     @discardableResult
     private func mutate(id: UUID, _ apply: (inout Module) -> Bool) -> Module? {
-        guard let index = modules.firstIndex(where: { $0.id == id }) else { return nil }
-        var module = modules[index]
-        guard apply(&module) else { return modules[index] }
-        module.updatedAt = SyncStamp.after(modules[index])
-        modules[index] = module
-        save()
-        return module
+        collection.update(id: id, apply)
     }
 
     // MARK: - Routing rule sets
@@ -159,12 +121,13 @@ package final class ModuleStore {
     }
 
     package func removeRoutingRuleSets(atOffsets offsets: IndexSet, in moduleId: UUID) {
-        guard !offsets.isEmpty else { return }
+        guard !offsets.isEmpty, let module = module(id: moduleId) else { return }
+        let removed = offsets.map { module.routingRuleSets[$0].id }
         mutate(id: moduleId) { module in
             module.routingRuleSets.remove(atOffsets: offsets)
             return true
         }
-        pruneAssignments()
+        storeAssignments(Self.cleared(removed))
     }
 
     package func moveRoutingRuleSets(fromOffsets source: IndexSet, toOffset destination: Int, in moduleId: UUID) {
@@ -244,41 +207,49 @@ package final class ModuleStore {
         routingRuleSetAssignments[ruleSetId.uuidString]
     }
 
-    package func setAssignment(_ configurationId: String?, for ruleSetId: UUID) {
-        var assignments = routingRuleSetAssignments
-        assignments[ruleSetId.uuidString] = configurationId
-        replaceAssignments(assignments)
+    package func setAssignment(_ proxyId: String?, for ruleSetId: UUID) {
+        storeAssignments([ruleSetId.uuidString: proxyId])
     }
-    
-    package func clearOrphanedAssignments(availableIds: Set<String>) -> [String] {
-        var assignments = routingRuleSetAssignments
+
+    package func clearOrphanedAssignments(where isOrphan: (String) -> Bool) -> [String] {
+        var cleared: [String: String?] = [:]
         var affected: [String] = []
         for module in modules {
             for ruleSet in module.routingRuleSets {
                 let key = ruleSet.id.uuidString
-                guard let assigned = assignments[key],
+                guard let assigned = routingRuleSetAssignments[key],
                       assigned != "PROXY",
                       assigned != "DIRECT",
                       assigned != "REJECT",
-                      !availableIds.contains(assigned) else { continue }
-                assignments.removeValue(forKey: key)
+                      isOrphan(assigned) else { continue }
+                cleared[key] = .some(nil)
                 affected.append(module.qualifiedName(for: ruleSet.name))
             }
         }
-        replaceAssignments(assignments)
+        storeAssignments(cleared)
         return affected
     }
-    
-    private func pruneAssignments() {
-        replaceAssignments(routingRuleSetAssignments)
-    }
 
-    private func replaceAssignments(_ proposed: [String: String]) {
+    package func reloadAssignments() {
         let live = Set(modules.flatMap { module in module.routingRuleSets.map { $0.id.uuidString } })
-        let next = proposed.filter { live.contains($0.key) }
+        let next = AWCore.getModuleRoutingRuleSetAssignments().filter { live.contains($0.key) }
         guard next != routingRuleSetAssignments else { return }
         routingRuleSetAssignments = next
-        AWCore.setModuleRoutingRuleSetAssignments(next)
+    }
+
+    private func storeAssignments(_ changes: [String: String?]) {
+        if !changes.isEmpty {
+            var assignments = AWCore.getModuleRoutingRuleSetAssignments()
+            for (ruleSetId, target) in changes {
+                assignments[ruleSetId] = target
+            }
+            AWCore.setModuleRoutingRuleSetAssignments(assignments)
+        }
+        reloadAssignments()
+    }
+
+    private static func cleared(_ ruleSetIds: [UUID]) -> [String: String?] {
+        Dictionary(ruleSetIds.map { ($0.uuidString, String?.none) }, uniquingKeysWith: { first, _ in first })
     }
 
     // MARK: - Subscription
@@ -288,35 +259,37 @@ package final class ModuleStore {
         guard let index = modules.firstIndex(where: { $0.id == id }) else { return nil }
         let previous = modules[index]
 
-        let previousRouting = Dictionary(grouping: previous.routingRuleSets, by: \.name)
-        var routingCursor: [String: Int] = [:]
+        let routingIDs = StableIdentity.assign(
+            to: content.routingRuleSets.map { StableIdentity.Incoming(name: $0.name) },
+            existing: previous.routingRuleSets.map { ($0.name, $0.id) },
+            namespace: UUID(namespace: id, name: "routing")
+        )
+        let previousRoutingIDs = Set(previous.routingRuleSets.map(\.id))
         var seeds: [UUID: String] = [:]
-        let routingRuleSets = content.routingRuleSets.map { incoming -> ModuleRoutingRuleSet in
+        let routingRuleSets = zip(content.routingRuleSets, routingIDs).map { incoming, ruleSetId -> ModuleRoutingRuleSet in
             var merged = incoming
-            let cursor = routingCursor[incoming.name, default: 0]
-            if let group = previousRouting[incoming.name], cursor < group.count {
-                merged.id = group[cursor].id
-                routingCursor[incoming.name] = cursor + 1
-            } else if let seed = content.routingSeeds[incoming.id] {
-                seeds[incoming.id] = seed
+            merged.id = ruleSetId
+            if !previousRoutingIDs.contains(ruleSetId), let seed = content.routingSeeds[incoming.id] {
+                seeds[ruleSetId] = seed
             }
             return merged
         }
 
-        let previousMITM = Dictionary(grouping: previous.mitmRuleSets, by: \.name)
-        var mitmCursor: [String: Int] = [:]
-        let mitmRuleSets = content.mitmRuleSets.map { incoming -> ModuleMITMRuleSet in
+        let mitmIDs = StableIdentity.assign(
+            to: content.mitmRuleSets.map { StableIdentity.Incoming(name: $0.name) },
+            existing: previous.mitmRuleSets.map { ($0.name, $0.id) },
+            namespace: UUID(namespace: id, name: "mitm")
+        )
+        let previousMITM = Dictionary(previous.mitmRuleSets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let mitmRuleSets = zip(content.mitmRuleSets, mitmIDs).map { incoming, ruleSetId -> ModuleMITMRuleSet in
             var merged = incoming
-            let cursor = mitmCursor[incoming.name, default: 0]
-            if let group = previousMITM[incoming.name], cursor < group.count {
-                let old = group[cursor]
-                merged.id = old.id
+            merged.id = ruleSetId
+            if let old = previousMITM[ruleSetId] {
                 merged.enabled = old.enabled
                 merged.parameterValues = MITMRuleSetStore.mergedParameterValues(
                     definitions: incoming.parameters,
                     previousValues: old.parameterValues
                 )
-                mitmCursor[incoming.name] = cursor + 1
             }
             return merged
         }
@@ -328,16 +301,14 @@ package final class ModuleStore {
         module.routingRuleSets = routingRuleSets
         module.mitmRuleSets = mitmRuleSets
         guard module != previous else { return previous }
-        module.updatedAt = SyncStamp.after(previous)
-        modules[index] = module
-        save()
+        let updated = collection.update(module)
 
-        var assignments = routingRuleSetAssignments
+        var seeded: [String: String?] = [:]
         for (ruleSetId, assignment) in seeds {
-            assignments[ruleSetId.uuidString] = assignment
+            seeded[ruleSetId.uuidString] = assignment
         }
-        replaceAssignments(assignments)
-        return module
+        storeAssignments(seeded)
+        return updated
     }
 
     // MARK: - Export
@@ -349,26 +320,12 @@ package final class ModuleStore {
             }
         }
     }
+}
 
-    // MARK: - Persistence
-
-    nonisolated private static func decodeSplit(from items: [Data]) -> (live: [Module], tombstones: [Module]) {
-        Tombstone.split(SyncCodec.decodeItems(Module.self, key: .modules, payloads: items))
-    }
-
-    private func recordTombstone(_ module: Module) {
-        var tomb = Module(id: module.id, name: module.name, updatedAt: module.updatedAt)
-        tomb.deletedAt = .now
-        tombstones.removeAll { $0.id == module.id }
-        tombstones.append(tomb)
-    }
-
-    private func save() {
-        mutationEpoch += 1
-        syncStore.save(
-            .modules,
-            items: SyncCodec.encodeItems(modules + tombstones),
-            order: SyncCodec.order(of: modules)
-        )
+nonisolated extension Module: SyncedItem {
+    package func tombstone(deletedAt: Date) -> Module {
+        var tombstone = Module(id: id, name: name, updatedAt: updatedAt)
+        tombstone.deletedAt = deletedAt
+        return tombstone
     }
 }

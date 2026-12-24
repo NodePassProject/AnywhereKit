@@ -120,7 +120,7 @@ extension TunnelStack {
         source: RequestSource,
         generation: UInt64
     ) -> TCPConnection? {
-        guard dataPlaneUp, dataPlaneGeneration.load(ordering: .acquiring) == generation, let defaultConfiguration = configuration else {
+        guard dataPlaneUp, dataPlaneGeneration.load(ordering: .acquiring) == generation, let defaultProxy = proxy else {
             pending.reject(); return nil
         }
         guard admits(source) else {
@@ -144,7 +144,7 @@ extension TunnelStack {
                 source: source,
                 dstHost: ThroughputTest.host,
                 dstPort: pending.destination.port,
-                configuration: defaultConfiguration,
+                proxy: defaultProxy,
                 routeTarget: .direct,
                 routeIsPinned: true
             )
@@ -156,16 +156,16 @@ extension TunnelStack {
         let dstPort = pending.destination.port
         let decision = connectionRouter.decision(forIP: dstIPString, policy: policy)
 
-        var connectionConfiguration = defaultConfiguration
+        var connectionProxy = defaultProxy
         var routeTarget: RouteTarget = .default
         var ruleSetName: String? = nil
 
         switch decision.action {
-        case .route(let target, let configuration, let matchedRuleSet):
+        case .route(let target, let proxy, let matchedRuleSet):
             routeTarget = target
             ruleSetName = matchedRuleSet
-            if let configuration {
-                connectionConfiguration = configuration
+            if let proxy {
+                connectionProxy = proxy
             }
         case .reject(let matchedRuleSet):
             requestLog.record(
@@ -186,10 +186,10 @@ extension TunnelStack {
         var routeIsPinned = false
         if let process = source.resolvedProcess, let action = connectionRouter.action(forProcess: process, host: dstHost, policy: policy) {
             switch action {
-            case .route(let target, let configuration, let matchedRuleSet):
+            case .route(let target, let proxy, let matchedRuleSet):
                 routeTarget = target
                 ruleSetName = matchedRuleSet
-                connectionConfiguration = configuration ?? defaultConfiguration
+                connectionProxy = proxy ?? defaultProxy
                 routeIsPinned = true
             case .reject(let matchedRuleSet):
                 requestLog.record(
@@ -221,7 +221,7 @@ extension TunnelStack {
             source: source,
             dstHost: dstHost,
             dstPort: dstPort,
-            configuration: connectionConfiguration,
+            proxy: connectionProxy,
             routeTarget: routeTarget,
             ruleSetName: ruleSetName,
             routeIsPinned: routeIsPinned,

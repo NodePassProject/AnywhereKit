@@ -15,15 +15,15 @@ package nonisolated enum LatencyTester {
     private static let latencyHost = "captive.apple.com"
     private static let latencyPort: UInt16 = 80
     
-    package nonisolated static func test(_ configuration: ProxyConfiguration) async -> LatencyResult {
+    package nonisolated static func test(_ proxy: Proxy) async -> LatencyResult {
         ConnectionMetrics.shared.suspendRecording()
         defer { ConnectionMetrics.shared.resumeRecording() }
 
         do {
             let latencyMilliseconds = try await withThrowingTaskGroup(of: Int.self) { group in
                 group.addTask {
-                    let testConfiguration = await Self.resolvedConfiguration(configuration)
-                    return try await Self.performTest(testConfiguration)
+                    let testProxy = await Self.resolvedProxy(proxy)
+                    return try await Self.performTest(testProxy)
                 }
                 group.addTask {
                     try await Task.sleep(for: Self.timeout, precision: .relaxed)
@@ -37,11 +37,11 @@ package nonisolated enum LatencyTester {
             return .measured(latencyMilliseconds)
         } catch is CancellationError {
             if !Task.isCancelled {
-                logger.error(.latency, "Timed out", subject: configuration.name)
+                logger.error(.latency, "Timed out", subject: proxy.name)
             }
             return .failed
         } catch {
-            logger.report(.latency, subject: configuration.name, error: error)
+            logger.report(.latency, subject: proxy.name, error: error)
             if case .tls(.certificateValidationFailed)? = AnywhereError.root(of: error) {
                 return .insecure
             }
@@ -51,26 +51,26 @@ package nonisolated enum LatencyTester {
 
     // MARK: - Private
 
-    private static func resolvedConfiguration(_ configuration: ProxyConfiguration) async -> ProxyConfiguration {
-        guard let chain = configuration.chain, let entry = chain.first else {
-            guard !configuration.isDirect else { return configuration }
-            return configuration.withResolvedIP(
-                await DNSResolver.proxies(for: configuration.subscriptionId).resolveHost(configuration.serverAddress, forceFresh: true)
+    private static func resolvedProxy(_ proxy: Proxy) async -> Proxy {
+        guard let chain = proxy.chain, let entry = chain.first else {
+            guard !proxy.isDirect else { return proxy }
+            return proxy.withResolvedIP(
+                await DNSResolver.proxies(for: proxy.subscriptionId).resolveHost(proxy.serverAddress, forceFresh: true)
             )
         }
         let resolvedEntry = entry.withResolvedIP(
             await DNSResolver.proxies(for: entry.subscriptionId).resolveHost(entry.serverAddress, forceFresh: true)
         )
-        return configuration.withChain([resolvedEntry] + chain.dropFirst())
+        return proxy.withChain([resolvedEntry] + chain.dropFirst())
     }
 
-    private static func performTest(_ configuration: ProxyConfiguration) async throws -> Int {
-        let entry = configuration.chain?.first ?? configuration
+    private static func performTest(_ proxy: Proxy) async throws -> Int {
+        let entry = proxy.chain?.first ?? proxy
         if !entry.isDirect {
             _ = await DNSResolver.proxies(for: entry.subscriptionId).resolveAll(entry.serverAddress)
         }
 
-        let client = ProxyClient(configuration: configuration, useResolvedAddressForDirectDial: true)
+        let client = ProxyClient(proxy: proxy, useResolvedAddressForDirectDial: true)
 
         do {
             let ms = try await withTaskCancellationHandler {

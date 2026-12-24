@@ -9,15 +9,15 @@ import Foundation
 
 extension ProxyClient {
     package func connectWithAnyTLS(_ request: ProxyRequest) async throws -> ProxyConnection {
-        guard let anytls = configuration.anytls, !anytls.password.isEmpty,
+        guard let anytls = proxy.anytls, !anytls.password.isEmpty,
               let tlsConfig = anytls.tlsConfiguration else {
             throw AnywhereError.proxy(.anyTLS, .invalidConfiguration(detail: "password not set"))
         }
 
         let directHost = directDialHost
-        let serverHost = configuration.serverAddress
-        let directPort = configuration.serverPort
-        let resolution = configuration.dialResolution
+        let serverHost = proxy.serverAddress
+        let directPort = proxy.serverPort
+        let resolution = proxy.dialResolution
         let tunnel = self.tunnel
         let chain = undialedChain
         let useResolvedAddress = useResolvedAddressForDirectDial
@@ -57,7 +57,7 @@ extension ProxyClient {
             }
             stream = opened
         } else {
-            guard let pool = AnyTLSMultiplexerRegistry.shared.pool(for: configuration, dialOut: dialOut) else {
+            guard let pool = AnyTLSMultiplexerRegistry.shared.pool(for: proxy, dialOut: dialOut) else {
                 throw AnywhereError.proxy(.anyTLS, .notReady)
             }
             stream = try await traced(LogScope(.anyTLS), "stream open") {

@@ -26,9 +26,9 @@ package nonisolated final class SudokuConnectionFactory: Sendable {
 
     private static let preparedConnectionTTL: TimeInterval = 4
     private static let preparedConnectionWaitTimeout: TimeInterval = 0.25
-    private let configuration: ProxyConfiguration
+    private let proxy: Proxy
     private let directDialHost: String
-    private let dialChain: [ProxyConfiguration]
+    private let dialChain: [Proxy]
     
     private struct State: PhaseHolding {
         var initialTunnel: ProxyConnection?
@@ -90,15 +90,15 @@ package nonisolated final class SudokuConnectionFactory: Sendable {
     }
 
     package init(
-        configuration: ProxyConfiguration,
+        proxy: Proxy,
         initialTunnel: ProxyConnection?,
         directDialHost: String,
-        parentChain: [ProxyConfiguration] = []
+        parentChain: [Proxy] = []
     ) {
-        self.configuration = configuration
+        self.proxy = proxy
         self.stateLock = Mutex(State(initialTunnel: initialTunnel))
         self.directDialHost = directDialHost
-        if let chain = configuration.chain, !chain.isEmpty {
+        if let chain = proxy.chain, !chain.isEmpty {
             self.dialChain = chain
         } else {
             self.dialChain = parentChain
@@ -414,7 +414,7 @@ package nonisolated final class SudokuConnectionFactory: Sendable {
             return tunnel
         }
 
-        let transport = TCPTransport(host: directDialHost, port: port, resolution: configuration.dialResolution)
+        let transport = TCPTransport(host: directDialHost, port: port, resolution: proxy.dialResolution)
         guard retainTransport(transport) else {
             throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil))
         }
@@ -446,7 +446,7 @@ package nonisolated final class SudokuConnectionFactory: Sendable {
                 connection = try await tls.connect(
                     host: directDialHost,
                     port: port,
-                    resolution: configuration.dialResolution
+                    resolution: proxy.dialResolution
                 )
             }
             releaseTLSClient(tls)
@@ -459,7 +459,7 @@ package nonisolated final class SudokuConnectionFactory: Sendable {
     }
 
     private func buildChainTunnel(
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         targetHost: String,
         targetPort: UInt16
     ) async throws -> ProxyConnection {

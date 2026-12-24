@@ -48,7 +48,7 @@ package nonisolated final class NowhereClient: Sendable {
         let grade: NowhereMorphGrade?
         let morph: Bool
         let morphPrelude: NowhereMorphPrelude
-        let chain: [ProxyConfiguration]
+        let chain: [Proxy]
     }
 
     private struct RegistryState {
@@ -108,7 +108,7 @@ package nonisolated final class NowhereClient: Sendable {
 
     package static func acquireChained(
         configuration: NowhereRuntimeConfiguration,
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         builder: @escaping @Sendable () async throws -> (QUICDatagramTransport, [ProxyClient])
     ) async throws -> NowhereClient {
         let key = Key(

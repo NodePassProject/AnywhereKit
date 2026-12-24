@@ -10,15 +10,15 @@ import Synchronization
 
 extension ProxyClient {
     package func connectWithHysteria(_ request: ProxyRequest) async throws -> ProxyConnection {
-        guard case .hysteria(let hysteriaConfiguration) = configuration.outbound else {
+        guard case .hysteria(let hysteriaConfiguration) = proxy.outbound else {
             throw AnywhereError.proxy(.hysteria, .invalidConfiguration(detail: "password not set"))
         }
 
         let hysteriaRuntimeConfiguration = HysteriaRuntimeConfiguration(
             configuration: hysteriaConfiguration,
-            proxyHost: configuration.serverAddress,
-            proxyPort: configuration.serverPort,
-            resolution: configuration.dialResolution
+            proxyHost: proxy.serverAddress,
+            proxyPort: proxy.serverPort,
+            resolution: proxy.dialResolution
         )
         
         let bracketedHost = request.host.contains(":") ? "[\(request.host)]" : request.host
@@ -31,7 +31,7 @@ extension ProxyClient {
             return try await dispatchHysteria(client: client, network: request.network, destination: destination)
         }
 
-        if let chain = configuration.chain, !chain.isEmpty {
+        if let chain = proxy.chain, !chain.isEmpty {
             return try await connectPooledChainedHysteria(
                 hysteriaRuntimeConfiguration: hysteriaRuntimeConfiguration,
                 chain: chain,
@@ -59,7 +59,7 @@ extension ProxyClient {
     
     private func connectPooledChainedHysteria(
         hysteriaRuntimeConfiguration: HysteriaRuntimeConfiguration,
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         network: ProxyNetwork,
         destination: String
     ) async throws -> ProxyConnection {
@@ -75,8 +75,8 @@ extension ProxyClient {
             throw error
         }
 
-        let hyServerAddress = configuration.serverAddress
-        let hyServerPort = configuration.serverPort
+        let hyServerAddress = proxy.serverAddress
+        let hyServerPort = proxy.serverPort
         let useResolvedAddress = useResolvedAddressForDirectDial
 
         let client = try await HysteriaClient.acquireChained(

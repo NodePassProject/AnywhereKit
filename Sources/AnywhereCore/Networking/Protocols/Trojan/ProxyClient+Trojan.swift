@@ -9,7 +9,7 @@ import Foundation
 
 extension ProxyClient {
     package func connectWithTrojan(_ request: ProxyRequest) async throws -> ProxyConnection {
-        guard case .trojan(let trojan) = configuration.outbound, !trojan.password.isEmpty,
+        guard case .trojan(let trojan) = proxy.outbound, !trojan.password.isEmpty,
               let tlsConfig = trojan.tlsConfiguration else {
             throw AnywhereError.proxy(.trojan, .invalidConfiguration(detail: "password not set"))
         }
@@ -22,8 +22,8 @@ extension ProxyClient {
         } else {
             tlsConnection = try await tlsClient.connect(
                 host: directDialHost,
-                port: configuration.serverPort,
-                resolution: configuration.dialResolution
+                port: proxy.serverPort,
+                resolution: proxy.dialResolution
             )
         }
 

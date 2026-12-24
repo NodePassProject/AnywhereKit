@@ -18,8 +18,8 @@ package final class Operations {
         self.container = container
     }
 
-    package var configurations: ConfigurationOperations {
-        ConfigurationOperations(store: container.configurationStore, reaction: container.mutationReaction)
+    package var proxies: ProxyOperations {
+        ProxyOperations(store: container.proxyStore, reaction: container.mutationReaction)
     }
 
     package var chains: ChainOperations {
@@ -29,7 +29,7 @@ package final class Operations {
     package var subscriptions: SubscriptionOperations {
         SubscriptionOperations(
             store: container.subscriptionStore,
-            configurationStore: container.configurationStore,
+            proxyStore: container.proxyStore,
             reaction: container.mutationReaction
         )
     }
@@ -76,17 +76,20 @@ package final class Operations {
         LatencyRunner(
             latency: container.latency,
             tunnel: container.tunnel,
-            configurationStore: container.configurationStore,
+            proxyStore: container.proxyStore,
             chainStore: container.chainStore
         )
     }
     
     package func reload(_ keys: Set<SyncStore.Key>) async {
+        if keys.contains(.settings) {
+            container.settingsSync.synchronize()
+        }
         let stores: [(SyncStore.Key, any Reloadable)] = [
             (.groups, container.groupStore),
             (.subscriptions, container.subscriptionStore),
             (.chains, container.chainStore),
-            (.configurations, container.configurationStore),
+            (.proxies, container.proxyStore),
             (.customRuleSets, container.routingRuleSetStore),
             (.mitm, container.mitmRuleSetStore),
             (.modules, container.moduleStore),
@@ -98,7 +101,7 @@ package final class Operations {
 
     package func cloudFetchDidComplete() async {
         await container.subscriptionStore.reload()
-        await container.configurationStore.reload()
+        await container.proxyStore.reload()
         container.mutationReaction.run(cloudFetchCompleted: true)
     }
 }

@@ -16,7 +16,6 @@ package actor CloudSync {
 
     private static let zoneName = "AnywhereSync"
     private static let recordType: CKRecord.RecordType = "SyncItem"
-    private static let recordNameSeparator: Character = ":"
 
     private static var zoneID: CKRecordZone.ID {
         CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
@@ -30,7 +29,7 @@ package actor CloudSync {
 
     private let store: SyncStore
     private var engine: CKSyncEngine?
-    private var deferredChanges: [SyncChange] = []
+    private var sentVersions: [CKRecord.ID: SyncStore.ItemVersion] = [:]
     private var pendingReloadKeys: Set<SyncStore.Key> = []
     private var reloadTask: Task<Void, Never>?
     private var onRemoteChange: (@MainActor (Set<SyncStore.Key>) async -> Void)?
@@ -54,7 +53,7 @@ package actor CloudSync {
         }
         syncEnabledDidChange()
         Task.detached(priority: .utility) { [store] in
-            store.reconcile()
+            store.reconcile(keepingUnsent: AWCore.getICloudSyncEnabled())
         }
     }
     
@@ -64,7 +63,7 @@ package actor CloudSync {
             startEngine()
         } else {
             engine = nil
-            deferredChanges = []
+            sentVersions = [:]
             Self.deleteStateFile()
         }
     }
@@ -87,11 +86,6 @@ package actor CloudSync {
             }
         }
         Task { await fetchEverything(using: engine) }
-        if !deferredChanges.isEmpty {
-            let changes = deferredChanges
-            deferredChanges = []
-            noteLocalChanges(changes)
-        }
     }
 
     private func fetchEverything(using engine: CKSyncEngine) async {
@@ -121,10 +115,7 @@ package actor CloudSync {
     }
 
     private func noteLocalChanges(_ changes: [SyncChange]) {
-        guard let engine else {
-            if AWCore.getICloudSyncEnabled() { deferredChanges += changes }
-            return
-        }
+        guard let engine else { return }
         engine.state.add(pendingRecordZoneChanges: changes.map { change in
             switch change {
             case .save(let ref): .saveRecord(Self.recordID(for: ref))
@@ -178,14 +169,16 @@ package actor CloudSync {
     }
 
     private func handleSentRecordZoneChanges(_ event: CKSyncEngine.Event.SentRecordZoneChanges, engine: CKSyncEngine) {
-        var fieldUpdates: [(ref: SyncItemRef, data: Data?)] = []
+        var outcomes: [(ref: SyncItemRef, outcome: SyncStore.UploadOutcome)] = []
         for record in event.savedRecords {
+            let version = sentVersions.removeValue(forKey: record.recordID)
             guard let ref = Self.itemRef(for: record.recordID) else { continue }
-            fieldUpdates.append((ref, Self.encodeSystemFields(of: record)))
+            outcomes.append((ref, .saved(systemFields: Self.encodeSystemFields(of: record), version: version)))
         }
         var conflicts: [SyncStore.RemoteItem] = []
         for failure in event.failedRecordSaves {
             let recordID = failure.record.recordID
+            sentVersions[recordID] = nil
             guard let ref = Self.itemRef(for: recordID) else { continue }
             switch failure.error.code {
             case .serverRecordChanged:
@@ -193,15 +186,15 @@ package actor CloudSync {
                 if let item = Self.remoteItem(from: server) {
                     conflicts.append(item)
                 } else {
-                    fieldUpdates.append((ref, Self.encodeSystemFields(of: server)))
+                    outcomes.append((ref, .retry(systemFields: Self.encodeSystemFields(of: server))))
                     engine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
                 }
             case .zoneNotFound:
                 engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: Self.zoneID))])
-                fieldUpdates.append((ref, nil))
+                outcomes.append((ref, .retry(systemFields: nil)))
                 engine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
             case .unknownItem:
-                fieldUpdates.append((ref, nil))
+                outcomes.append((ref, .retry(systemFields: nil)))
                 engine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
             case .quotaExceeded:
                 logger.error(.sync, "iCloud quota exceeded")
@@ -212,8 +205,8 @@ package actor CloudSync {
                 }
             }
         }
-        store.storeSystemFields(fieldUpdates)
-        for (recordID, error) in event.failedRecordDeletes where !Self.isTransient(error) {
+        store.recordUploadOutcomes(outcomes)
+        for (recordID, error) in event.failedRecordDeletes where error.code != .unknownItem && !Self.isTransient(error) {
             logger.report(.sync, "Delete failed", subject: recordID.recordName, error: error)
         }
         guard !conflicts.isEmpty else { return }
@@ -253,16 +246,11 @@ package actor CloudSync {
     // MARK: - Record mapping
 
     private static func recordID(for ref: SyncItemRef) -> CKRecord.ID {
-        CKRecord.ID(recordName: "\(ref.key.rawValue)\(recordNameSeparator)\(ref.itemID)", zoneID: zoneID)
+        CKRecord.ID(recordName: ref.recordName, zoneID: zoneID)
     }
 
     private static func itemRef(for recordID: CKRecord.ID) -> SyncItemRef? {
-        let name = recordID.recordName
-        guard let separator = name.firstIndex(of: recordNameSeparator),
-              let key = SyncStore.Key(rawValue: String(name[..<separator])) else { return nil }
-        let itemID = String(name[name.index(after: separator)...])
-        guard !itemID.isEmpty else { return nil }
-        return SyncItemRef(key: key, itemID: itemID)
+        SyncItemRef(recordName: recordID.recordName)
     }
 
     private static func makeRecord(id recordID: CKRecord.ID, snapshot: SyncStore.ItemSnapshot) -> CKRecord {
@@ -312,15 +300,35 @@ package actor CloudSync {
         return directory.appendingPathComponent("engine-state.data")
     }
 
+    private struct PersistedState: Codable {
+        let format: String
+        let engine: CKSyncEngine.State.Serialization
+    }
+
     private static func loadState() -> CKSyncEngine.State.Serialization? {
         guard let url = stateFileURL, let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: data)
+        let decoder = JSONDecoder()
+        let persisted: PersistedState
+        if let current = try? decoder.decode(PersistedState.self, from: data) {
+            persisted = current
+        } else if let engine = try? decoder.decode(CKSyncEngine.State.Serialization.self, from: data) {
+            persisted = PersistedState(format: SyncStore.originalRecordFormat, engine: engine)
+        } else {
+            return nil
+        }
+        guard persisted.format == SyncStore.recordFormat else {
+            logger.info(.sync, "Record format changed, fetching everything again")
+            deleteStateFile()
+            return nil
+        }
+        return persisted.engine
     }
 
     private static func saveState(_ state: CKSyncEngine.State.Serialization) {
         guard let url = stateFileURL else { return }
         do {
-            try JSONEncoder().encode(state).write(to: url, options: .atomic)
+            let persisted = PersistedState(format: SyncStore.recordFormat, engine: state)
+            try JSONEncoder().encode(persisted).write(to: url, options: .atomic)
         } catch {
             logger.report(.sync, "Engine state save failed", error: error)
         }
@@ -371,6 +379,9 @@ extension CloudSync: CKSyncEngineDelegate {
         }
         let refByRecordID = Dictionary(saveRefs, uniquingKeysWith: { first, _ in first })
         let snapshots = store.snapshots(for: saveRefs.map(\.1))
+        for (recordID, ref) in saveRefs {
+            sentVersions[recordID] = snapshots[ref]?.version
+        }
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { recordID in
             guard let ref = refByRecordID[recordID], let snapshot = snapshots[ref] else {
                 syncEngine.state.remove(pendingRecordZoneChanges: [.saveRecord(recordID)])

@@ -16,13 +16,13 @@ package final class ChainRowCoordinator {
     @ObservationIgnored private var byID: [UUID: ChainListItem] = [:]
 
     @ObservationIgnored private let chainStore: ChainStore
-    @ObservationIgnored private let configurationStore: ConfigurationStore
+    @ObservationIgnored private let proxyStore: ProxyStore
     @ObservationIgnored private let selection: ProxySelection
     @ObservationIgnored private let latency: LatencyCenter
 
-    package init(chainStore: ChainStore, configurationStore: ConfigurationStore, selection: ProxySelection, latency: LatencyCenter) {
+    package init(chainStore: ChainStore, proxyStore: ProxyStore, selection: ProxySelection, latency: LatencyCenter) {
         self.chainStore = chainStore
-        self.configurationStore = configurationStore
+        self.proxyStore = proxyStore
         self.selection = selection
         self.latency = latency
         reconcile()
@@ -34,7 +34,7 @@ package final class ChainRowCoordinator {
     private func observe() {
         withObservationTracking {
             _ = chainStore.chains
-            _ = configurationStore.configurations
+            _ = proxyStore.proxies
             _ = selection.selectedChainId
             _ = latency.chainLatencyResults
         } onChange: { [weak self] in
@@ -48,7 +48,7 @@ package final class ChainRowCoordinator {
 
     private func reconcile() {
         let chains = chainStore.chains
-        let configurations = configurationStore.configurations
+        let proxies = proxyStore.proxies
         let selectedId = selection.selectedChainId
         let latency = latency.chainLatencyResults
 
@@ -59,9 +59,9 @@ package final class ChainRowCoordinator {
             let result = latency[chain.id]
             let model = byID[chain.id]
             if let model {
-                model.update(chain, configurations: configurations, isSelected: isSelected, latency: result)
+                model.update(chain, proxies: proxies, isSelected: isSelected, latency: result)
             }
-            let resolved = model ?? ChainListItem(chain, configurations: configurations, isSelected: isSelected, latency: result)
+            let resolved = model ?? ChainListItem(chain, proxies: proxies, isSelected: isSelected, latency: result)
             ordered.append(resolved)
             updated[chain.id] = resolved
         }

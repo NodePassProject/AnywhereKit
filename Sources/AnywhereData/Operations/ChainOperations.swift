@@ -13,17 +13,17 @@ package struct ChainOperations {
     package let store: ChainStore
     package let reaction: StoreMutationReaction
 
-    package func add(_ chain: ProxyChain) {
+    package func add(_ chain: Chain) {
         store.add(chain)
         reaction.run()
     }
 
-    package func update(_ chain: ProxyChain) {
+    package func update(_ chain: Chain) {
         store.update(chain)
         reaction.run()
     }
 
-    package func delete(_ chain: ProxyChain) {
+    package func delete(_ chain: Chain) {
         store.delete(chain)
         reaction.run()
     }

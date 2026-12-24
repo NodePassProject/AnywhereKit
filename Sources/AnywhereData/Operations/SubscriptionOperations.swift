@@ -11,30 +11,22 @@ import AnywhereCore
 @MainActor
 package struct SubscriptionOperations {
     package let store: SubscriptionStore
-    package let configurationStore: ConfigurationStore
+    package let proxyStore: ProxyStore
     package let reaction: StoreMutationReaction
 
     @discardableResult
-    package func add(_ subscription: Subscription, result: SubscriptionFetcher.Result) -> [ProxyConfiguration] {
+    package func add(_ subscription: Subscription, result: SubscriptionFetcher.Result) -> [Proxy] {
         var subscription = subscription
         subscription.proxyDNS = result.proxyDNS
         store.add(subscription)
-        let stableIDs = AJSONParser.stableIDs(for: result.stableKeys, in: subscription.id)
-        let tagged = result.configurations.map { configuration in
-            ProxyConfiguration(
-                id: stableIDs[configuration.id] ?? configuration.id, name: configuration.name,
-                serverAddress: configuration.serverAddress, serverPort: configuration.serverPort,
-                subscriptionId: subscription.id,
-                outbound: configuration.outbound
-            )
-        }
-        let stored = configurationStore.replaceConfigurations(for: subscription.id, with: tagged)
+        let tagged = Self.identified(result.proxies, stableKeys: result.stableKeys, replacing: [], in: subscription.id)
+        let stored = proxyStore.replaceProxies(for: subscription.id, with: tagged)
         reaction.run()
         return stored
     }
     
     package func delete(_ subscription: Subscription) {
-        configurationStore.deleteConfigurations(for: subscription.id)
+        proxyStore.deleteProxies(for: subscription.id)
         store.delete(subscription)
         reaction.run()
     }
@@ -59,39 +51,35 @@ package struct SubscriptionOperations {
 
         guard let current = store.subscriptions.first(where: { $0.id == subscriptionId }) else { return }
 
-        let stableIDs = AJSONParser.stableIDs(for: result.stableKeys, in: subscriptionId)
-        let claimedIDs = Set(stableIDs.values)
+        let newProxies = Self.identified(
+            result.proxies, stableKeys: result.stableKeys,
+            replacing: proxyStore.proxies(for: current), in: subscriptionId
+        )
 
-        let oldConfigurations = configurationStore.configurations(for: current)
-        var oldByName: [String: [ProxyConfiguration]] = [:]
-        for old in oldConfigurations where !claimedIDs.contains(old.id) {
-            oldByName[old.name, default: []].append(old)
-        }
-        var oldNameCursor: [String: Int] = [:]
-
-        var newConfigurations: [ProxyConfiguration] = []
-        for configuration in result.configurations {
-            let name = configuration.name
-            let cursor = oldNameCursor[name, default: 0]
-            let id: UUID
-            if let stableID = stableIDs[configuration.id] {
-                id = stableID
-            } else if let group = oldByName[name], cursor < group.count {
-                id = group[cursor].id
-                oldNameCursor[name] = cursor + 1
-            } else {
-                id = configuration.id
-            }
-            newConfigurations.append(ProxyConfiguration(
-                id: id, name: configuration.name,
-                serverAddress: configuration.serverAddress, serverPort: configuration.serverPort,
-                subscriptionId: subscriptionId,
-                outbound: configuration.outbound
-            ))
-        }
-
-        configurationStore.replaceConfigurations(for: subscriptionId, with: newConfigurations)
+        proxyStore.replaceProxies(for: subscriptionId, with: newProxies)
         store.applyRefreshResult(result, to: subscriptionId)
         reaction.run()
+    }
+
+    package nonisolated static func identified(
+        _ proxies: [Proxy],
+        stableKeys: [UUID: String],
+        replacing old: [Proxy],
+        in subscriptionId: UUID
+    ) -> [Proxy] {
+        let stableIDs = AJSONParser.stableIDs(for: stableKeys, in: subscriptionId)
+        let ids = StableIdentity.assign(
+            to: proxies.map { StableIdentity.Incoming(name: $0.name, fixedID: stableIDs[$0.id]) },
+            existing: old.map { ($0.name, $0.id) },
+            namespace: UUID(namespace: subscriptionId, name: "proxies")
+        )
+        return zip(proxies, ids).map { proxy, id in
+            Proxy(
+                id: id, name: proxy.name,
+                serverAddress: proxy.serverAddress, serverPort: proxy.serverPort,
+                subscriptionId: subscriptionId,
+                outbound: proxy.outbound
+            )
+        }
     }
 }

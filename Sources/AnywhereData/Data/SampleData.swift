@@ -37,22 +37,22 @@ package nonisolated enum SampleData {
         )
     }
 
-    // MARK: - Configurations
+    // MARK: - Proxies
 
-    package static let configurations: [ProxyConfiguration] = [
-        ProxyConfiguration(
+    package static let proxies: [Proxy] = [
+        Proxy(
             name: "🇺🇸 New York",
             serverAddress: "us-ny.example.com",
             serverPort: 443,
             outbound: sampleVLESS(flow: "xtls-rprx-vision", security: dummyReality)
         ),
-        ProxyConfiguration(
+        Proxy(
             name: "🇺🇸 Los Angeles",
             serverAddress: "us-la.example.com",
             serverPort: 443,
             outbound: sampleVLESS(flow: "xtls-rprx-vision", security: dummyReality)
         ),
-        ProxyConfiguration(
+        Proxy(
             name: "🇯🇵 Tokyo",
             serverAddress: "jp-tok.example.net",
             serverPort: 443,
@@ -61,7 +61,7 @@ package nonisolated enum SampleData {
                 security: dummyTLS
             )
         ),
-        ProxyConfiguration(
+        Proxy(
             name: "🇩🇪 Frankfurt",
             serverAddress: "de-fra.example.net",
             serverPort: 443,
@@ -70,7 +70,7 @@ package nonisolated enum SampleData {
                 security: dummyTLS
             )
         ),
-        ProxyConfiguration(
+        Proxy(
             name: "🇫🇷 Paris",
             serverAddress: "fr-par.example.net",
             serverPort: 443,
@@ -92,18 +92,18 @@ package nonisolated enum SampleData {
     // MARK: - Latency Results
 
     package static let latencyResults: [UUID: LatencyResult] = [
-        configurations[0].id: .success(85),
-        configurations[1].id: .success(142),
-        configurations[2].id: .success(210),
-        configurations[3].id: .success(450),
-        configurations[4].id: .success(620),
+        proxies[0].id: .success(85),
+        proxies[1].id: .success(142),
+        proxies[2].id: .success(210),
+        proxies[3].id: .success(450),
+        proxies[4].id: .success(620),
     ]
 
     // MARK: - Chains
 
-    package static let chains: [ProxyChain] = [
-        ProxyChain(name: "Relay", proxyIds: [configurations[0].id, configurations[2].id]),
-        ProxyChain(name: "Triple Hop", proxyIds: [configurations[1].id, configurations[3].id, configurations[4].id]),
+    package static let chains: [Chain] = [
+        Chain(name: "Relay", proxyIds: [proxies[0].id, proxies[2].id]),
+        Chain(name: "Triple Hop", proxyIds: [proxies[1].id, proxies[3].id, proxies[4].id]),
     ]
 
     package static let chainLatencyResults: [UUID: LatencyResult] = [
@@ -114,9 +114,9 @@ package nonisolated enum SampleData {
     // MARK: - Connection Stats
 
     package static let routes: [RouteTrafficEntry] = [
-        RouteTrafficEntry(target: .proxy(configurations[0].id), bytesIn: 1_600_000_000, bytesOut: 280_000_000),
-        RouteTrafficEntry(target: .proxy(configurations[2].id), bytesIn: 620_000_000, bytesOut: 94_000_000),
-        RouteTrafficEntry(target: .proxy(configurations[3].id), bytesIn: 180_000_000, bytesOut: 26_000_000),
+        RouteTrafficEntry(target: .proxy(proxies[0].id), bytesIn: 1_600_000_000, bytesOut: 280_000_000),
+        RouteTrafficEntry(target: .proxy(proxies[2].id), bytesIn: 620_000_000, bytesOut: 94_000_000),
+        RouteTrafficEntry(target: .proxy(proxies[3].id), bytesIn: 180_000_000, bytesOut: 26_000_000),
         RouteTrafficEntry(target: .direct, bytesIn: 240_000_000, bytesOut: 40_000_000),
     ]
 
@@ -140,12 +140,12 @@ package nonisolated enum SampleData {
 
     // MARK: - Convenience
 
-    package static var standaloneConfigurations: [ProxyConfiguration] {
-        configurations.filter { $0.subscriptionId == nil }
+    package static var standaloneProxies: [Proxy] {
+        proxies.filter { $0.subscriptionId == nil }
     }
 
-    package static var subscriptionConfigurations: [ProxyConfiguration] {
-        configurations.filter { $0.subscriptionId == subscriptionId }
+    package static var subscriptionProxies: [Proxy] {
+        proxies.filter { $0.subscriptionId == subscriptionId }
     }
 }
 

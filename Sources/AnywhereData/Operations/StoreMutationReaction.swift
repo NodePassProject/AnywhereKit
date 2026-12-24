@@ -10,7 +10,7 @@ import AnywhereCore
 
 @MainActor
 package struct StoreMutationReaction {
-    package let configurationStore: ConfigurationStore
+    package let proxyStore: ProxyStore
     package let subscriptionStore: SubscriptionStore
     package let chainStore: ChainStore
     package let routingRuleSetStore: RoutingRuleSetStore
@@ -22,7 +22,7 @@ package struct StoreMutationReaction {
     package let mitmExportScheduler: MITMExportScheduler
 
     package func run(cloudFetchCompleted: Bool = false) {
-        let unknownSubscriptions: OrphanedConfigurationCleanup.UnknownSubscriptionPolicy =
+        let unknownSubscriptions: OrphanedProxyCleanup.UnknownSubscriptionPolicy =
             if !AWCore.getICloudSyncEnabled() {
                 .remove
             } else if cloudFetchCompleted {
@@ -30,26 +30,37 @@ package struct StoreMutationReaction {
             } else {
                 .keep
             }
-        OrphanedConfigurationCleanup(configurationStore: configurationStore, subscriptionStore: subscriptionStore)
+        OrphanedProxyCleanup(proxyStore: proxyStore, subscriptionStore: subscriptionStore)
             .run(unknownSubscriptions: unknownSubscriptions)
 
-        let configurations = configurationStore.configurations
+        let proxies = proxyStore.proxies
         let chains = chainStore.chains
 
-        selection.revalidate(configurations: configurations, chains: chains)
+        selection.revalidate(proxies: proxies, chains: chains)
 
-        latency.pruneLatencyState(liveConfigurationIds: Set(configurations.map(\.id)))
+        latency.pruneLatencyState(liveProxyIds: Set(proxies.map(\.id)))
         latency.pruneChainLatencyState(liveChainIds: Set(chains.map(\.id)))
 
-        let availableIds = Set(configurations.map { $0.id.uuidString })
-            .union(chains.map { $0.id.uuidString })
-        var affected = routingRuleSetStore.clearOrphanedAssignments(availableIds: availableIds)
-        affected += moduleStore.clearOrphanedAssignments(availableIds: availableIds)
-        if !affected.isEmpty { appState.orphanedRuleSetNames = affected }
+        clearOrphanedAssignments(cloudFetchCompleted: cloudFetchCompleted)
 
         exportSubscriptionProxyDNS()
         routingExportScheduler.schedule()
         mitmExportScheduler.schedule()
+    }
+
+    private func clearOrphanedAssignments(cloudFetchCompleted: Bool) {
+        guard proxyStore.isLoaded else { return }
+        let available = Set(proxyStore.proxies.map(\.id)).union(chainStore.chains.map(\.id))
+        let deleted = proxyStore.deletedIds.union(chainStore.deletedIds)
+        let missingMeansGone = !AWCore.getICloudSyncEnabled() || cloudFetchCompleted
+        let isOrphan: (String) -> Bool = { target in
+            guard let id = UUID(uuidString: target) else { return missingMeansGone }
+            if available.contains(id) { return false }
+            return missingMeansGone || deleted.contains(id)
+        }
+        var affected = routingRuleSetStore.clearOrphanedAssignments(where: isOrphan)
+        affected += moduleStore.clearOrphanedAssignments(where: isOrphan)
+        if !affected.isEmpty { appState.orphanedRuleSetNames = affected }
     }
 
     private func exportSubscriptionProxyDNS() {

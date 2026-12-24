@@ -21,9 +21,9 @@ nonisolated extension ProxyClient {
     // MARK: - Mux carrier
     
     package func connectVLESSMultiplexerCarrier() async throws -> ProxyConnection {
-        guard configuration.outboundProtocol == .vless else {
-            throw AnywhereError.proxy(configuration.outboundProtocol.wire, .invalidConfiguration(
-                detail: "mux is not supported with \(configuration.outboundProtocol.name)"
+        guard proxy.outboundProtocol == .vless else {
+            throw AnywhereError.proxy(proxy.outboundProtocol.wire, .invalidConfiguration(
+                detail: "mux is not supported with \(proxy.outboundProtocol.name)"
             ))
         }
         return try await dial(.vlessMultiplexerCarrier)
@@ -31,11 +31,11 @@ nonisolated extension ProxyClient {
 
     // MARK: - Vision flow
 
-    package var isVisionFlow: Bool { configuration.vless?.isVisionFlow ?? false }
+    package var isVisionFlow: Bool { proxy.vless?.isVisionFlow ?? false }
 
-    package var hasVLESSEncryption: Bool { configuration.vless?.hasEncryption ?? false }
+    package var hasVLESSEncryption: Bool { proxy.vless?.hasEncryption ?? false }
 
-    package var transportSupportsVision: Bool { configuration.vless?.transportSupportsVision ?? false }
+    package var transportSupportsVision: Bool { proxy.vless?.transportSupportsVision ?? false }
 
     // MARK: - VLESS protocol handshake
     
@@ -44,7 +44,7 @@ nonisolated extension ProxyClient {
         request: ProxyRequest,
         supportsVision: Bool
     ) async throws -> ProxyConnection {
-        let vlessEncryption = configuration.vless?.encryption ?? "none"
+        let vlessEncryption = proxy.vless?.encryption ?? "none"
         let encryptionConfig: VLESSEncryptionConfig?
         do {
             encryptionConfig = try VLESSEncryptionConfig.parse(vlessEncryption)
@@ -56,8 +56,8 @@ nonisolated extension ProxyClient {
         if let encryptionConfig {
             let client = try VLESSEncryptionClient(
                 config: encryptionConfig,
-                host: configuration.serverAddress,
-                port: configuration.serverPort
+                host: proxy.serverAddress,
+                port: proxy.serverPort
             )
             let encryptedConnection = try await client.handshake(over: connection)
             return try await continueVLESSHandshake(
@@ -79,7 +79,7 @@ nonisolated extension ProxyClient {
         request: ProxyRequest,
         supportsVision: Bool
     ) async throws -> ProxyConnection {
-        let vlessUUID = configuration.vless?.uuid ?? configuration.id
+        let vlessUUID = proxy.vless?.uuid ?? proxy.id
         let command = VLESSCommand(request.network, isMultiplexerCarrier: request.isMultiplexerCarrier)
         guard command == .mux || request.host.utf8.count <= 255 else {
             throw AnywhereError.proxy(.vless, .protocolViolation(detail: "destination host exceeds 255 bytes"))
@@ -143,7 +143,7 @@ nonisolated extension ProxyClient {
     }
 
     fileprivate func wrapWithVision(_ connection: ProxyConnection) -> VLESSVisionConnection {
-        let vlessUUID = configuration.vless?.uuid ?? configuration.id
+        let vlessUUID = proxy.vless?.uuid ?? proxy.id
         let uuidBytes = vlessUUID.uuid
         let uuidData = Data([
             uuidBytes.0, uuidBytes.1, uuidBytes.2, uuidBytes.3,

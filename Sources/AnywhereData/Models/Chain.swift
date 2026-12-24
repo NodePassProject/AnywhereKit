@@ -1,5 +1,5 @@
 //
-//  ProxyChain.swift
+//  Chain.swift
 //  Anywhere
 //
 //  Created by NodePassProject on 3/8/26.
@@ -8,7 +8,7 @@
 import Foundation
 import AnywhereCore
 
-package nonisolated struct ProxyChain: Identifiable, Codable, Hashable, SoftDeletable {
+package nonisolated struct Chain: Identifiable, Codable, Hashable, SoftDeletable {
     package let id: UUID
     package var name: String
     package var proxyIds: [UUID]
@@ -31,30 +31,30 @@ package nonisolated struct ProxyChain: Identifiable, Codable, Hashable, SoftDele
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? deletedAt ?? .distantPast
     }
     
-    package func resolveProxies(from pool: [ProxyConfiguration]) -> [ProxyConfiguration] {
+    package func resolveProxies(from pool: [Proxy]) -> [Proxy] {
         proxyIds.compactMap { id in pool.first(where: { $0.id == id }) }
     }
     
-    package func resolveComposite(from pool: [ProxyConfiguration]) -> ProxyConfiguration? {
-        let configs = resolveProxies(from: pool)
-        guard configs.count == proxyIds.count, configs.count >= 2 else { return nil }
-        let exit = configs.last!
-        return ProxyConfiguration(
+    package func resolveComposite(from pool: [Proxy]) -> Proxy? {
+        let proxies = resolveProxies(from: pool)
+        guard proxies.count == proxyIds.count, proxies.count >= 2 else { return nil }
+        let exit = proxies.last!
+        return Proxy(
             id: id,
             name: name,
             serverAddress: exit.serverAddress,
             serverPort: exit.serverPort,
             outbound: exit.outbound,
-            chain: Array(configs.dropLast()),
-            updatedAt: configs.reduce(updatedAt) { max($0, $1.updatedAt) }
+            chain: Array(proxies.dropLast()),
+            updatedAt: proxies.reduce(updatedAt) { max($0, $1.updatedAt) }
         )
     }
     
-    package func listDisplayInfo(configurations: [ProxyConfiguration]) -> (names: [String], isValid: Bool, entry: String?, exit: String?) {
-        let proxies = resolveProxies(from: configurations)
-        let isValid = proxies.count == proxyIds.count && proxies.count >= 2
-        let entry = proxies.count >= 2 ? proxies.first?.serverAddress : nil
-        let exit = proxies.count >= 2 ? proxies.last?.serverAddress : nil
-        return (proxies.map(\.name), isValid, entry, exit)
+    package func listDisplayInfo(proxies: [Proxy]) -> (names: [String], isValid: Bool, entry: String?, exit: String?) {
+        let hops = resolveProxies(from: proxies)
+        let isValid = hops.count == proxyIds.count && hops.count >= 2
+        let entry = hops.count >= 2 ? hops.first?.serverAddress : nil
+        let exit = hops.count >= 2 ? hops.last?.serverAddress : nil
+        return (hops.map(\.name), isValid, entry, exit)
     }
 }

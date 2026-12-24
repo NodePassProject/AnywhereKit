@@ -51,7 +51,7 @@ package nonisolated final class DomainRouter: Sendable {
         var matcher = TieredRouteMatcher<RulePayload>(tierCount: Tier.allCases.count)
         var processRules = [[String: RulePayload]](repeating: [:], count: Tier.allCases.count)
         var hasProcessRules = false
-        var configurationMap: [UUID: ProxyConfiguration] = [:]
+        var proxyMap: [UUID: Proxy] = [:]
         var ruleSetNames: [String] = []
         var adBlockRejectEntries: [Bool] = []
         var version: UInt64 = 1
@@ -69,13 +69,13 @@ package nonisolated final class DomainRouter: Sendable {
 
         // MARK: Streaming ingestion
 
-        mutating func ingestConfigurations(_ slice: Data) throws(AnywhereError) {
-            guard let configurations = try? JSONDecoder().decode([String: ProxyConfiguration].self, from: slice) else {
+        mutating func ingestProxies(_ slice: Data) throws(AnywhereError) {
+            guard let proxies = try? JSONDecoder().decode([String: Proxy].self, from: slice) else {
                 throw AnywhereError.routing(.payloadCorrupted(.malformed))
             }
-            for (key, configuration) in configurations {
-                guard let configurationId = UUID(uuidString: key) else { continue }
-                configurationMap[configurationId] = configuration
+            for (key, proxy) in proxies {
+                guard let proxyId = UUID(uuidString: key) else { continue }
+                proxyMap[proxyId] = proxy
             }
         }
 
@@ -206,14 +206,14 @@ package nonisolated final class DomainRouter: Sendable {
         mutating func run(state: inout RoutingState) throws(AnywhereError) {
             version = try readMagic()
             if version == .v1 {
-                legacyDefaultTargetId = AWCore.getSelectedChainId() ?? AWCore.getSelectedConfigurationId()
+                legacyDefaultTargetId = AWCore.getSelectedChainId() ?? AWCore.getSelectedProxyId()
             }
 
-            let configLength = Int(try u32())
-            let configStart = cursor
-            try advance(configLength)
-            if configLength > 0 {
-                try state.ingestConfigurations(data.subdata(in: (data.startIndex + configStart)..<(data.startIndex + configStart + configLength)))
+            let proxiesLength = Int(try u32())
+            let proxiesStart = cursor
+            try advance(proxiesLength)
+            if proxiesLength > 0 {
+                try state.ingestProxies(data.subdata(in: (data.startIndex + proxiesStart)..<(data.startIndex + proxiesStart + proxiesLength)))
             }
 
             let entryCount = try u32()
@@ -244,14 +244,14 @@ package nonisolated final class DomainRouter: Sendable {
 
         private mutating func readEntry(state: inout RoutingState, entryIndex: UInt16) throws(AnywhereError) {
             let tier = try readTier()
-            let action = try readAction(configurations: state.configurationMap)
+            let action = try readAction(proxies: state.proxyMap)
             let isAdBlockReject = tier == .adBlock && action == .reject
             state.adBlockRejectEntries.append(isAdBlockReject)
             let isIncluded = switch scope {
             case .allRules: true
             case .adBlockOnly: isAdBlockReject
             }
-            if isIncluded, case .proxy(let id) = action, state.configurationMap[id] == nil {
+            if isIncluded, case .proxy(let id) = action, state.proxyMap[id] == nil {
                 unresolvedEntries.append(Int(entryIndex))
             }
             let payload = RulePayload(action: action, entryIndex: entryIndex)
@@ -290,9 +290,9 @@ package nonisolated final class DomainRouter: Sendable {
             return tier
         }
 
-        private mutating func readAction(configurations: [UUID: ProxyConfiguration]) throws(AnywhereError) -> RouteTarget {
+        private mutating func readAction(proxies: [UUID: Proxy]) throws(AnywhereError) -> RouteTarget {
             switch version {
-            case .v1: return try readLegacyAction(configurations: configurations)
+            case .v1: return try readLegacyAction(proxies: proxies)
             case .v2: return try readCurrentAction()
             }
         }
@@ -308,7 +308,7 @@ package nonisolated final class DomainRouter: Sendable {
             }
         }
         
-        private mutating func readLegacyAction(configurations: [UUID: ProxyConfiguration]) throws(AnywhereError) -> RouteTarget {
+        private mutating func readLegacyAction(proxies: [UUID: Proxy]) throws(AnywhereError) -> RouteTarget {
             guard let action = RoutingBinaryFormat.LegacyAction(rawValue: try u8()) else {
                 throw AnywhereError.routing(.payloadCorrupted(.malformed))
             }
@@ -317,7 +317,7 @@ package nonisolated final class DomainRouter: Sendable {
             case .reject: return .reject
             case .proxy:
                 let id = try readUUID()
-                guard configurations[id] != nil, id != legacyDefaultTargetId else { return .default }
+                guard proxies[id] != nil, id != legacyDefaultTargetId else { return .default }
                 return .proxy(id)
             }
         }
@@ -443,12 +443,12 @@ package nonisolated final class DomainRouter: Sendable {
         }?.honored(in: scope)
     }
 
-    package func resolveConfiguration(action: RouteTarget) -> ProxyConfiguration? {
+    package func resolveProxy(action: RouteTarget) -> Proxy? {
         switch action {
         case .default, .defaultProxy, .direct, .reject:
             return nil
         case .proxy(let id):
-            return routingState.withLock { $0.configurationMap[id] }
+            return routingState.withLock { $0.proxyMap[id] }
         }
     }
 }

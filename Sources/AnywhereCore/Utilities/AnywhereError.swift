@@ -174,7 +174,7 @@ package nonisolated enum AnywhereError: Error {
 
     package enum Store: Sendable {
         package enum Resource: String, Sendable {
-            case configurations, chains, groups, subscriptions, certificates
+            case proxies, chains, groups, subscriptions, certificates
             case routingRuleSets, mitmRuleSets, routingDatabase
             case routingPayload, mitmPayload, scripts, settings
         }
@@ -190,7 +190,7 @@ package nonisolated enum AnywhereError: Error {
 
     package enum Subscription: Sendable {
         case invalidURL
-        case noConfigurations
+        case noProxies
         case fetchFailed(underlying: any Error)
     }
 
@@ -622,8 +622,8 @@ nonisolated extension AnywhereError.Subscription {
         switch self {
         case .invalidURL:
             String(localized: "Invalid subscription URL.", bundle: .module)
-        case .noConfigurations:
-            String(localized: "No valid configurations found in subscription.", bundle: .module)
+        case .noProxies:
+            String(localized: "No valid proxies found in subscription.", bundle: .module)
         case .fetchFailed(let underlying):
             String(localized: "Network error: \(underlying.localizedDescription)", bundle: .module)
         }

@@ -7,4 +7,4 @@
 
 import AnywhereCore
 
-package typealias ProxyConfiguration = AnywhereCore.ProxyConfiguration
+package typealias Proxy = AnywhereCore.Proxy

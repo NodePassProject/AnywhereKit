@@ -87,7 +87,7 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
             throw AnywhereError.tunnel(.sessionUnavailable)
         }
 
-        guard let configuration = resolveStartConfiguration() else {
+        guard let proxy = resolveStartProxy() else {
             let error = AnywhereError.tunnel(.invalidConfiguration)
             logger.report(.vpn, "Start failed", error: error)
             releaseStartClaim(myClaim)
@@ -111,7 +111,7 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
         ControlCenter.shared.reloadControls(ofKind: "com.argsment.Anywhere.Widget.VPNToggle")
 #endif
 
-        let stackStarted = await tunnelStack.start(packetFlow: packetFlow, configuration: configuration)
+        let stackStarted = await tunnelStack.start(packetFlow: packetFlow, proxy: proxy)
 
         var installed: Bool = providerState.withLock { state in
             guard state.claimGeneration == myClaim, stackStarted,
@@ -171,11 +171,11 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
         }
     }
 
-    private func resolveStartConfiguration() -> ProxyConfiguration? {
+    private func resolveStartProxy() -> Proxy? {
         do {
-            return try ActiveConfiguration.load()
+            return try ActiveProxy.load()
         } catch {
-            logger.report(.store, error: AnywhereError.store(.corrupted(.configurations, detail: AnywhereError.describe(error))))
+            logger.report(.store, error: AnywhereError.store(.corrupted(.proxies, detail: AnywhereError.describe(error))))
             return nil
         }
     }
@@ -317,8 +317,8 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
         }
 
         switch message {
-        case .testLatency(let configuration):
-            let response = LatencyTestResponse(await LatencyTester.test(configuration))
+        case .testLatency(let proxy):
+            let response = LatencyTestResponse(await LatencyTester.test(proxy))
             return encodeReply(response)
 
         case .fetchStats:

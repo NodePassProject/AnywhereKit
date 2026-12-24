@@ -28,33 +28,33 @@ package final class LatencyCenter {
         restoreResults()
     }
 
-    // MARK: - Configuration Tests
+    // MARK: - Proxy Tests
 
     @ObservationIgnored private var batchLatencyTask: Task<Void, Never>?
     @ObservationIgnored private var batchLatencyTargetIds: Set<UUID> = []
     @ObservationIgnored private var singleLatencyTasks: [UUID: Task<Void, Never>] = [:]
 
     package func testLatency(
-        for configuration: ProxyConfiguration,
+        for proxy: Proxy,
         transport: LatencyTransport?,
         isLive: @escaping @MainActor @Sendable (UUID) -> Bool = { _ in true }
     ) {
-        let configurationId = configuration.id
-        singleLatencyTasks[configurationId]?.cancel()
-        latencyResults[configurationId] = .testing
+        let proxyId = proxy.id
+        singleLatencyTasks[proxyId]?.cancel()
+        latencyResults[proxyId] = .testing
         let send = Self.tunnelSend(transport)
-        singleLatencyTasks[configurationId] = Task { [weak self] in
-            let result = await Self.runSingleLatencyTest(for: configuration, send: send)
+        singleLatencyTasks[proxyId] = Task { [weak self] in
+            let result = await Self.runSingleLatencyTest(for: proxy, send: send)
             await MainActor.run {
                 guard !Task.isCancelled else { return }
-                self?.singleLatencyTasks[configurationId] = nil
-                self?.recordLatencyResult(result, for: configurationId, isLive: isLive)
+                self?.singleLatencyTasks[proxyId] = nil
+                self?.recordLatencyResult(result, for: proxyId, isLive: isLive)
             }
         }
     }
 
     package func testLatencies(
-        for targets: [ProxyConfiguration],
+        for targets: [Proxy],
         transport: LatencyTransport?,
         isLive: @escaping @MainActor @Sendable (UUID) -> Bool = { _ in true }
     ) {
@@ -62,8 +62,8 @@ package final class LatencyCenter {
         let targetIds = Set(targets.map(\.id))
         restoreDisplacedResults(in: \.latencyResults, stored: storedLatencyResults, previousTargets: batchLatencyTargetIds, newTargets: targetIds)
         batchLatencyTargetIds = targetIds
-        for config in targets {
-            latencyResults[config.id] = .testing
+        for proxy in targets {
+            latencyResults[proxy.id] = .testing
         }
         let send = Self.tunnelSend(transport)
         batchLatencyTask = Task { [weak self] in
@@ -96,12 +96,12 @@ package final class LatencyCenter {
     @ObservationIgnored private var singleChainLatencyTasks: [UUID: Task<Void, Never>] = [:]
 
     package func testChainLatency(
-        for chain: ProxyChain,
-        configurations: [ProxyConfiguration],
+        for chain: Chain,
+        proxies: [Proxy],
         transport: LatencyTransport?,
         isLiveChain: @escaping @MainActor @Sendable (UUID) -> Bool = { _ in true }
     ) {
-        guard let resolved = chain.resolveComposite(from: configurations) else { return }
+        guard let resolved = chain.resolveComposite(from: proxies) else { return }
         let chainId = chain.id
         singleChainLatencyTasks[chainId]?.cancel()
         chainLatencyResults[chainId] = .testing
@@ -117,16 +117,16 @@ package final class LatencyCenter {
     }
 
     package func testAllChainLatencies(
-        chains: [ProxyChain],
-        configurations: [ProxyConfiguration],
+        chains: [Chain],
+        proxies: [Proxy],
         transport: LatencyTransport?,
         isLiveChain: @escaping @MainActor @Sendable (UUID) -> Bool = { _ in true },
         isResolvableChain: @escaping @MainActor @Sendable (UUID) -> Bool = { _ in true }
     ) {
         batchChainLatencyTask?.cancel()
-        var chainData: [(UUID, ProxyConfiguration)] = []
+        var chainData: [(UUID, Proxy)] = []
         for chain in chains {
-            if let resolved = chain.resolveComposite(from: configurations) {
+            if let resolved = chain.resolveComposite(from: proxies) {
                 chainData.append((chain.id, resolved))
             }
         }
@@ -136,14 +136,14 @@ package final class LatencyCenter {
         for (chainId, _) in chainData {
             chainLatencyResults[chainId] = .testing
         }
-        let chainIdByConfigId: [UUID: UUID] = Dictionary(uniqueKeysWithValues: chainData.map { ($0.1.id, $0.0) })
+        let chainIdByProxyId: [UUID: UUID] = Dictionary(uniqueKeysWithValues: chainData.map { ($0.1.id, $0.0) })
         let send = Self.tunnelSend(transport)
         batchChainLatencyTask = Task { [weak self] in
             await Self.runLatencyTests(chainData.map(\.1), send: send, isStillWanted: { compositeId in
-                guard let chainId = chainIdByConfigId[compositeId] else { return false }
+                guard let chainId = chainIdByProxyId[compositeId] else { return false }
                 return isResolvableChain(chainId)
-            }) { configId, result in
-                if let chainId = chainIdByConfigId[configId] {
+            }) { proxyId, result in
+                if let chainId = chainIdByProxyId[proxyId] {
                     await MainActor.run {
                         guard !Task.isCancelled else { return }
                         self?.recordChainLatencyResult(result, for: chainId, isLive: isLiveChain)
@@ -167,12 +167,12 @@ package final class LatencyCenter {
 
     private func recordLatencyResult(
         _ result: LatencyResult,
-        for configurationId: UUID,
+        for proxyId: UUID,
         isLive: @MainActor (UUID) -> Bool
     ) {
-        guard isLive(configurationId) else { return }
-        latencyResults[configurationId] = result
-        storedLatencyResults[configurationId] = result
+        guard isLive(proxyId) else { return }
+        latencyResults[proxyId] = result
+        storedLatencyResults[proxyId] = result
         if let data = Self.encodeLatencyResults(storedLatencyResults) {
             AWCore.setLatencyResultsData(data)
         }
@@ -191,14 +191,14 @@ package final class LatencyCenter {
         }
     }
 
-    package func pruneLatencyState(liveConfigurationIds: Set<UUID>) {
-        for (id, task) in singleLatencyTasks where !liveConfigurationIds.contains(id) {
+    package func pruneLatencyState(liveProxyIds: Set<UUID>) {
+        for (id, task) in singleLatencyTasks where !liveProxyIds.contains(id) {
             task.cancel()
             singleLatencyTasks[id] = nil
         }
-        let staleLive = latencyResults.keys.filter { !liveConfigurationIds.contains($0) }
+        let staleLive = latencyResults.keys.filter { !liveProxyIds.contains($0) }
         for id in staleLive { latencyResults[id] = nil }
-        let staleStored = storedLatencyResults.keys.filter { !liveConfigurationIds.contains($0) }
+        let staleStored = storedLatencyResults.keys.filter { !liveProxyIds.contains($0) }
         if !staleStored.isEmpty {
             for id in staleStored { storedLatencyResults[id] = nil }
             if let data = Self.encodeLatencyResults(storedLatencyResults) {
@@ -243,39 +243,39 @@ package final class LatencyCenter {
     }
 
     nonisolated private static func runSingleLatencyTest(
-        for configuration: ProxyConfiguration,
+        for proxy: Proxy,
         send: (@Sendable (Data) async -> Data?)?
     ) async -> LatencyResult {
         if let send {
-            return await sendLatencyTestMessage(for: configuration, send: send)
+            return await sendLatencyTestMessage(for: proxy, send: send)
         }
-        return await LatencyTester.test(configuration)
+        return await LatencyTester.test(proxy)
     }
 
     nonisolated private static func runLatencyTests(
-        _ configurations: [ProxyConfiguration],
+        _ proxies: [Proxy],
         send: (@Sendable (Data) async -> Data?)?,
         isStillWanted: (@MainActor @Sendable (UUID) -> Bool)? = nil,
         onResult: @Sendable @escaping (UUID, LatencyResult) async -> Void
     ) async {
-        guard !configurations.isEmpty else { return }
+        guard !proxies.isEmpty else { return }
         await withTaskGroup(of: (UUID, LatencyResult).self) { group in
-            var iterator = configurations.makeIterator()
-            for _ in 0..<min(Self.maxConcurrentLatencyTests, configurations.count) {
-                if let config = iterator.next() {
+            var iterator = proxies.makeIterator()
+            for _ in 0..<min(Self.maxConcurrentLatencyTests, proxies.count) {
+                if let proxy = iterator.next() {
                     group.addTask {
-                        let r = await runSingleLatencyTest(for: config, send: send)
-                        return (config.id, r)
+                        let r = await runSingleLatencyTest(for: proxy, send: send)
+                        return (proxy.id, r)
                     }
                 }
             }
             for await pair in group {
                 await onResult(pair.0, pair.1)
-                while let config = iterator.next() {
-                    if let isStillWanted, await !isStillWanted(config.id) { continue }
+                while let proxy = iterator.next() {
+                    if let isStillWanted, await !isStillWanted(proxy.id) { continue }
                     group.addTask {
-                        let r = await runSingleLatencyTest(for: config, send: send)
-                        return (config.id, r)
+                        let r = await runSingleLatencyTest(for: proxy, send: send)
+                        return (proxy.id, r)
                     }
                     break
                 }
@@ -284,10 +284,10 @@ package final class LatencyCenter {
     }
 
     nonisolated private static func sendLatencyTestMessage(
-        for configuration: ProxyConfiguration,
+        for proxy: Proxy,
         send: @Sendable (Data) async -> Data?
     ) async -> LatencyResult {
-        guard let messageData = try? JSONEncoder().encode(TunnelMessage.testLatency(configuration)) else { return .failed }
+        guard let messageData = try? JSONEncoder().encode(TunnelMessage.testLatency(proxy)) else { return .failed }
 
         let responseData = await send(messageData)
         return (responseData.flatMap { try? JSONDecoder().decode(LatencyTestResponse.self, from: $0) })?.asLatencyResult ?? .failed

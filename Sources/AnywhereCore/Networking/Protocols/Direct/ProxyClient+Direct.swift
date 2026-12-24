@@ -18,7 +18,7 @@ extension ProxyClient {
             )
         }
 
-        if let chain = configuration.chain, !chain.isEmpty {
+        if let chain = proxy.chain, !chain.isEmpty {
             let hopNetworks = try Self.computeChainHopNetworks(chain: chain, lastDeliver: request.network).get()
             return try await buildChainTunnel(
                 chain: chain,

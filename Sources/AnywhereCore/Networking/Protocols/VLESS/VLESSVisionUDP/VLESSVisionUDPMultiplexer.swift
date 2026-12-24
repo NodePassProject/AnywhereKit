@@ -12,7 +12,7 @@ package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable
 
     // MARK: - Properties
 
-    package let configuration: ProxyConfiguration
+    package let proxy: Proxy
 
     private enum Phase: PhaseTransitionable {
         case idle
@@ -57,11 +57,11 @@ package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable
     // MARK: - Init
 
     package init(
-        configuration: ProxyConfiguration,
+        proxy: Proxy,
         reservedForXUDP: Bool = false,
         onClose: (@Sendable (VLESSVisionUDPMultiplexer) -> Void)? = nil
     ) {
-        self.configuration = configuration
+        self.proxy = proxy
         self.onClose = onClose
         if reservedForXUDP { state.withLock { $0.isXUDP = true } }
     }
@@ -90,7 +90,7 @@ package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable
     }
 
     private func performConnect() async throws {
-        let client = ProxyClient(configuration: configuration, isDefaultProxy: true)
+        let client = ProxyClient(proxy: proxy, isDefaultProxy: true)
         let live = state.withLock { state -> Bool in
             guard state.phase != .closed else { return false }
             state.proxyClient = client

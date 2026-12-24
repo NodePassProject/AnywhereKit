@@ -13,7 +13,7 @@ package protocol Reloadable {
     func reload() async
 }
 
-extension ConfigurationStore: Reloadable {}
+extension ProxyStore: Reloadable {}
 extension ChainStore: Reloadable {}
 extension GroupStore: Reloadable {}
 extension SubscriptionStore: Reloadable {}

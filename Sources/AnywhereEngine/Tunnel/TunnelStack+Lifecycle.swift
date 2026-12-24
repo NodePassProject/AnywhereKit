@@ -17,7 +17,7 @@ extension TunnelStack {
 
     // MARK: - Lifecycle
 
-    package func start(packetFlow: NEPacketTunnelFlow, configuration: ProxyConfiguration) async -> Bool {
+    package func start(packetFlow: NEPacketTunnelFlow, proxy: Proxy) async -> Bool {
         guard transition(to: .starting) else { return false }
         let epoch = claimStartEpoch()
         TransportReclaim.unsealAll()
@@ -28,7 +28,7 @@ extension TunnelStack {
             self?.appendLog(event)
         }
         attachPacketFlow(packetFlow)
-        self.configuration = configuration
+        self.proxy = proxy
 
         let udpPlane = UDPPlane(stack: self)
         self.udpPlane = udpPlane
@@ -43,13 +43,13 @@ extension TunnelStack {
         guard phase == .starting, epoch == startEpoch else {
             if epoch == startEpoch {
                 attachPacketFlow(nil)
-                self.configuration = nil
+                self.proxy = nil
                 self.udpPlane = nil
             }
             return false
         }
-        configureRuntime(for: configuration, precompiledRouting: precompiledRouting)
-        bringUpDataPlane(configuration: configuration)
+        configureRuntime(for: proxy, precompiledRouting: precompiledRouting)
+        bringUpDataPlane(proxy: proxy)
 
         rootTask = Task { await self.run(packetFlow: packetFlow, udpPlane: udpPlane) }
 
@@ -82,10 +82,10 @@ extension TunnelStack {
             group.addTask { await self.runTCPIdleSweep() }
             for await job in self.nurseryJobs {
                 switch job {
-                case .deferredRestart(let configuration, let revalidateMode, let delay, let generation):
+                case .deferredRestart(let proxy, let revalidateMode, let delay, let generation):
                     group.addTask {
                         await self.runDeferredRestart(
-                            configuration: configuration,
+                            proxy: proxy,
                             revalidateMode: revalidateMode,
                             delay: delay,
                             generation: generation
@@ -106,7 +106,7 @@ extension TunnelStack {
         syntheticAddressPool.reset()
         connectionRouter.clearRejectMarks()
         ConnectionMetrics.shared.setDefaultServer(nil)
-        configuration = nil
+        proxy = nil
         finishPlaneCommands()
     }
 
@@ -131,16 +131,16 @@ extension TunnelStack {
         for waiter in waiters { waiter.resume() }
     }
     
-    package func applyConfiguration(_ newConfiguration: ProxyConfiguration) {
-        guard phase == .running, newConfiguration != configuration else { return }
-        restartStack(configuration: newConfiguration)
+    package func applyProxy(_ newProxy: Proxy) {
+        guard phase == .running, newProxy != proxy else { return }
+        restartStack(proxy: newProxy)
     }
 
     package func sleep() {
-        guard phase == .running, let configuration else { return }
+        guard phase == .running, let proxy else { return }
         asleep.store(true, ordering: .relaxed)
         tearDownDataPlane(tcp: .silent)
-        bringUpDataPlane(configuration: configuration)
+        bringUpDataPlane(proxy: proxy)
     }
 
     package nonisolated func wake() {
@@ -154,10 +154,10 @@ extension TunnelStack {
         }
         networkContext = context
 
-        guard phase == .running, let configuration else { return }
+        guard phase == .running, let proxy else { return }
         let newEffective = computeEffectiveProxyMode()
         guard newEffective != proxyMode else { return }
-        restartStack(configuration: configuration, revalidateMode: true)
+        restartStack(proxy: proxy, revalidateMode: true)
     }
 
     package func updateGatewayPresence(_ isBehindGateway: Bool) {
@@ -182,7 +182,7 @@ extension TunnelStack {
         case silent
     }
     
-    private func bringUpDataPlane(configuration: ProxyConfiguration) {
+    private func bringUpDataPlane(proxy: Proxy) {
         guard !dataPlaneUp else {
             logger.error(.tunnelStack, "Data plane already up")
             return
@@ -192,7 +192,7 @@ extension TunnelStack {
         self.ipStack = ipStack
         liveIPStack.withLock { $0 = ipStack }
         startIPStackTick()
-        submitPlaneCommand(.setMultiplexerPool(configuration.makeUDPMultiplexerPool()))
+        submitPlaneCommand(.setMultiplexerPool(proxy.makeUDPMultiplexerPool()))
     }
     
     private func tearDownDataPlane(tcp: TCPTeardown) {
@@ -239,7 +239,7 @@ extension TunnelStack {
 
     // MARK: - Restart
 
-    private func restartStack(configuration: ProxyConfiguration, revalidateMode: Bool = false) {
+    private func restartStack(proxy: Proxy, revalidateMode: Bool = false) {
         if revalidateMode, deferredRestartScheduled { return }
 
         let now = MonotonicClock.now
@@ -250,17 +250,17 @@ extension TunnelStack {
             deferredRestartGeneration += 1
             deferredRestartScheduled = true
             nurseryJobContinuation.yield(.deferredRestart(
-                configuration: configuration, revalidateMode: revalidateMode,
+                proxy: proxy, revalidateMode: revalidateMode,
                 delay: delay, generation: deferredRestartGeneration
             ))
             return
         }
 
-        restartStackNow(configuration: configuration)
+        restartStackNow(proxy: proxy)
     }
 
     private func runDeferredRestart(
-        configuration: ProxyConfiguration,
+        proxy: Proxy,
         revalidateMode: Bool,
         delay: TimeInterval,
         generation: Int
@@ -270,10 +270,10 @@ extension TunnelStack {
         deferredRestartScheduled = false
         guard !Task.isCancelled, phase == .running else { return }
         if revalidateMode, computeEffectiveProxyMode() == proxyMode { return }
-        restartStackNow(configuration: configuration)
+        restartStackNow(proxy: proxy)
     }
 
-    private func restartStackNow(configuration: ProxyConfiguration) {
+    private func restartStackNow(proxy: Proxy) {
         guard phase == .running else { return }
         deferredRestartGeneration += 1
         deferredRestartScheduled = false
@@ -283,17 +283,17 @@ extension TunnelStack {
 
         connectionRouter.clearRejectMarks()
 
-        self.configuration = configuration
-        configureRuntime(for: configuration)
-        bringUpDataPlane(configuration: configuration)
+        self.proxy = proxy
+        configureRuntime(for: proxy)
+        bringUpDataPlane(proxy: proxy)
     }
 
     // MARK: - Settings Observation
 
     private func runSettingsObserver() async {
-        for await change in AWNotificationCenter.observe([.activeConfiguration, .tunnelSettings, .routing, .mitm]) {
+        for await change in AWNotificationCenter.observe([.activeProxy, .tunnelSettings, .routing, .mitm]) {
             switch change {
-            case .activeConfiguration: handleActiveConfigurationChanged()
+            case .activeProxy: handleActiveProxyChanged()
             case .tunnelSettings: handleSettingsChanged()
             case .routing: await handleRoutingChanged()
             case .mitm: handleMITMChanged()
@@ -302,22 +302,22 @@ extension TunnelStack {
         }
     }
 
-    private func handleActiveConfigurationChanged() {
+    private func handleActiveProxyChanged() {
         guard phase == .running else { return }
-        let active: ProxyConfiguration?
+        let active: Proxy?
         do {
-            active = try ActiveConfiguration.load()
+            active = try ActiveProxy.load()
         } catch {
-            logger.report(.store, error: AnywhereError.store(.corrupted(.configurations, detail: AnywhereError.describe(error))))
+            logger.report(.store, error: AnywhereError.store(.corrupted(.proxies, detail: AnywhereError.describe(error))))
             return
         }
         guard let active else { return }
-        applyConfiguration(active)
+        applyProxy(active)
     }
 
     private func handleSettingsChanged() {
         DNSHosts.shared.invalidate()
-        guard phase == .running, let configuration else { return }
+        guard phase == .running, let proxy else { return }
 
         let old = settings
         let new = TunnelSettings.load()
@@ -340,7 +340,7 @@ extension TunnelStack {
             submitPlaneCommand(.revalidateQUIC)
         }
         if new.preventDNSLeak != old.preventDNSLeak {
-            publishOutboundRoutingContext(configuration: configuration)
+            publishOutboundRoutingContext(proxy: proxy)
         }
         if new.gatewayEnabled != old.gatewayEnabled
             || new.gatewayMITMProfileServerEnabled != old.gatewayMITMProfileServerEnabled {
@@ -357,7 +357,7 @@ extension TunnelStack {
         let gatewayDevicesChanged = (new.gatewayEnabled ? new.gatewayDeviceSettings : [])
             != (old.gatewayEnabled ? old.gatewayDeviceSettings : [])
         if computeEffectiveProxyMode() != proxyMode || gatewayDevicesChanged {
-            restartStack(configuration: configuration)
+            restartStack(proxy: proxy)
         }
     }
 

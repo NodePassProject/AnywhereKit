@@ -92,7 +92,7 @@ package actor UDPPlane {
 
     fileprivate struct NowhereSocketKey: Hashable {
         let source: IPEndpoint
-        let configuration: ProxyConfiguration
+        let proxy: Proxy
         let route: RouteTarget
         let replyAddress: NowhereReplyAddress
     }
@@ -285,7 +285,7 @@ package actor UDPPlane {
         let policy = udpConfig.policy(for: datagram.source.address, isRemote: source.isRemote)
 
         if TunnelStack.ThroughputTest.serves(dstAddress) {
-            await handleThroughputTest(datagram, flowKey: flowKey, source: source, configuration: udpConfig.configuration)
+            await handleThroughputTest(datagram, flowKey: flowKey, source: source, proxy: udpConfig.proxy)
             return
         }
 
@@ -341,7 +341,7 @@ package actor UDPPlane {
             return
         }
 
-        guard let defaultConfiguration = udpConfig.configuration else { return }
+        guard let defaultProxy = udpConfig.proxy else { return }
 
         guard stack.admits(source) else { return }
         if case .unresolved = source.process, stack.domainRouter.hasProcessRules,
@@ -353,16 +353,16 @@ package actor UDPPlane {
 
         let dstHost = decision.host
 
-        var flowConfiguration = defaultConfiguration
+        var flowProxy = defaultProxy
         var routeTarget: RouteTarget = .default
         var ruleSetName: String? = nil
 
         switch decision.action {
-        case .route(let target, let configuration, let matchedRuleSet):
+        case .route(let target, let proxy, let matchedRuleSet):
             routeTarget = target
             ruleSetName = matchedRuleSet
-            if let configuration {
-                flowConfiguration = configuration
+            if let proxy {
+                flowProxy = proxy
             }
         case .reject(let matchedRuleSet):
             stack.requestLog.record(source: source, protocol: .udp, host: dstHost, port: dstPort, routeTarget: .reject, ruleSetName: matchedRuleSet)
@@ -375,10 +375,10 @@ package actor UDPPlane {
         var routeIsPinned = false
         if let process = source.resolvedProcess, let action = stack.connectionRouter.action(forProcess: process, host: dstHost, policy: policy) {
             switch action {
-            case .route(let target, let configuration, let matchedRuleSet):
+            case .route(let target, let proxy, let matchedRuleSet):
                 routeTarget = target
                 ruleSetName = matchedRuleSet
-                flowConfiguration = configuration ?? defaultConfiguration
+                flowProxy = proxy ?? defaultProxy
                 routeIsPinned = true
             case .reject(let matchedRuleSet):
                 recordQUICBlock(flowKey, cause: .rejected)
@@ -407,11 +407,11 @@ package actor UDPPlane {
         if let sniffedServerName,
            let action = stack.connectionRouter.action(forSniffedHost: sniffedServerName, policy: policy) {
             switch action {
-            case .route(let target, let configuration, let matchedRuleSet):
+            case .route(let target, let proxy, let matchedRuleSet):
                 if !routeIsPinned {
                     routeTarget = target
                     ruleSetName = matchedRuleSet
-                    flowConfiguration = configuration ?? defaultConfiguration
+                    flowProxy = proxy ?? defaultProxy
                 }
             case .reject(let matchedRuleSet):
                 recordQUICBlock(flowKey, cause: .rejected)
@@ -436,7 +436,7 @@ package actor UDPPlane {
         }
 
         if isQUIC, blocksQUIC(routedTo: routeTarget, policy: policy) {
-            let probedHost = flowConfiguration.relaysUDP ? policyHost : nil
+            let probedHost = flowProxy.relaysUDP ? policyHost : nil
             guard let probedHost, admitsQUIC(datagram, to: probedHost) else {
                 blockQUIC(datagram, flowKey: flowKey, source: source, host: policyHost, cause: .proxied(routeTarget, host: probedHost))
                 return
@@ -454,7 +454,7 @@ package actor UDPPlane {
             dstHost: dstHost,
             sniffedHost: sniffedServerName,
             isQUIC: isQUIC,
-            configuration: flowConfiguration,
+            proxy: flowProxy,
             routeTarget: routeTarget,
             ruleSetName: ruleSetName
         )
@@ -468,7 +468,7 @@ package actor UDPPlane {
         _ datagram: InboundDatagram,
         flowKey: TunnelStack.UDPFlowKey,
         source: RequestSource,
-        configuration: ProxyConfiguration?
+        proxy: Proxy?
     ) async {
         if let flow = flows[flowKey] {
             if !flow.isClosed {
@@ -477,7 +477,7 @@ package actor UDPPlane {
             }
             flows.removeValue(forKey: flowKey)
         }
-        guard stack.admitsThroughputTest(from: source), let configuration, makeRoomForNewFlow() else {
+        guard stack.admitsThroughputTest(from: source), let proxy, makeRoomForNewFlow() else {
             stack.sendICMPUnreachable(.port, rejecting: datagram)
             return
         }
@@ -488,7 +488,7 @@ package actor UDPPlane {
             flowKey: flowKey,
             source: source,
             dstHost: TunnelStack.ThroughputTest.host,
-            configuration: configuration,
+            proxy: proxy,
             routeTarget: .direct,
             ruleSetName: nil
         )
@@ -506,7 +506,7 @@ package actor UDPPlane {
 
     private func blocksQUIC(routedTo routeTarget: RouteTarget, policy: SourcePolicy) -> Bool {
         policy.quicPolicy.blocksQUIC(
-            isProxied: routeTarget.resolved(against: policy.defaultRouteTarget).configurationID != nil
+            isProxied: routeTarget.resolved(against: policy.defaultRouteTarget).proxyID != nil
         )
     }
 
@@ -849,7 +849,7 @@ package actor UDPPlane {
         }
         let key = NowhereSocketKey(
             source: flow.flowKey.source,
-            configuration: flow.configuration,
+            proxy: flow.proxy,
             route: flow.trafficMeter.target,
             replyAddress: replyAddress
         )
@@ -859,8 +859,8 @@ package actor UDPPlane {
             return NowhereRegistration(id: id, target: target, ready: socket.ready)
         }
         let client = ProxyClient(
-            configuration: flow.configuration,
-            isDefaultProxy: stack.isDefaultConfiguration(flow.configuration.id)
+            proxy: flow.proxy,
+            isDefaultProxy: stack.isDefaultProxy(flow.proxy.id)
         )
         let id = UUID()
         let ready = Task { try await client.connectNowhereUDP() }
@@ -985,13 +985,13 @@ package actor UDPPlane {
 
     // MARK: - Shadowsocks UDP sessions
 
-    package func shadowsocksSession(for configuration: ProxyConfiguration) -> Result<ShadowsocksUDPSession, AnywhereError> {
-        if let existing = ssSessions[configuration.id], existing.isUsable {
+    package func shadowsocksSession(for proxy: Proxy) -> Result<ShadowsocksUDPSession, AnywhereError> {
+        if let existing = ssSessions[proxy.id], existing.isUsable {
             return .success(existing)
         }
-        ssSessions.removeValue(forKey: configuration.id)
+        ssSessions.removeValue(forKey: proxy.id)
 
-        guard case .shadowsocks(let shadowsocks) = configuration.outbound else {
+        guard case .shadowsocks(let shadowsocks) = proxy.outbound else {
             return .failure(AnywhereError.proxy(.shadowsocks, .invalidConfiguration(detail: "password not set")))
         }
         guard let cipher = shadowsocks.cipher else {
@@ -1015,11 +1015,11 @@ package actor UDPPlane {
 
         let session = ShadowsocksUDPSession(
             mode: mode,
-            serverHost: configuration.serverAddress,
-            serverPort: configuration.serverPort,
-            resolution: configuration.dialResolution
+            serverHost: proxy.serverAddress,
+            serverPort: proxy.serverPort,
+            resolution: proxy.dialResolution
         )
-        ssSessions[configuration.id] = session
+        ssSessions[proxy.id] = session
         return .success(session)
     }
 
@@ -1132,7 +1132,7 @@ package actor UDPPlane {
 
     private func forwardToUpstreamResolver(_ datagram: InboundDatagram, policy: SourcePolicy) async -> Bool {
         let udpConfig = stack.udpConfig()
-        guard let defaultConfiguration = udpConfig.configuration else { return false }
+        guard let defaultProxy = udpConfig.proxy else { return false }
 
         let upstream = DNSUpstream.forwardingServers(
             preferring: AWCore.getFallbackDNSUpstream(), includeIPv6: false
@@ -1150,7 +1150,7 @@ package actor UDPPlane {
 
         let decision = stack.connectionRouter.decision(forIP: upstream, policy: policy)
 
-        var flowConfiguration = defaultConfiguration
+        var flowProxy = defaultProxy
         var routeTarget: RouteTarget = .default
         var ruleSetName: String? = nil
 
@@ -1158,7 +1158,7 @@ package actor UDPPlane {
         case .route(let target, let ruleConfiguration, let matchedRuleSet):
             routeTarget = target
             ruleSetName = matchedRuleSet
-            if let ruleConfiguration { flowConfiguration = ruleConfiguration }
+            if let ruleConfiguration { flowProxy = ruleConfiguration }
         case .reject(let matchedRuleSet):
             stack.requestLog.record(
                 source: stack.requestSource(for: flowKey.origin),
@@ -1181,7 +1181,7 @@ package actor UDPPlane {
             source: stack.requestSource(for: flowKey.origin),
             dstHost: upstream,
             restoresNowherePort: true,
-            configuration: flowConfiguration,
+            proxy: flowProxy,
             routeTarget: routeTarget,
             ruleSetName: ruleSetName
         )

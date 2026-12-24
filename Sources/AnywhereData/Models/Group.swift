@@ -1,5 +1,5 @@
 //
-//  ProxyGroup.swift
+//  Group.swift
 //  Anywhere
 //
 //  Created by NodePassProject on 8/8/26.
@@ -8,7 +8,7 @@
 import Foundation
 import AnywhereCore
 
-package nonisolated struct ProxyGroup: Identifiable, Codable, Hashable, SoftDeletable {
+package nonisolated struct Group: Identifiable, Codable, Hashable, SoftDeletable {
     package enum Kind: String, Codable {
         case servers, chains
     }

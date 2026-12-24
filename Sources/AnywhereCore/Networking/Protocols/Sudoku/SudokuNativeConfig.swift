@@ -24,12 +24,12 @@ package nonisolated final class SudokuNativeConfig: Sendable {
     package let multiplex: SudokuMultiplex
     package let httpMask: SudokuHTTPMaskConfiguration
 
-    package init(configuration: ProxyConfiguration) throws {
-        guard case .sudoku(let sudoku) = configuration.outbound else {
+    package init(proxy: Proxy) throws {
+        guard case .sudoku(let sudoku) = proxy.outbound else {
             throw AnywhereError.proxy(.sudoku, .invalidConfiguration(detail: "missing protocol settings"))
         }
-        self.serverHost = configuration.serverAddress
-        self.serverPort = configuration.serverPort
+        self.serverHost = proxy.serverAddress
+        self.serverPort = proxy.serverPort
         self.aeadMethod = sudoku.aeadMethod
         self.paddingMin = Int32(sudoku.paddingMin)
         self.paddingMax = Int32(sudoku.paddingMax)

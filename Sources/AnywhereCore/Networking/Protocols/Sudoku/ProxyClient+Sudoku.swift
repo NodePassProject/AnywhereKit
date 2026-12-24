@@ -9,7 +9,7 @@ import Foundation
 
 extension ProxyClient {
     package func connectWithSudoku(_ request: ProxyRequest) async throws -> ProxyConnection {
-        guard case .sudoku(let sudoku) = configuration.outbound else {
+        guard case .sudoku(let sudoku) = proxy.outbound else {
             throw AnywhereError.proxy(.sudoku, .protocolViolation(detail: "missing Sudoku protocol settings"))
         }
 
@@ -25,16 +25,16 @@ extension ProxyClient {
             )
         }
 
-        let configuration = configuration
+        let proxy = proxy
         let factory = SudokuConnectionFactory(
-            configuration: configuration,
+            proxy: proxy,
             initialTunnel: tunnel,
             directDialHost: directDialHost,
             parentChain: parentChain
         )
 
         do {
-            let client = try SudokuNativeClient(configuration: configuration, factory: factory)
+            let client = try SudokuNativeClient(proxy: proxy, factory: factory)
             let connection: ProxyConnection
             switch request.network {
             case .tcp where client.shouldUseNativeMux:
@@ -81,7 +81,7 @@ extension ProxyClient {
         initialData: Data?
     ) async throws -> ProxyConnection {
         guard let pool = SudokuMultiplexerRegistry.shared.pool(
-            for: configuration,
+            for: proxy,
             directDialHost: directDialHost
         ) else {
             throw AnywhereError.proxy(.sudoku, .notReady)

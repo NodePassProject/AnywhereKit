@@ -1736,60 +1736,60 @@
         }
       }
     },
-    "No valid configurations found in subscription." : {
+    "No valid proxies found in subscription." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "لم يتم العثور على إعدادات صالحة في الاشتراك."
+            "value" : "لم يتم العثور على بروكسيات صالحة في الاشتراك."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No valid configurations found in subscription."
+            "value" : "No valid proxies found in subscription."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se encontraron configuraciones válidas en la suscripción."
+            "value" : "No se encontraron proxies válidos en la suscripción."
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "هیچ پیکربندی معتبری در اشتراک یافت نشد."
+            "value" : "هیچ پروکسی معتبری در اشتراک یافت نشد."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "В подписке не найдено допустимых конфигураций."
+            "value" : "В подписке не найдено допустимых прокси."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abonelikte geçerli yapılandırma bulunamadı."
+            "value" : "Abonelikte geçerli proxy bulunamadı."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Không tìm thấy cấu hình hợp lệ trong đăng ký."
+            "value" : "Không tìm thấy proxy hợp lệ trong đăng ký."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "订阅中未找到有效的配置。"
+            "value" : "订阅中未找到有效的代理。"
           }
         },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "訂閱中找不到有效的設定。"
+            "value" : "訂閱中找不到有效的代理。"
           }
         }
       }

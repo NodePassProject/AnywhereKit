@@ -18,14 +18,14 @@ nonisolated extension ProxyClient {
     }
 
     package func openNowhere(tcpTarget: NowhereProtocol.Target?, initialData: Data? = nil) async throws -> ProxyConnection {
-        guard case .nowhere(let configuration) = self.configuration.outbound else {
+        guard case .nowhere(let configuration) = self.proxy.outbound else {
             throw AnywhereError.proxy(.nowhere, .invalidConfiguration(detail: "Nowhere outbound expected"))
         }
         let runtime = try NowhereRuntimeConfiguration(
-            proxyHost: self.configuration.serverAddress,
+            proxyHost: self.proxy.serverAddress,
             connectHost: directDialHost,
-            proxyPort: self.configuration.serverPort,
-            resolution: self.configuration.dialResolution,
+            proxyPort: self.proxy.serverPort,
+            resolution: self.proxy.dialResolution,
             configuration: configuration
         )
         let attempt = NowhereFlowOpenAttempt()
@@ -87,7 +87,7 @@ nonisolated extension ProxyClient {
                 transport: ProxyConnectionDatagramTransport(connection: tunnel)
             )
         }
-        guard let chain = configuration.chain, !chain.isEmpty else {
+        guard let chain = proxy.chain, !chain.isEmpty else {
             return try NowhereClient.shared(for: runtime)
         }
         let hopNetworks = try Self.computeChainHopNetworks(chain: chain, lastDeliver: .udp).get()

@@ -20,14 +20,19 @@ package nonisolated final class SyncItem {
     package var updatedAt: Date = Date()
     package var deletedAt: Date?
     package var systemFields: Data?
+    package var needsUpload: Bool = false
 
-    package init(collection: String, itemID: String, payload: Data, updatedAt: Date, deletedAt: Date? = nil, systemFields: Data? = nil) {
+    package init(
+        collection: String, itemID: String, payload: Data, updatedAt: Date,
+        deletedAt: Date? = nil, systemFields: Data? = nil, needsUpload: Bool = false
+    ) {
         self.collection = collection
         self.itemID = itemID
         self.payload = payload
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
         self.systemFields = systemFields
+        self.needsUpload = needsUpload
     }
 }
 
@@ -36,6 +41,13 @@ package nonisolated struct SyncPayloadItem: Sendable, Equatable {
     package let payload: Data
     package let updatedAt: Date
     package let deletedAt: Date?
+
+    package init(id: String, payload: Data, updatedAt: Date, deletedAt: Date? = nil) {
+        self.id = id
+        self.payload = payload
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+    }
 }
 
 package nonisolated struct SyncItemRef: Hashable, Sendable {
@@ -48,6 +60,22 @@ package nonisolated struct SyncItemRef: Hashable, Sendable {
     }
 }
 
+nonisolated extension SyncItemRef {
+    private static let recordNameSeparator: Character = ":"
+
+    package var recordName: String {
+        "\(key.rawValue)\(Self.recordNameSeparator)\(itemID)"
+    }
+
+    package init?(recordName: String) {
+        guard let separator = recordName.firstIndex(of: Self.recordNameSeparator),
+              let key = SyncStore.Key(rawValue: String(recordName[..<separator])) else { return nil }
+        let itemID = String(recordName[recordName.index(after: separator)...])
+        guard !itemID.isEmpty else { return nil }
+        self.init(key: key, itemID: itemID)
+    }
+}
+
 package nonisolated enum SyncChange: Sendable {
     case save(SyncItemRef)
     case delete(SyncItemRef)
@@ -57,13 +85,31 @@ package nonisolated final class SyncStore: Sendable {
     package static let shared = SyncStore()
 
     package enum Key: String, CaseIterable {
-        case configurations
+        // The raw value is the stored collection name and the CloudKit record-name prefix.
+        // It stays "configurations" so devices on an older version keep syncing proxies.
+        case proxies = "configurations"
         case chains
         case groups
         case subscriptions
         case customRuleSets
         case mitm
         case modules
+        case settings
+    }
+
+    package struct ItemVersion: Sendable, Equatable {
+        package let updatedAt: Date
+        package let isDeleted: Bool
+
+        package init(updatedAt: Date, isDeleted: Bool) {
+            self.updatedAt = updatedAt
+            self.isDeleted = isDeleted
+        }
+    }
+
+    package enum UploadOutcome: Sendable {
+        case saved(systemFields: Data, version: ItemVersion?)
+        case retry(systemFields: Data?)
     }
 
     package struct ItemSnapshot: Sendable {
@@ -71,6 +117,10 @@ package nonisolated final class SyncStore: Sendable {
         package let updatedAt: Date
         package let deletedAt: Date?
         package let systemFields: Data?
+
+        package var version: ItemVersion {
+            ItemVersion(updatedAt: updatedAt, isDeleted: deletedAt != nil)
+        }
 
         package init(payload: Data, updatedAt: Date, deletedAt: Date?, systemFields: Data?) {
             self.payload = payload
@@ -97,6 +147,15 @@ package nonisolated final class SyncStore: Sendable {
     }
     
     package static let maxSyncedPayloadBytes = 900_000
+
+    /// Names what this build can read from iCloud. A build skips records it cannot read and its change
+    /// token moves past them, so sync state saved under another format is discarded and the zone is
+    /// fetched again from the start. Adding a `Key` changes it; raise the leading number when the
+    /// layout of a record changes.
+    package static let recordFormat = "1:" + Key.allCases.map(\.rawValue).sorted().joined(separator: ",")
+
+    /// The format of builds that did not record one.
+    package static let originalRecordFormat = "1:chains,configurations,customRuleSets,groups,mitm,modules,subscriptions"
 
     private let store: Mutex<ModelContainer?>
 
@@ -217,11 +276,11 @@ package nonisolated final class SyncStore: Sendable {
         notify(changes)
     }
 
-    package func reconcile() {
+    package func reconcile(keepingUnsent: Bool, now: Date = .now) {
         let deletions = store.withLock { container -> [SyncChange] in
             guard let container else { return [] }
             let context = ModelContext(container)
-            let cutoff = Date.now.addingTimeInterval(-Tombstone.lifetime)
+            let cutoff = now.addingTimeInterval(-Tombstone.lifetime)
             var deletions: [SyncChange] = []
             var changed = false
             for key in Key.allCases {
@@ -231,6 +290,7 @@ package nonisolated final class SyncStore: Sendable {
                 }
                 for row in winners.values where row.itemID != Self.orderItemID {
                     if let deletedAt = row.deletedAt, deletedAt < cutoff {
+                        if keepingUnsent, row.systemFields == nil || row.needsUpload { continue }
                         context.delete(row)
                         deletions.append(.delete(SyncItemRef(key: key, itemID: row.itemID)))
                         changed = true
@@ -271,7 +331,7 @@ package nonisolated final class SyncStore: Sendable {
         store.withLock { container in
             guard let container else { return [] }
             let context = ModelContext(container)
-            var descriptor = FetchDescriptor<SyncItem>(predicate: #Predicate { $0.systemFields == nil })
+            var descriptor = FetchDescriptor<SyncItem>(predicate: #Predicate { $0.systemFields == nil || $0.needsUpload })
             descriptor.propertiesToFetch = [\.collection, \.itemID]
             let rows = (try? context.fetch(descriptor)) ?? []
             var refs: Set<SyncItemRef> = []
@@ -305,22 +365,31 @@ package nonisolated final class SyncStore: Sendable {
         }
     }
 
-    package func storeSystemFields(_ updates: [(ref: SyncItemRef, data: Data?)]) {
-        guard !updates.isEmpty else { return }
+    package func recordUploadOutcomes(_ outcomes: [(ref: SyncItemRef, outcome: UploadOutcome)]) {
+        guard !outcomes.isEmpty else { return }
         store.withLock { container in
             guard let container else { return }
             let context = ModelContext(container)
-            var changed = false
-            for key in Set(updates.map(\.ref.key)) {
+            for key in Set(outcomes.map(\.ref.key)) {
                 let winners = Self.winners(of: Self.fetchItems(key, in: context))
-                for update in updates where update.ref.key == key {
-                    guard let row = winners[update.ref.itemID], row.systemFields != update.data else { continue }
-                    row.systemFields = update.data
-                    changed = true
+                for (ref, outcome) in outcomes where ref.key == key {
+                    guard let row = winners[ref.itemID] else { continue }
+                    switch outcome {
+                    case .saved(let systemFields, let version):
+                        row.systemFields = systemFields
+                        if version == Self.version(of: row) { row.needsUpload = false }
+                    case .retry(let systemFields):
+                        row.systemFields = systemFields
+                        row.needsUpload = true
+                    }
                 }
             }
-            guard changed else { return }
-            try? context.save()
+            guard context.hasChanges else { return }
+            do {
+                try context.save()
+            } catch {
+                logger.report(.sync, "Upload outcome save failed", error: error)
+            }
         }
     }
 
@@ -340,12 +409,13 @@ package nonisolated final class SyncStore: Sendable {
         }
     }
 
-    package func applyRemote(saves: [RemoteItem], deletes: [SyncItemRef]) -> Set<Key> {
+    package func applyRemote(saves: [RemoteItem], deletes: [SyncItemRef], now: Date = .now) -> Set<Key> {
         var changedKeys: Set<Key> = []
         var reuploads: [SyncChange] = []
         store.withLock { container in
             guard let container else { return }
             let context = ModelContext(container)
+            let staleBefore = now.addingTimeInterval(-Tombstone.lifetime)
             var dirty = false
             let saveGroups = Dictionary(grouping: saves, by: { $0.ref.key })
             let deleteGroups = Dictionary(grouping: deletes, by: { $0.key })
@@ -378,31 +448,37 @@ package nonisolated final class SyncStore: Sendable {
                         row.updatedAt = item.updatedAt
                         row.deletedAt = item.deletedAt
                         row.systemFields = item.systemFields
+                        row.needsUpload = false
                         changedKeys.insert(key)
                         dirty = true
                     } else {
-                        if row.systemFields != item.systemFields {
-                            row.systemFields = item.systemFields
-                            dirty = true
-                        }
-                        if Self.prevails(
+                        let localPrevails = Self.prevails(
                             stamp: row.updatedAt, deleted: row.deletedAt != nil, payload: row.payload,
                             overStamp: item.updatedAt, deleted: item.deletedAt != nil, payload: item.payload
-                        ) {
+                        )
+                        if row.systemFields != item.systemFields || row.needsUpload != localPrevails {
+                            row.systemFields = item.systemFields
+                            row.needsUpload = localPrevails
+                            dirty = true
+                        }
+                        if localPrevails {
                             reuploads.append(.save(item.ref))
                         }
                     }
                 }
                 for ref in deleteGroups[key] ?? [] {
                     guard let row = rows[ref.itemID] else { continue }
-                    if row.deletedAt != nil {
+                    let deletedElsewhere = ref.itemID != Self.orderItemID && row.updatedAt < staleBefore
+                    if row.deletedAt != nil || deletedElsewhere {
                         context.delete(row)
-                        dirty = true
+                        rows[ref.itemID] = nil
+                        changedKeys.insert(key)
                     } else {
                         row.systemFields = nil
-                        dirty = true
+                        row.needsUpload = true
                         reuploads.append(.save(ref))
                     }
+                    dirty = true
                 }
             }
             guard dirty else { return }
@@ -419,6 +495,10 @@ package nonisolated final class SyncStore: Sendable {
     }
 
     // MARK: - Item internals
+
+    private static func version(of row: SyncItem) -> ItemVersion {
+        ItemVersion(updatedAt: row.updatedAt, isDeleted: row.deletedAt != nil)
+    }
 
     private static func fetchItems(_ key: Key, in context: ModelContext) -> [SyncItem] {
         let raw = key.rawValue
@@ -478,7 +558,8 @@ package nonisolated final class SyncStore: Sendable {
                         itemID: item.id,
                         payload: item.payload,
                         updatedAt: item.updatedAt,
-                        deletedAt: item.deletedAt
+                        deletedAt: item.deletedAt,
+                        needsUpload: true
                     )
                 )
                 changed.append(item.id)
@@ -492,6 +573,7 @@ package nonisolated final class SyncStore: Sendable {
             row.payload = item.payload
             row.updatedAt = item.updatedAt
             row.deletedAt = item.deletedAt
+            row.needsUpload = true
             changed.append(item.id)
         }
         return changed
@@ -504,6 +586,7 @@ package nonisolated final class SyncStore: Sendable {
             guard row.payload != payload else { return false }
             row.updatedAt = SyncStamp.after(row.updatedAt)
             row.payload = payload
+            row.needsUpload = true
             return true
         }
         guard !order.isEmpty else { return false }
@@ -512,7 +595,8 @@ package nonisolated final class SyncStore: Sendable {
                 collection: key.rawValue,
                 itemID: Self.orderItemID,
                 payload: payload,
-                updatedAt: .now
+                updatedAt: .now,
+                needsUpload: true
             )
         )
         return true

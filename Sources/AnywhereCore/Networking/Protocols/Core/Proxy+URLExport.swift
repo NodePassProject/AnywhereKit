@@ -1,5 +1,5 @@
 //
-//  ProxyConfiguration+URLExport.swift
+//  Proxy+URLExport.swift
 //  Anywhere
 //
 //  Created by NodePassProject on 3/1/26.
@@ -7,7 +7,7 @@
 
 import Foundation
 
-extension ProxyConfiguration {
+extension Proxy {
     private var bracketedServerAddress: String {
         serverAddress.contains(":") ? "[\(serverAddress)]" : serverAddress
     }

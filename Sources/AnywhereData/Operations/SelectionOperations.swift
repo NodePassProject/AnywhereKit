@@ -12,15 +12,15 @@ import AnywhereCore
 package struct SelectionOperations {
     package let proxySelection: ProxySelection
 
-    package func select(_ configuration: ProxyConfiguration) {
-        proxySelection.select(configuration)
+    package func select(_ proxy: Proxy) {
+        proxySelection.select(proxy)
     }
 
-    package func selectChain(_ chain: ProxyChain, configurations: [ProxyConfiguration]) {
-        proxySelection.selectChain(chain, configurations: configurations)
+    package func selectChain(_ chain: Chain, proxies: [Proxy]) {
+        proxySelection.selectChain(chain, proxies: proxies)
     }
 
-    package func selectIfNone(_ configuration: ProxyConfiguration) {
-        proxySelection.selectIfNone(configuration)
+    package func selectIfNone(_ proxy: Proxy) {
+        proxySelection.selectIfNone(proxy)
     }
 }

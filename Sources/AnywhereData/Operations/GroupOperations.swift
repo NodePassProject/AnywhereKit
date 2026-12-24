@@ -12,11 +12,11 @@ import AnywhereCore
 package struct GroupOperations {
     package let store: GroupStore
 
-    package func add(_ group: ProxyGroup) { store.add(group) }
-    package func update(_ group: ProxyGroup) { store.update(group) }
-    package func delete(_ group: ProxyGroup) { store.delete(group) }
+    package func add(_ group: Group) { store.add(group) }
+    package func update(_ group: Group) { store.update(group) }
+    package func delete(_ group: Group) { store.delete(group) }
 
-    package func move(_ kind: ProxyGroup.Kind, fromOffsets source: IndexSet, toOffset destination: Int) {
+    package func move(_ kind: Group.Kind, fromOffsets source: IndexSet, toOffset destination: Int) {
         store.move(kind, fromOffsets: source, toOffset: destination)
     }
 

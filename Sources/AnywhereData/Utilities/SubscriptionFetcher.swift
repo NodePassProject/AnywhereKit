@@ -10,7 +10,7 @@ import AnywhereCore
 
 package nonisolated struct SubscriptionFetcher {
     package struct Result {
-        package let configurations: [ProxyConfiguration]
+        package let proxies: [Proxy]
         package let stableKeys: [UUID: String]
         package let name: String?
         package let upload: Int64?
@@ -62,11 +62,11 @@ package nonisolated struct SubscriptionFetcher {
 
         if let rawString = String(data: data, encoding: .utf8), AJSONParser.looksLikeDocument(rawString) {
             let document = try AJSONParser.parse(rawString)
-            guard !document.configurations.isEmpty else {
-                throw AnywhereError.subscription(.noConfigurations)
+            guard !document.proxies.isEmpty else {
+                throw AnywhereError.subscription(.noProxies)
             }
             return Result(
-                configurations: document.configurations,
+                proxies: document.proxies,
                 stableKeys: document.stableKeys,
                 name: document.name ?? profileTitle,
                 upload: document.upload ?? userInfo.upload,
@@ -82,21 +82,21 @@ package nonisolated struct SubscriptionFetcher {
         let bodyString: String
         if let decoded = Data(base64Encoded: data, options: .ignoreUnknownCharacters),
            let decodedString = String(data: decoded, encoding: .utf8),
-           ProxyConfiguration.subscriptionEntryPrefixes.contains(where: { decodedString.contains($0) }) {
+           Proxy.subscriptionEntryPrefixes.contains(where: { decodedString.contains($0) }) {
             bodyString = decodedString
         } else if let rawString = String(data: data, encoding: .utf8) {
             bodyString = rawString
         } else {
-            throw AnywhereError.subscription(.noConfigurations)
+            throw AnywhereError.subscription(.noProxies)
         }
 
         if bodyString.contains("proxies:") {
             let result = try ClashProxyParser.parse(yaml: bodyString)
-            guard !result.configurations.isEmpty else {
-                throw AnywhereError.subscription(.noConfigurations)
+            guard !result.proxies.isEmpty else {
+                throw AnywhereError.subscription(.noProxies)
             }
             return Result(
-                configurations: result.configurations,
+                proxies: result.proxies,
                 stableKeys: [:],
                 name: profileTitle,
                 upload: userInfo.upload,
@@ -109,18 +109,18 @@ package nonisolated struct SubscriptionFetcher {
             )
         }
 
-        let configurations = bodyString
+        let proxies = bodyString
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { ProxyConfiguration.canParseSubscriptionEntry($0) }
-            .compactMap { try? ProxyConfiguration.parseSubscriptionEntry(url: $0) }
+            .filter { Proxy.canParseSubscriptionEntry($0) }
+            .compactMap { try? Proxy.parseSubscriptionEntry(url: $0) }
 
-        guard !configurations.isEmpty else {
-            throw AnywhereError.subscription(.noConfigurations)
+        guard !proxies.isEmpty else {
+            throw AnywhereError.subscription(.noProxies)
         }
 
         return Result(
-            configurations: configurations,
+            proxies: proxies,
             stableKeys: [:],
             name: profileTitle,
             upload: userInfo.upload,

@@ -1,5 +1,5 @@
 //
-//  ProxyConfiguration+URLParsing.swift
+//  Proxy+URLParsing.swift
 //  Anywhere
 //
 //  Created by NodePassProject on 3/1/26.
@@ -7,7 +7,7 @@
 
 import Foundation
 
-nonisolated extension ProxyConfiguration {
+nonisolated extension Proxy {
     package static let parsableURLPrefixes = ["nowhere://", "vless://", "hysteria2://", "hy2://", "trojan://", "anytls://", "ss://", "socks5://", "socks://", "sudoku://", "rfc://", "direct://"]
     package static let subscriptionOnlyURLPrefixes = ["https://", "http://"]
     package static let subscriptionEntryPrefixes = parsableURLPrefixes + subscriptionOnlyURLPrefixes
@@ -20,14 +20,14 @@ nonisolated extension ProxyConfiguration {
         subscriptionEntryPrefixes.contains { string.hasPrefix($0) }
     }
     
-    package static func parseSubscriptionEntry(url: String) throws -> ProxyConfiguration {
+    package static func parseSubscriptionEntry(url: String) throws -> Proxy {
         guard subscriptionOnlyURLPrefixes.contains(where: { url.hasPrefix($0) }) else {
             return try parse(url: url)
         }
         return try parseRFCOverWebScheme(url: url)
     }
     
-    package static func parse(url: String) throws -> ProxyConfiguration {
+    package static func parse(url: String) throws -> Proxy {
         if url.hasPrefix("nowhere://") {
             return try parseNowhere(url: url)
         }
@@ -63,7 +63,7 @@ nonisolated extension ProxyConfiguration {
 
     // MARK: - Per-Scheme Parsers
     
-    private static func parseNowhere(url: String) throws -> ProxyConfiguration {
+    private static func parseNowhere(url: String) throws -> Proxy {
         var remaining = String(url.dropFirst("nowhere://".count))
         var fragment = extractFragment(&remaining)
         DeviceCensorship.deCensor(&fragment)
@@ -138,7 +138,7 @@ nonisolated extension ProxyConfiguration {
             grade = .default
         }
 
-        return ProxyConfiguration(
+        return Proxy(
             name: fragment ?? "Nowhere",
             serverAddress: host,
             serverPort: port,
@@ -154,7 +154,7 @@ nonisolated extension ProxyConfiguration {
         )
     }
     
-    private static func parseVLESS(url: String) throws -> ProxyConfiguration {
+    private static func parseVLESS(url: String) throws -> Proxy {
         let body = try splitLinkBody(url, scheme: "vless://", label: "vless", allowBase64Body: true)
 
         guard let uuid = UUID(uuidString: body.userInfo) else {
@@ -194,7 +194,7 @@ nonisolated extension ProxyConfiguration {
 
         let xrayTransportLayer = parseXrayTransportLayer(from: parameters, transport: transportStr, serverAddress: body.host, xraySecurityLayer: xraySecurityLayer)
 
-        return ProxyConfiguration(
+        return Proxy(
             name: body.fragment ?? "Untitled",
             serverAddress: body.host,
             serverPort: body.port,
@@ -210,7 +210,7 @@ nonisolated extension ProxyConfiguration {
         )
     }
     
-    private static func parseHysteria(url: String) throws -> ProxyConfiguration {
+    private static func parseHysteria(url: String) throws -> Proxy {
         let scheme = url.hasPrefix("hysteria2://") ? "hysteria2://" : "hy2://"
         let body = try splitLinkBody(url, scheme: scheme, label: "hysteria")
         let parameters = body.parameters
@@ -235,7 +235,7 @@ nonisolated extension ProxyConfiguration {
             obfuscation = nil
         }
 
-        return ProxyConfiguration(
+        return Proxy(
             name: body.fragment ?? "Untitled",
             serverAddress: body.host,
             serverPort: body.port,
@@ -252,7 +252,7 @@ nonisolated extension ProxyConfiguration {
         )
     }
     
-    private static func parseSudoku(url: String) throws -> ProxyConfiguration {
+    private static func parseSudoku(url: String) throws -> Proxy {
         let encoded = String(url.dropFirst("sudoku://".count))
         guard let payload = Data(base64URLEncoded: encoded),
               let json = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
@@ -314,7 +314,7 @@ nonisolated extension ProxyConfiguration {
             httpMask: httpMask
         )
 
-        return ProxyConfiguration(
+        return Proxy(
             name: displayName,
             serverAddress: host,
             serverPort: port,
@@ -322,13 +322,13 @@ nonisolated extension ProxyConfiguration {
         )
     }
     
-    private static func parseTrojan(url: String) throws -> ProxyConfiguration {
+    private static func parseTrojan(url: String) throws -> Proxy {
         let body = try splitLinkBody(url, scheme: "trojan://", label: "trojan")
         
         let password = body.userInfo.removingPercentEncoding ?? body.userInfo
         let tlsConfiguration = standardTLSConfiguration(from: body.parameters, host: body.host)
 
-        return ProxyConfiguration(
+        return Proxy(
             name: body.fragment ?? "Untitled",
             serverAddress: body.host,
             serverPort: body.port,
@@ -336,14 +336,14 @@ nonisolated extension ProxyConfiguration {
         )
     }
     
-    private static func parseAnyTLS(url: String) throws -> ProxyConfiguration {
+    private static func parseAnyTLS(url: String) throws -> Proxy {
         let body = try splitLinkBody(url, scheme: "anytls://", label: "anytls")
         let parameters = body.parameters
 
         let password = body.userInfo.removingPercentEncoding ?? body.userInfo
         let tlsConfiguration = standardTLSConfiguration(from: parameters, host: body.host)
 
-        return ProxyConfiguration(
+        return Proxy(
             name: body.fragment ?? "Untitled",
             serverAddress: body.host,
             serverPort: body.port,
@@ -359,7 +359,7 @@ nonisolated extension ProxyConfiguration {
         )
     }
 
-    private static func parseShadowsocks(url: String) throws -> ProxyConfiguration {
+    private static func parseShadowsocks(url: String) throws -> Proxy {
         var urlWithoutScheme = String(url.dropFirst("ss://".count))
         let fragmentName = extractFragment(&urlWithoutScheme)
 
@@ -403,7 +403,7 @@ nonisolated extension ProxyConfiguration {
             throw AnywhereError.parse(.invalidURL("Unsupported SS method: \(method)"))
         }
 
-        return ProxyConfiguration(
+        return Proxy(
             name: fragmentName ?? "Untitled",
             serverAddress: host,
             serverPort: port,
@@ -427,10 +427,10 @@ nonisolated extension ProxyConfiguration {
         return (method, password)
     }
 
-    private static func parseDirect(url: String) throws -> ProxyConfiguration {
+    private static func parseDirect(url: String) throws -> Proxy {
         var remaining = String(url.dropFirst("direct://".count))
         let fragmentName = extractFragment(&remaining)
-        return ProxyConfiguration(
+        return Proxy(
             name: fragmentName ?? "Direct",
             serverAddress: "",
             serverPort: 0,
@@ -438,7 +438,7 @@ nonisolated extension ProxyConfiguration {
         )
     }
 
-    private static func parseSOCKS5(url: String) throws -> ProxyConfiguration {
+    private static func parseSOCKS5(url: String) throws -> Proxy {
         let urlWithoutScheme: String
         if url.hasPrefix("socks5://") {
             urlWithoutScheme = String(url.dropFirst("socks5://".count))
@@ -478,7 +478,7 @@ nonisolated extension ProxyConfiguration {
 
         let (host, port) = try parseHostPort(serverPart)
 
-        return ProxyConfiguration(
+        return Proxy(
             name: fragmentName ?? "Untitled",
             serverAddress: host,
             serverPort: port,
@@ -494,8 +494,8 @@ nonisolated extension ProxyConfiguration {
         let parameters: [String: String]
         let fragment: String?
 
-        func configuration(securityLayer: GenericSecurityLayer) -> ProxyConfiguration {
-            ProxyConfiguration(
+        func proxy(securityLayer: GenericSecurityLayer) -> Proxy {
+            Proxy(
                 name: fragment ?? "Untitled",
                 serverAddress: host,
                 serverPort: port,
@@ -565,15 +565,15 @@ nonisolated extension ProxyConfiguration {
         )
     }
     
-    private static func parseRFC(url: String) throws -> ProxyConfiguration {
+    private static func parseRFC(url: String) throws -> Proxy {
         let link = try splitRFCLink(url, scheme: "rfc://")
         let securityLayer: GenericSecurityLayer = link.parameters["security"] == "none"
             ? .none
             : .tls(standardTLSConfiguration(from: link.parameters, host: link.host))
-        return link.configuration(securityLayer: securityLayer)
+        return link.proxy(securityLayer: securityLayer)
     }
     
-    private static func parseRFCOverWebScheme(url: String) throws -> ProxyConfiguration {
+    private static func parseRFCOverWebScheme(url: String) throws -> Proxy {
         let isSecure = url.hasPrefix("https://")
         let link = try splitRFCLink(
             url,
@@ -584,7 +584,7 @@ nonisolated extension ProxyConfiguration {
         let securityLayer: GenericSecurityLayer = isSecure
             ? .tls(standardTLSConfiguration(from: link.parameters, host: link.host))
             : .none
-        return link.configuration(securityLayer: securityLayer)
+        return link.proxy(securityLayer: securityLayer)
     }
 
     // MARK: - Shared Link Decomposition

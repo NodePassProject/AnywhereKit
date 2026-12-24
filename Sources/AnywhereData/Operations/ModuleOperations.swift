@@ -77,8 +77,8 @@ package struct ModuleOperations {
         routingExportScheduler.schedule()
     }
 
-    package func setRoutingRuleSetAssignment(_ configurationId: String?, for ruleSetId: UUID) {
-        moduleStore.setAssignment(configurationId, for: ruleSetId)
+    package func setRoutingRuleSetAssignment(_ proxyId: String?, for ruleSetId: UUID) {
+        moduleStore.setAssignment(proxyId, for: ruleSetId)
         routingExportScheduler.schedule()
     }
 

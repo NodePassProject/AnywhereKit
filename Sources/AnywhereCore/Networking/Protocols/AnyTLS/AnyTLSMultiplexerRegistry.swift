@@ -16,7 +16,7 @@ package nonisolated final class AnyTLSMultiplexerRegistry: Sendable {
         let port: UInt16
         let resolution: DialResolution
         let password: String
-        let chain: [ProxyConfiguration]
+        let chain: [Proxy]
     }
 
     private struct State {
@@ -32,16 +32,16 @@ package nonisolated final class AnyTLSMultiplexerRegistry: Sendable {
     package func unseal() { state.withLock { $0.sealed = false } }
 
     package func pool(
-        for configuration: ProxyConfiguration,
+        for proxy: Proxy,
         dialOut: @escaping AnyTLSMultiplexerPool.DialOut
     ) -> AnyTLSMultiplexerPool? {
-        guard let anytls = configuration.anytls else { return nil }
+        guard let anytls = proxy.anytls else { return nil }
         let key = Key(
-            host: configuration.serverAddress,
-            port: configuration.serverPort,
-            resolution: configuration.dialResolution,
+            host: proxy.serverAddress,
+            port: proxy.serverPort,
+            resolution: proxy.dialResolution,
             password: anytls.password,
-            chain: configuration.chain ?? []
+            chain: proxy.chain ?? []
         )
         let pool = state.withLock { state -> AnyTLSMultiplexerPool? in
             if let existing = state.pools[key] {

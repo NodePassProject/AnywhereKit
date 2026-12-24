@@ -13,7 +13,7 @@ import AnywhereCore
 package nonisolated struct RoutingRuleSet: Identifiable, Equatable {
     package let id: String   // built-in: name, custom: UUID string
     package let name: String
-    package var assignedConfigurationId: String?  // nil = default, "PROXY" = default proxy, "DIRECT" = bypass, "REJECT" = block, UUID string = proxy
+    package var assignedProxyId: String?  // nil = default, "PROXY" = default proxy, "DIRECT" = bypass, "REJECT" = block, UUID string = proxy
     package var isCustom: Bool = false
 }
 
@@ -81,8 +81,7 @@ package nonisolated struct CustomRoutingRuleSet: Codable, Identifiable, Equatabl
 @Observable
 package class RoutingRuleSetStore {
     package private(set) var ruleSets: [RoutingRuleSet] = []
-    package private(set) var customRuleSets: [CustomRoutingRuleSet] = []
-    private var customTombstones: [CustomRoutingRuleSet] = []
+    package var customRuleSets: [CustomRoutingRuleSet] { collection.items }
 
     package var bypassCountryCode: String {
         didSet {
@@ -104,50 +103,29 @@ package class RoutingRuleSetStore {
 
     nonisolated private static let serviceCatalog = ServiceCatalog.load()
 
-    @ObservationIgnored private let syncStore: SyncStore
-    @ObservationIgnored private var loadedItems: [Data]?
-    @ObservationIgnored private var mutationEpoch = 0
+    @ObservationIgnored private let collection: SyncedCollection<CustomRoutingRuleSet>
 
     package init(syncStore: SyncStore) {
-        self.syncStore = syncStore
+        collection = SyncedCollection(.customRuleSets, in: syncStore)
         bypassCountryCode = AWCore.getBypassCountryCode()
-        let assignments = AWCore.getRoutingRuleSetAssignments()
-
-        let items = syncStore.loadItems(.customRuleSets)
-        loadedItems = items
-        let split = Self.decodeCustomSplit(from: items)
-        customRuleSets = split.live
-        customTombstones = split.tombstones
-
-        rebuildRuleSets(assignments: assignments)
+        rebuildRuleSets()
     }
     
     package func reload() async {
-        while true {
-            let previous = loadedItems
-            let epoch = mutationEpoch
-            let outcome = await Task.detached(priority: .utility) {
-                [syncStore] () -> (items: [Data], live: [CustomRoutingRuleSet], tombstones: [CustomRoutingRuleSet])? in
-                let items = syncStore.loadItems(.customRuleSets)
-                guard items != previous else { return nil }
-                let split = Self.decodeCustomSplit(from: items)
-                return (items, split.live, split.tombstones)
-            }.value
-            guard let outcome else { return }
-            guard epoch == mutationEpoch else { continue }
-            loadedItems = outcome.items
-            customRuleSets = outcome.live
-            customTombstones = outcome.tombstones
-            rebuildRuleSets()
-            return
-        }
+        guard await collection.reload() else { return }
+        rebuildRuleSets()
     }
 
-    private func rebuildRuleSets(assignments: [String: String]? = nil) {
-        let assignmentsDict = assignments ?? AWCore.getRoutingRuleSetAssignments()
+    package func reloadSettings() {
+        bypassCountryCode = AWCore.getBypassCountryCode()
+        rebuildRuleSets()
+    }
+
+    private func rebuildRuleSets() {
+        let assignmentsDict = AWCore.getRoutingRuleSetAssignments()
 
         var sets = Self.builtIn.map { name in
-            RoutingRuleSet(id: name, name: name, assignedConfigurationId: assignmentsDict[name])
+            RoutingRuleSet(id: name, name: name, assignedProxyId: assignmentsDict[name])
         }
         
         let insertionIndex = sets.firstIndex(where: { $0.id == "ADBlock" }) ?? sets.endIndex
@@ -156,7 +134,7 @@ package class RoutingRuleSetStore {
             sets.insert(RoutingRuleSet(
                 id: id,
                 name: custom.name,
-                assignedConfigurationId: assignmentsDict[id],
+                assignedProxyId: assignmentsDict[id],
                 isCustom: true
             ), at: insertionIndex + offset)
         }
@@ -166,39 +144,36 @@ package class RoutingRuleSetStore {
 
     // MARK: - Assignment
 
-    package func updateAssignment(_ ruleSet: RoutingRuleSet, configurationId: String?) {
+    package func updateAssignment(_ ruleSet: RoutingRuleSet, proxyId: String?) {
         guard let index = ruleSets.firstIndex(where: { $0.id == ruleSet.id }) else { return }
-        guard ruleSets[index].assignedConfigurationId != configurationId else { return }
-        ruleSets[index].assignedConfigurationId = configurationId
-        saveAssignments()
+        guard ruleSets[index].assignedProxyId != proxyId else { return }
+        ruleSets[index].assignedProxyId = proxyId
+        storeAssignments([ruleSet.id: proxyId])
     }
 
     package func resetAssignments() {
-        for builtInServiceRuleSet in builtInServiceRuleSets {
-            guard let index = ruleSets.firstIndex(where: { $0.id == builtInServiceRuleSet.id }) else { continue }
-            ruleSets[index].assignedConfigurationId = nil
+        var cleared: [String: String?] = [:]
+        for index in ruleSets.indices where ruleSets[index].id != "ADBlock" && ruleSets[index].assignedProxyId != nil {
+            ruleSets[index].assignedProxyId = nil
+            cleared[ruleSets[index].id] = .some(nil)
         }
-        for customRuleSet in customRuleSets {
-            guard let index = ruleSets.firstIndex(where: { $0.id == customRuleSet.id.uuidString }) else { continue }
-            ruleSets[index].assignedConfigurationId = nil
-        }
-        saveAssignments()
+        storeAssignments(cleared)
     }
-    
-    package func clearOrphanedAssignments(availableIds: Set<String>) -> [String] {
+
+    package func clearOrphanedAssignments(where isOrphan: (String) -> Bool) -> [String] {
         var affected: [String] = []
+        var cleared: [String: String?] = [:]
         for (index, ruleSet) in ruleSets.enumerated() {
-            guard let assignedId = ruleSet.assignedConfigurationId,
+            guard let assignedId = ruleSet.assignedProxyId,
                   assignedId != "PROXY",
                   assignedId != "DIRECT",
                   assignedId != "REJECT",
-                  !availableIds.contains(assignedId) else { continue }
-            ruleSets[index].assignedConfigurationId = nil
+                  isOrphan(assignedId) else { continue }
+            ruleSets[index].assignedProxyId = nil
+            cleared[ruleSet.id] = .some(nil)
             affected.append(ruleSet.name)
         }
-        if !affected.isEmpty {
-            saveAssignments()
-        }
+        storeAssignments(cleared)
         return affected
     }
 
@@ -211,51 +186,40 @@ package class RoutingRuleSetStore {
     }
     
     package func addCustomRuleSet(_ ruleSet: CustomRoutingRuleSet, initialAssignment: String? = nil) {
-        let tombstone = customTombstones.first { $0.id == ruleSet.id }
-        customTombstones.removeAll { $0.id == ruleSet.id }
-        var stamped = ruleSet
-        stamped.updatedAt = SyncStamp.after(tombstone)
-        customRuleSets.append(stamped)
-        saveCustomRuleSets()
+        collection.insert(ruleSet)
         if let initialAssignment {
-            var assignments = AWCore.getRoutingRuleSetAssignments()
-            assignments[ruleSet.id.uuidString] = initialAssignment
-            AWCore.setRoutingRuleSetAssignments(assignments)
+            storeAssignments([ruleSet.id.uuidString: initialAssignment])
         }
         rebuildRuleSets()
     }
 
     package func removeCustomRuleSet(_ id: UUID) {
-        if let removed = customRuleSets.first(where: { $0.id == id }) {
-            recordTombstone(removed)
-        }
-        customRuleSets.removeAll { $0.id == id }
-        saveCustomRuleSets()
+        collection.remove(id)
 
-        var assignments = AWCore.getRoutingRuleSetAssignments()
-        assignments.removeValue(forKey: id.uuidString)
-        AWCore.setRoutingRuleSetAssignments(assignments)
-
+        storeAssignments([id.uuidString: nil])
         rebuildRuleSets()
     }
 
     package func updateCustomRuleSet(_ id: UUID, name: String? = nil, rules: [RoutingRule]? = nil, icons: (light: Data?, dark: Data?)? = nil) {
-        guard let index = customRuleSets.firstIndex(where: { $0.id == id }) else { return }
-        if let name { customRuleSets[index].name = name }
-        if let rules { customRuleSets[index].rules = rules }
-        if let icons {
-            customRuleSets[index].iconLight = icons.light
-            customRuleSets[index].iconDark = icons.dark
+        let updated = collection.update(id: id) { ruleSet in
+            if let name { ruleSet.name = name }
+            if let rules { ruleSet.rules = rules }
+            if let icons {
+                ruleSet.iconLight = icons.light
+                ruleSet.iconDark = icons.dark
+            }
+            return true
         }
-        customRuleSets[index].updatedAt = SyncStamp.after(customRuleSets[index])
-        saveCustomRuleSets()
+        guard updated != nil else { return }
         rebuildRuleSets()
     }
     
     package func reorderCustomRuleSets(_ ordered: [CustomRoutingRuleSet]) {
         guard Set(ordered.map(\.id)) == Set(customRuleSets.map(\.id)) else { return }
-        customRuleSets = ordered
-        saveCustomRuleSets()
+        let position = Dictionary(ordered.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        collection.reorder { ruleSets in
+            ruleSets.sort { position[$0.id, default: .max] < position[$1.id, default: .max] }
+        }
         rebuildRuleSets()
     }
 
@@ -267,8 +231,7 @@ package class RoutingRuleSetStore {
     }
 
     package func moveCustomRuleSets(fromOffsets source: IndexSet, toOffset destination: Int) {
-        customRuleSets.move(fromOffsets: source, toOffset: destination)
-        saveCustomRuleSets()
+        collection.reorder { $0.move(fromOffsets: source, toOffset: destination) }
         rebuildRuleSets()
     }
     
@@ -287,33 +250,23 @@ package class RoutingRuleSetStore {
 
     // MARK: - Persistence
 
-    private func saveAssignments() {
-        let dictionary = Dictionary(uniqueKeysWithValues: ruleSets.compactMap { ruleSet in
-            ruleSet.assignedConfigurationId.map { (ruleSet.id, $0) }
-        })
-        AWCore.setRoutingRuleSetAssignments(dictionary)
+    private func storeAssignments(_ changes: [String: String?]) {
+        guard !changes.isEmpty else { return }
+        var assignments = AWCore.getRoutingRuleSetAssignments()
+        for (ruleSetId, target) in changes {
+            assignments[ruleSetId] = target
+        }
+        AWCore.setRoutingRuleSetAssignments(assignments)
     }
-    
-    nonisolated private static func decodeCustomSplit(from items: [Data]) -> (live: [CustomRoutingRuleSet], tombstones: [CustomRoutingRuleSet]) {
-        Tombstone.split(SyncCodec.decodeItems(CustomRoutingRuleSet.self, key: .customRuleSets, payloads: items))
-    }
+}
 
-    private func recordTombstone(_ ruleSet: CustomRoutingRuleSet) {
-        var tomb = ruleSet
-        tomb.deletedAt = .now
-        tomb.rules = []
-        tomb.iconLight = nil
-        tomb.iconDark = nil
-        customTombstones.removeAll { $0.id == ruleSet.id }
-        customTombstones.append(tomb)
-    }
-
-    private func saveCustomRuleSets() {
-        mutationEpoch += 1
-        syncStore.save(
-            .customRuleSets,
-            items: SyncCodec.encodeItems(customRuleSets + customTombstones),
-            order: SyncCodec.order(of: customRuleSets)
-        )
+nonisolated extension CustomRoutingRuleSet: SyncedItem {
+    package func tombstone(deletedAt: Date) -> CustomRoutingRuleSet {
+        var tombstone = self
+        tombstone.deletedAt = deletedAt
+        tombstone.rules = []
+        tombstone.iconLight = nil
+        tombstone.iconDark = nil
+        return tombstone
     }
 }

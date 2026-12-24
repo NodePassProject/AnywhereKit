@@ -23,11 +23,11 @@ package nonisolated enum OutboundConnector {
         package let requestLog: RequestLog
         package let ruleScope: DomainRouter.Scope?
         package let defaultRouteTarget: RouteTarget
-        package let defaultConfiguration: ProxyConfiguration?
+        package let defaultProxy: Proxy?
         package let preventDNSLeak: Bool
 
-        package func isDefaultConfiguration(_ id: UUID) -> Bool {
-            defaultConfiguration?.id == id
+        package func isDefaultProxy(_ id: UUID) -> Bool {
+            defaultProxy?.id == id
         }
     }
 
@@ -85,16 +85,16 @@ package nonisolated enum OutboundConnector {
             return try await dialDirect(host: host, port: port)
         case .proxy(let id):
             guard let context,
-                  let configuration = resolveConfiguration(for: id, context: context) else {
+                  let proxy = resolveProxy(for: id, context: context) else {
                 return try await dialDirect(host: host, port: port)
             }
-            return try await dialProxy(configuration: configuration, host: host, port: port)
+            return try await dialProxy(proxy: proxy, host: host, port: port)
         }
     }
 
-    private static func resolveConfiguration(for id: UUID, context: RoutingContext) -> ProxyConfiguration? {
-        if let resolved = context.domainRouter.resolveConfiguration(action: .proxy(id)) { return resolved }
-        if context.isDefaultConfiguration(id) { return context.defaultConfiguration }
+    private static func resolveProxy(for id: UUID, context: RoutingContext) -> Proxy? {
+        if let resolved = context.domainRouter.resolveProxy(action: .proxy(id)) { return resolved }
+        if context.isDefaultProxy(id) { return context.defaultProxy }
         return nil
     }
 
@@ -111,11 +111,11 @@ package nonisolated enum OutboundConnector {
     }
 
     private static func dialProxy(
-        configuration: ProxyConfiguration, host: String, port: UInt16
+        proxy: Proxy, host: String, port: UInt16
     ) async throws -> Dialed {
         let client = ProxyClient(
-            configuration: configuration,
-            isDefaultProxy: routingContext()?.isDefaultConfiguration(configuration.id) ?? false
+            proxy: proxy,
+            isDefaultProxy: routingContext()?.isDefaultProxy(proxy.id) ?? false
         )
         do {
             let connection = try await client.connect(to: host, port: port, initialData: nil)

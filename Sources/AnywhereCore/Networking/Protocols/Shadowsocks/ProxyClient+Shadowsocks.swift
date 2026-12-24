@@ -54,7 +54,7 @@ nonisolated extension ProxyClient {
             setChainTunnel(nil)
             udpInner = tunnel
         } else {
-            let transport = UDPTransport(host: directDialHost, port: configuration.serverPort, resolution: configuration.dialResolution)
+            let transport = UDPTransport(host: directDialHost, port: proxy.serverPort, resolution: proxy.dialResolution)
             try await traced(LogScope(.shadowsocks), "UDP connect", subject: serverEndpoint) {
                 try await transport.connect()
             }
@@ -79,7 +79,7 @@ nonisolated extension ProxyClient {
         destinationHost: String,
         destinationPort: UInt16
     ) -> Result<ProxyConnection, Error> {
-        guard case .shadowsocks(let shadowsocks) = configuration.outbound else {
+        guard case .shadowsocks(let shadowsocks) = proxy.outbound else {
             return .failure(AnywhereError.proxy(.shadowsocks, .invalidConfiguration(detail: "password not set")))
         }
         guard let cipher = shadowsocks.cipher else {

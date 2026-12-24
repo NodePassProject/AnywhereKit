@@ -13,100 +13,47 @@ import AnywhereCore
 @MainActor
 @Observable
 package class ChainStore {
-    package private(set) var chains: [ProxyChain] = []
-    private var tombstones: [ProxyChain] = []
+    package var chains: [Chain] { collection.items }
 
-    @ObservationIgnored private let syncStore: SyncStore
-    @ObservationIgnored private var loadedItems: [Data]?
-    @ObservationIgnored private var mutationEpoch = 0
+    package var deletedIds: Set<UUID> { Set(collection.tombstones.map(\.id)) }
 
-    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private let collection: SyncedCollection<Chain>
 
     package init(syncStore: SyncStore) {
-        self.syncStore = syncStore
-        let items = syncStore.loadItems(.chains)
-        loadedItems = items
-        let split = Self.decodeSplit(from: items)
-        chains = split.live
-        tombstones = split.tombstones
+        collection = SyncedCollection(.chains, in: syncStore)
     }
 
     // MARK: - CRUD
 
-    package func add(_ chain: ProxyChain) {
-        let tombstone = tombstones.first { $0.id == chain.id }
-        tombstones.removeAll { $0.id == chain.id }
-        var stamped = chain
-        stamped.updatedAt = SyncStamp.after(tombstone)
-        chains.append(stamped)
-        save()
+    package func add(_ chain: Chain) {
+        collection.insert(chain)
     }
 
-    package func update(_ chain: ProxyChain) {
-        if let index = chains.firstIndex(where: { $0.id == chain.id }) {
-            var stamped = chain
-            stamped.updatedAt = SyncStamp.after(chains[index])
-            chains[index] = stamped
-            save()
-        }
+    package func update(_ chain: Chain) {
+        collection.update(chain)
     }
 
-    package func delete(_ chain: ProxyChain) {
-        chains.removeAll { $0.id == chain.id }
-        recordTombstone(chain)
-        save()
+    package func delete(_ chain: Chain) {
+        collection.remove(chain.id)
     }
-    
+
     package func moveChains(withIds ids: [UUID], fromOffsets source: IndexSet, toOffset destination: Int) {
         let idSet = Set(ids)
-        chains.moveSubsequence(where: { idSet.contains($0.id) }, fromOffsets: source, toOffset: destination)
-        save()
+        collection.reorder {
+            $0.moveSubsequence(where: { idSet.contains($0.id) }, fromOffsets: source, toOffset: destination)
+        }
     }
 
     package func reload() async {
-        while true {
-            let previous = loadedItems
-            let epoch = mutationEpoch
-            await saveTask?.value
-            guard epoch == mutationEpoch else { continue }
-            let outcome = await Task.detached(priority: .utility) {
-                [syncStore] () -> (items: [Data], live: [ProxyChain], tombstones: [ProxyChain])? in
-                let items = syncStore.loadItems(.chains)
-                guard items != previous else { return nil }
-                let split = Self.decodeSplit(from: items)
-                return (items, split.live, split.tombstones)
-            }.value
-            guard let outcome else { return }
-            guard epoch == mutationEpoch else { continue }
-            loadedItems = outcome.items
-            chains = outcome.live
-            tombstones = outcome.tombstones
-            return
-        }
+        await collection.reload()
     }
+}
 
-    // MARK: - Persistence
-
-    nonisolated private static func decodeSplit(from items: [Data]) -> (live: [ProxyChain], tombstones: [ProxyChain]) {
-        Tombstone.split(SyncCodec.decodeItems(ProxyChain.self, key: .chains, payloads: items))
-    }
-
-    private func recordTombstone(_ chain: ProxyChain) {
-        var tomb = chain
-        tomb.deletedAt = .now
-        tomb.proxyIds = []
-        tombstones.removeAll { $0.id == chain.id }
-        tombstones.append(tomb)
-    }
-
-    private func save() {
-        mutationEpoch += 1
-        let live = chains
-        let snapshot = live + tombstones
-        let previous = saveTask
-        saveTask = Task.detached { [syncStore] in
-            await previous?.value
-            syncStore.save(.chains, items: SyncCodec.encodeItems(snapshot), order: SyncCodec.order(of: live))
-        }
+nonisolated extension Chain: SyncedItem {
+    package func tombstone(deletedAt: Date) -> Chain {
+        var tombstone = self
+        tombstone.deletedAt = deletedAt
+        tombstone.proxyIds = []
+        return tombstone
     }
 }

@@ -15,12 +15,12 @@ package final class ProxyRowCoordinator {
     package private(set) var models: [ProxyListItem] = []
     @ObservationIgnored private var byID: [UUID: ProxyListItem] = [:]
 
-    @ObservationIgnored private let configurationStore: ConfigurationStore
+    @ObservationIgnored private let proxyStore: ProxyStore
     @ObservationIgnored private let selection: ProxySelection
     @ObservationIgnored private let latency: LatencyCenter
 
-    package init(configurationStore: ConfigurationStore, selection: ProxySelection, latency: LatencyCenter) {
-        self.configurationStore = configurationStore
+    package init(proxyStore: ProxyStore, selection: ProxySelection, latency: LatencyCenter) {
+        self.proxyStore = proxyStore
         self.selection = selection
         self.latency = latency
         reconcile()
@@ -31,8 +31,8 @@ package final class ProxyRowCoordinator {
 
     private func observe() {
         withObservationTracking {
-            _ = configurationStore.configurations
-            _ = selection.selectedConfiguration
+            _ = proxyStore.proxies
+            _ = selection.selectedProxy
             _ = selection.selectedChainId
             _ = latency.latencyResults
         } onChange: { [weak self] in
@@ -45,23 +45,23 @@ package final class ProxyRowCoordinator {
     }
 
     private func reconcile() {
-        let configurations = configurationStore.configurations
-        let selectedId = selection.selectedConfiguration?.id
+        let proxies = proxyStore.proxies
+        let selectedId = selection.selectedProxy?.id
         let selectedChainId = selection.selectedChainId
         let latency = latency.latencyResults
 
         var ordered: [ProxyListItem] = []
         var updated: [UUID: ProxyListItem] = [:]
-        for configuration in configurations {
-            let isSelected = configuration.id == selectedId && selectedChainId == nil
-            let result = latency[configuration.id]
-            let model = byID[configuration.id]
+        for proxy in proxies {
+            let isSelected = proxy.id == selectedId && selectedChainId == nil
+            let result = latency[proxy.id]
+            let model = byID[proxy.id]
             if let model {
-                model.update(configuration, isSelected: isSelected, latency: result)
+                model.update(proxy, isSelected: isSelected, latency: result)
             }
-            let resolved = model ?? ProxyListItem(configuration, isSelected: isSelected, latency: result)
+            let resolved = model ?? ProxyListItem(proxy, isSelected: isSelected, latency: result)
             ordered.append(resolved)
-            updated[configuration.id] = resolved
+            updated[proxy.id] = resolved
         }
         byID = updated
         if models.map(\.id) != ordered.map(\.id) {

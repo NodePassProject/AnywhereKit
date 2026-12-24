@@ -85,25 +85,16 @@ package nonisolated enum AWCore {
         let environment = pendingEnvironment.withLock { $0 } ?? .appGroup
         migrateLegacySettings(environment.settings)
         environment.settings.register(defaults: [
-            .blockWebRTC: true,
-            .bypassCountryCode: "",
-            .echDNSDoHURL: DNSUpstream.defaultDoHURL,
-            .echDNSUDPServer: DNSUpstream.defaultUDPServer,
-            .fallbackDNSServer: DNSUpstream.defaultUDPServer,
             .powerMode: PowerMode.blaze.rawValue,
-            .proxyDNSDoHURL: DNSUpstream.defaultDoHURL,
-            .proxyDNSUDPServer: DNSUpstream.defaultUDPServer,
             .proxyMode: ProxyMode.routed.rawValue,
-            .quicPolicy: QUICPolicy.automatic.rawValue,
             .remnawaveHWID: UUID().uuidString,
-            .requestDNSDoHURL: DNSUpstream.defaultDoHURL,
-            .requestDNSUDPServer: DNSUpstream.defaultUDPServer,
             .showVoyagerCard: true,
-            .syntheticAddressExcludedDomainSuffixes: [String](),
-            .trustedCertificateSHA256s: [String](),
         ])
+        environment.settings.register(defaults: SyncedSettings.registrationDefaults)
         return environment
     }()
+
+    package static let syncedSettings = SyncedSettings(store: environment.settings)
 
     private static let pendingEnvironment = Mutex<Environment?>(nil)
     private static let isEnvironmentResolved = Atomic<Bool>(false)
@@ -113,7 +104,7 @@ package nonisolated enum AWCore {
     // MARK: - Changes
 
     package enum Change: String, CaseIterable, Codable, Sendable {
-        case activeConfiguration
+        case activeProxy
         case tunnelSettings
         case routing
         case certificatePolicy
@@ -123,7 +114,7 @@ package nonisolated enum AWCore {
     // MARK: - Keys
 
     fileprivate enum Key: String, CaseIterable {
-        case activeConfiguration
+        case activeProxy
         case allowInsecure
         case alwaysOnEnabled
         case blockUDP
@@ -168,7 +159,7 @@ package nonisolated enum AWCore {
         case requestDNSUDPServer
         case ruleSetAssignments
         case selectedChainId
-        case selectedConfigurationId
+        case selectedProxyId
         case showVoyagerCard
         case ssidProxyModes
         case subscriptionProxyDNS
@@ -277,27 +268,27 @@ package nonisolated enum AWCore {
     #endif
 
     // Tunnel
-    package static func getActiveConfigurationData() -> Data? {
-        store.data(forKey: .activeConfiguration)
+    package static func getActiveProxyData() -> Data? {
+        store.data(forKey: .activeProxy)
     }
 
-    package static func setActiveConfigurationData(_ data: Data?) {
+    package static func setActiveProxyData(_ data: Data?) {
         if let data {
-            store.set(data, forKey: .activeConfiguration)
+            store.set(data, forKey: .activeProxy)
         } else {
-            store.removeObject(forKey: .activeConfiguration)
+            store.removeObject(forKey: .activeProxy)
         }
     }
     
-    package static func getSelectedConfigurationId() -> UUID? {
-        store.string(forKey: .selectedConfigurationId).flatMap(UUID.init(uuidString:))
+    package static func getSelectedProxyId() -> UUID? {
+        store.string(forKey: .selectedProxyId).flatMap(UUID.init(uuidString:))
     }
     
-    package static func setSelectedConfigurationId(_ id: UUID?) {
+    package static func setSelectedProxyId(_ id: UUID?) {
         if let id {
-            store.set(id.uuidString, forKey: .selectedConfigurationId)
+            store.set(id.uuidString, forKey: .selectedProxyId)
         } else {
-            store.removeObject(forKey: .selectedConfigurationId)
+            store.removeObject(forKey: .selectedProxyId)
         }
     }
 
@@ -473,7 +464,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setSyntheticAddressExcludedDomainSuffixes(_ suffixes: [String]) {
-        store.set(suffixes, forKey: .syntheticAddressExcludedDomainSuffixes)
+        syncedSettings.set(suffixes, for: .syntheticAddressExcludedDomainSuffixes)
     }
     
     package static func getHostMappingsData() -> Data? {
@@ -481,11 +472,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setHostMappingsData(_ data: Data?) {
-        if let data {
-            store.set(data, forKey: .hostMappings)
-        } else {
-            store.removeObject(forKey: .hostMappings)
-        }
+        syncedSettings.set(data, for: .hostMappings)
     }
 
     package static func getFallbackDNSMode() -> FallbackDNSMode {
@@ -493,7 +480,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setFallbackDNSMode(_ value: FallbackDNSMode) {
-        store.set(value.rawValue, forKey: .fallbackDNSMode)
+        syncedSettings.set(value.rawValue, for: .fallbackDNSMode)
     }
 
     package static func getFallbackDNSServer() -> String {
@@ -501,7 +488,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setFallbackDNSServer(_ value: String) {
-        store.set(value, forKey: .fallbackDNSServer)
+        syncedSettings.set(value, for: .fallbackDNSServer)
     }
 
     package static func getProxyDNSMode() -> DNSMode {
@@ -509,7 +496,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setProxyDNSMode(_ value: DNSMode) {
-        store.set(value.rawValue, forKey: .proxyDNSMode)
+        syncedSettings.set(value.rawValue, for: .proxyDNSMode)
     }
 
     package static func getProxyDNSUDPServer() -> String {
@@ -517,7 +504,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setProxyDNSUDPServer(_ value: String) {
-        store.set(value, forKey: .proxyDNSUDPServer)
+        syncedSettings.set(value, for: .proxyDNSUDPServer)
     }
 
     package static func getProxyDNSDoHURL() -> String {
@@ -525,7 +512,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setProxyDNSDoHURL(_ value: String) {
-        store.set(value, forKey: .proxyDNSDoHURL)
+        syncedSettings.set(value, for: .proxyDNSDoHURL)
     }
 
     package static func getSubscriptionProxyDNS() -> [UUID: ProxyDNS] {
@@ -557,7 +544,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setECHDNSMode(_ value: DNSMode) {
-        store.set(value.rawValue, forKey: .echDNSMode)
+        syncedSettings.set(value.rawValue, for: .echDNSMode)
     }
 
     package static func getECHDNSUDPServer() -> String {
@@ -565,7 +552,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setECHDNSUDPServer(_ value: String) {
-        store.set(value, forKey: .echDNSUDPServer)
+        syncedSettings.set(value, for: .echDNSUDPServer)
     }
 
     package static func getECHDNSDoHURL() -> String {
@@ -573,7 +560,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setECHDNSDoHURL(_ value: String) {
-        store.set(value, forKey: .echDNSDoHURL)
+        syncedSettings.set(value, for: .echDNSDoHURL)
     }
 
     package static func getRequestDNSMode() -> DNSMode {
@@ -581,7 +568,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setRequestDNSMode(_ value: DNSMode) {
-        store.set(value.rawValue, forKey: .requestDNSMode)
+        syncedSettings.set(value.rawValue, for: .requestDNSMode)
     }
 
     package static func getRequestDNSUDPServer() -> String {
@@ -589,7 +576,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setRequestDNSUDPServer(_ value: String) {
-        store.set(value, forKey: .requestDNSUDPServer)
+        syncedSettings.set(value, for: .requestDNSUDPServer)
     }
 
     package static func getRequestDNSDoHURL() -> String {
@@ -597,7 +584,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setRequestDNSDoHURL(_ value: String) {
-        store.set(value, forKey: .requestDNSDoHURL)
+        syncedSettings.set(value, for: .requestDNSDoHURL)
     }
 
     package static func getFallbackDNSUpstream() -> DNSUpstream {
@@ -640,7 +627,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setBlockUDP(_ value: Bool) {
-        store.set(value, forKey: .blockUDP)
+        syncedSettings.set(value, for: .blockUDP)
     }
 
     package static func getQUICPolicy() -> QUICPolicy {
@@ -648,7 +635,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setQUICPolicy(_ value: QUICPolicy) {
-        store.set(value.rawValue, forKey: .quicPolicy)
+        syncedSettings.set(value.rawValue, for: .quicPolicy)
     }
 
     package static func getBlockWebRTC() -> Bool {
@@ -656,7 +643,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setBlockWebRTC(_ value: Bool) {
-        store.set(value, forKey: .blockWebRTC)
+        syncedSettings.set(value, for: .blockWebRTC)
     }
 
     package static func getPreventDNSLeak() -> Bool {
@@ -664,7 +651,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setPreventDNSLeak(_ value: Bool) {
-        store.set(value, forKey: .preventDNSLeak)
+        syncedSettings.set(value, for: .preventDNSLeak)
     }
 
     package static func getBypassCountryCode() -> String {
@@ -672,7 +659,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setBypassCountryCode(_ value: String) {
-        store.set(value, forKey: .bypassCountryCode)
+        syncedSettings.set(value, for: .bypassCountryCode)
     }
     
     package static func getRoutingRuleSetAssignments() -> [String: String] {
@@ -680,7 +667,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setRoutingRuleSetAssignments(_ assignments: [String: String]) {
-        store.set(assignments, forKey: .ruleSetAssignments)
+        syncedSettings.set(assignments, for: .ruleSetAssignments)
     }
     
     package static func getModuleRoutingRuleSetAssignments() -> [String: String] {
@@ -688,7 +675,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setModuleRoutingRuleSetAssignments(_ assignments: [String: String]) {
-        store.set(assignments, forKey: .moduleRuleSetAssignments)
+        syncedSettings.set(assignments, for: .moduleRuleSetAssignments)
     }
 
     package static func getAllowInsecure() -> Bool {
@@ -696,7 +683,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setAllowInsecure(_ value: Bool) {
-        store.set(value, forKey: .allowInsecure)
+        syncedSettings.set(value, for: .allowInsecure)
     }
 
     package static func getTrustedCertificateFingerprints() -> [String] {
@@ -704,7 +691,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setTrustedCertificateFingerprints(_ fingerprints: [String]) {
-        store.set(fingerprints, forKey: .trustedCertificateSHA256s)
+        syncedSettings.set(fingerprints, for: .trustedCertificateSHA256s)
     }
 
     package static func getCellularProxyMode() -> ProxyMode? {
@@ -712,7 +699,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setCellularProxyMode(_ proxyMode: ProxyMode?) {
-        store.set(proxyMode?.rawValue, forKey: .cellularProxyMode)
+        syncedSettings.set(proxyMode?.rawValue, for: .cellularProxyMode)
     }
 
     package static func getSSIDProxyModes() -> [SSIDProxyMode] {
@@ -724,7 +711,7 @@ package nonisolated enum AWCore {
     }
 
     package static func setSSIDProxyModes(_ ssidProxyModes: [SSIDProxyMode]) {
-        store.set(ssidProxyModes.map { ["ssid": $0.ssid, "proxyMode": $0.proxyMode.rawValue] }, forKey: .ssidProxyModes)
+        syncedSettings.set(ssidProxyModes.map { ["ssid": $0.ssid, "proxyMode": $0.proxyMode.rawValue] }, for: .ssidProxyModes)
     }
 
     package static func getExperimentalEnabled() -> Bool {
@@ -842,8 +829,23 @@ package nonisolated enum AWCore {
     // MARK: - Legacy Migrations
 
     private static func migrateLegacySettings(_ store: any SettingsStore) {
-        migratePlainDNSToUDP(store)
         migrateTrustedNetworks(store)
+        migrateConfigurationKeysToProxy(store)
+    }
+
+    /// Dec 2026: "configuration" was renamed to "proxy".
+    private static func migrateConfigurationKeysToProxy(_ store: any SettingsStore) {
+        let keys: [(String, Key)] = [
+            ("activeConfiguration", .activeProxy),
+            ("selectedConfigurationId", .selectedProxyId),
+        ]
+        for (legacyKey, key) in keys {
+            guard let value = store.object(forKey: legacyKey) else { continue }
+            if store.object(forKey: key) == nil {
+                store.set(value, forKey: key)
+            }
+            store.removeObject(forKey: legacyKey)
+        }
     }
 
     private static func migrateTrustedNetworks(_ store: any SettingsStore) {
@@ -863,28 +865,6 @@ package nonisolated enum AWCore {
         }
         store.removeObject(forKey: "alwaysTrustCellular")
         store.removeObject(forKey: "alwaysUntrustCellular")
-    }
-
-    /// Nov 2026: the "Plain" DNS mode was renamed to "UDP".
-    private static func migratePlainDNSToUDP(_ store: any SettingsStore) {
-        let modeKeys: [Key] = [
-            .echDNSMode,
-            .fallbackDNSMode,
-            .proxyDNSMode,
-        ]
-        for key in modeKeys where store.string(forKey: key) == "plain" {
-            store.set("udp", forKey: key)
-        }
-
-        let serverKeys: [(String, Key)] = [
-            ("echDNSPlainServer", .echDNSUDPServer),
-            ("proxyDNSPlainServer", .proxyDNSUDPServer),
-        ]
-        for (legacyKey, key) in serverKeys {
-            guard let server = store.string(forKey: legacyKey) else { continue }
-            store.set(server, forKey: key)
-            store.removeObject(forKey: legacyKey)
-        }
     }
 }
 

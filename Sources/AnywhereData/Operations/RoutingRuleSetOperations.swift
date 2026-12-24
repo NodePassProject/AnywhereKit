@@ -15,8 +15,8 @@ package struct RoutingRuleSetOperations {
 
     // MARK: - Assignments
 
-    package func updateAssignment(_ ruleSet: RoutingRuleSet, configurationId: String?) {
-        routingRuleSetStore.updateAssignment(ruleSet, configurationId: configurationId)
+    package func updateAssignment(_ ruleSet: RoutingRuleSet, proxyId: String?) {
+        routingRuleSetStore.updateAssignment(ruleSet, proxyId: proxyId)
         routingExportScheduler.schedule()
     }
 

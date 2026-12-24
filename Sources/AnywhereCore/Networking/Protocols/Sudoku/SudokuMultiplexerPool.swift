@@ -19,7 +19,7 @@ package nonisolated final class SudokuMultiplexerRegistry: Sendable {
         let directDialHost: String
         let resolution: DialResolution
         let outbound: Outbound
-        let chain: [ProxyConfiguration]
+        let chain: [Proxy]
     }
 
     private struct State {
@@ -34,24 +34,24 @@ package nonisolated final class SudokuMultiplexerRegistry: Sendable {
 
     package func unseal() { state.withLock { $0.sealed = false } }
 
-    package func pool(for configuration: ProxyConfiguration, directDialHost: String) -> SudokuMultiplexerPool? {
-        guard case .sudoku = configuration.outbound else {
+    package func pool(for proxy: Proxy, directDialHost: String) -> SudokuMultiplexerPool? {
+        guard case .sudoku = proxy.outbound else {
             return nil
         }
         let key = Key(
-            serverAddress: configuration.serverAddress,
-            serverPort: configuration.serverPort,
+            serverAddress: proxy.serverAddress,
+            serverPort: proxy.serverPort,
             directDialHost: directDialHost,
-            resolution: configuration.dialResolution,
-            outbound: configuration.outbound,
-            chain: configuration.chain ?? []
+            resolution: proxy.dialResolution,
+            outbound: proxy.outbound,
+            chain: proxy.chain ?? []
         )
         let pool = state.withLock { state -> SudokuMultiplexerPool? in
             if let existing = state.pools[key] {
                 return existing
             }
             guard !state.sealed else { return nil }
-            let created = SudokuMultiplexerPool(configuration: configuration, directDialHost: directDialHost)
+            let created = SudokuMultiplexerPool(proxy: proxy, directDialHost: directDialHost)
             state.pools[key] = created
             return created
         }
@@ -92,13 +92,13 @@ package nonisolated final class SudokuMultiplexerPool: TransportPool {
         minIdleKeep: 1
     )
 
-    private let configuration: ProxyConfiguration
+    private let proxy: Proxy
     private let directDialHost: String
 
     private let inFlightDial = Mutex<Task<SudokuMuxClient, Error>?>(nil)
 
-    package init(configuration: ProxyConfiguration, directDialHost: String) {
-        self.configuration = configuration
+    package init(proxy: Proxy, directDialHost: String) {
+        self.proxy = proxy
         self.directDialHost = directDialHost
         pool.startIdleEviction(Self.poolPolicy)
     }
@@ -179,13 +179,13 @@ package nonisolated final class SudokuMultiplexerPool: TransportPool {
 
     private func dialMultiplexer() async throws -> SudokuMuxClient {
         let factory = SudokuConnectionFactory(
-            configuration: configuration,
+            proxy: proxy,
             initialTunnel: nil,
             directDialHost: directDialHost
         )
         let multiplexer: SudokuMuxClient
         do {
-            let client = try SudokuNativeClient(configuration: configuration, factory: factory)
+            let client = try SudokuNativeClient(proxy: proxy, factory: factory)
             multiplexer = try await client.openMux(ownsFactory: true) { [weak self] multiplexer in
                 self?.pool.removeMultiplexer(multiplexer, key: Self.bucket)
             }

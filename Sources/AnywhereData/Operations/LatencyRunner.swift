@@ -12,30 +12,30 @@ import AnywhereCore
 package struct LatencyRunner {
     package let latency: LatencyCenter
     package let tunnel: TunnelController
-    package let configurationStore: ConfigurationStore
+    package let proxyStore: ProxyStore
     package let chainStore: ChainStore
 
-    package func test(_ configuration: ProxyConfiguration) {
-        latency.testLatency(for: configuration, transport: tunnel, isLive: liveConfiguration)
+    package func test(_ proxy: Proxy) {
+        latency.testLatency(for: proxy, transport: tunnel, isLive: liveProxy)
     }
 
-    package func testAll(_ targets: [ProxyConfiguration]) {
-        latency.testLatencies(for: targets, transport: tunnel, isLive: liveConfiguration)
+    package func testAll(_ targets: [Proxy]) {
+        latency.testLatencies(for: targets, transport: tunnel, isLive: liveProxy)
     }
 
-    package func testChain(_ chain: ProxyChain) {
+    package func testChain(_ chain: Chain) {
         latency.testChainLatency(
             for: chain,
-            configurations: configurationStore.configurations,
+            proxies: proxyStore.proxies,
             transport: tunnel,
             isLiveChain: liveChain
         )
     }
 
-    package func testChains(_ chains: [ProxyChain]) {
+    package func testChains(_ chains: [Chain]) {
         latency.testAllChainLatencies(
             chains: chains,
-            configurations: configurationStore.configurations,
+            proxies: proxyStore.proxies,
             transport: tunnel,
             isLiveChain: liveChain,
             isResolvableChain: resolvableChain
@@ -44,9 +44,9 @@ package struct LatencyRunner {
 
     // MARK: - Liveness
 
-    private var liveConfiguration: @MainActor @Sendable (UUID) -> Bool {
-        { [weak configurationStore] id in
-            configurationStore?.configurations.contains { $0.id == id } ?? false
+    private var liveProxy: @MainActor @Sendable (UUID) -> Bool {
+        { [weak proxyStore] id in
+            proxyStore?.proxies.contains { $0.id == id } ?? false
         }
     }
 
@@ -57,10 +57,10 @@ package struct LatencyRunner {
     }
 
     private var resolvableChain: @MainActor @Sendable (UUID) -> Bool {
-        { [weak chainStore, weak configurationStore] id in
+        { [weak chainStore, weak proxyStore] id in
             guard let chain = chainStore?.chains.first(where: { $0.id == id }),
-                  let configurations = configurationStore?.configurations else { return false }
-            return chain.resolveComposite(from: configurations) != nil
+                  let proxies = proxyStore?.proxies else { return false }
+            return chain.resolveComposite(from: proxies) != nil
         }
     }
 }

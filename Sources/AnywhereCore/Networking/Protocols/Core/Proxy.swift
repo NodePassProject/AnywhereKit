@@ -1,5 +1,5 @@
 //
-//  ProxyConfiguration.swift
+//  Proxy.swift
 //  Anywhere
 //
 //  Created by NodePassProject on 3/1/26.
@@ -157,9 +157,9 @@ nonisolated extension GenericSecurityLayer: Codable {
     }
 }
 
-// MARK: - ProxyConfiguration
+// MARK: - Proxy
 
-package nonisolated struct ProxyConfiguration: Identifiable, Hashable, Codable, Sendable, SoftDeletable {
+package nonisolated struct Proxy: Identifiable, Hashable, Codable, Sendable, SoftDeletable {
     package let id: UUID
     package let name: String
     package let serverAddress: String
@@ -167,7 +167,7 @@ package nonisolated struct ProxyConfiguration: Identifiable, Hashable, Codable, 
     package let resolvedIP: String?
     package let subscriptionId: UUID?
     package let outbound: Outbound
-    package let chain: [ProxyConfiguration]?
+    package let chain: [Proxy]?
     package var updatedAt: Date
     package var deletedAt: Date? = nil
 
@@ -307,7 +307,7 @@ package nonisolated struct ProxyConfiguration: Identifiable, Hashable, Codable, 
         resolvedIP: String? = nil,
         subscriptionId: UUID? = nil,
         outbound: Outbound,
-        chain: [ProxyConfiguration]? = nil,
+        chain: [Proxy]? = nil,
         updatedAt: Date = .now
     ) {
         self.id = id
@@ -321,23 +321,23 @@ package nonisolated struct ProxyConfiguration: Identifiable, Hashable, Codable, 
         self.updatedAt = updatedAt
     }
 
-    package func withChain(_ chain: [ProxyConfiguration]?) -> ProxyConfiguration {
-        ProxyConfiguration(
+    package func withChain(_ chain: [Proxy]?) -> Proxy {
+        Proxy(
             id: id, name: name, serverAddress: serverAddress, serverPort: serverPort,
             resolvedIP: resolvedIP, subscriptionId: subscriptionId,
             outbound: outbound, chain: chain, updatedAt: updatedAt
         )
     }
 
-    package func withResolvedIP(_ resolvedIP: String?) -> ProxyConfiguration {
-        ProxyConfiguration(
+    package func withResolvedIP(_ resolvedIP: String?) -> Proxy {
+        Proxy(
             id: id, name: name, serverAddress: serverAddress, serverPort: serverPort,
             resolvedIP: resolvedIP, subscriptionId: subscriptionId,
             outbound: outbound, chain: chain, updatedAt: updatedAt
         )
     }
     
-    package func contentEquals(_ other: ProxyConfiguration) -> Bool {
+    package func contentEquals(_ other: Proxy) -> Bool {
         name == other.name &&
         serverAddress == other.serverAddress &&
         serverPort == other.serverPort &&
@@ -365,7 +365,7 @@ package nonisolated struct ProxyConfiguration: Identifiable, Hashable, Codable, 
         resolvedIP = try container.decodeIfPresent(String.self, forKey: .resolvedIP)
         subscriptionId = try container.decodeIfPresent(UUID.self, forKey: .subscriptionId)
         outbound = try container.decode(Outbound.self, forKey: .outbound)
-        chain = try container.decodeIfPresent([ProxyConfiguration].self, forKey: .chain)
+        chain = try container.decodeIfPresent([Proxy].self, forKey: .chain)
         deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? deletedAt ?? .distantPast
     }

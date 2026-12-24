@@ -14,41 +14,17 @@ import AnywhereCore
 @Observable
 package final class MITMRuleSetStore {
     package private(set) var isEnabled: Bool
-    package private(set) var ruleSets: [MITMRuleSet]
-    private var tombstones: [MITMRuleSet] = []
+    package var ruleSets: [MITMRuleSet] { collection.items }
 
-    @ObservationIgnored private let syncStore: SyncStore
-    @ObservationIgnored private var loadedItems: [Data]?
-    @ObservationIgnored private var mutationEpoch = 0
+    @ObservationIgnored private let collection: SyncedCollection<MITMRuleSet>
 
     package init(syncStore: SyncStore) {
-        self.syncStore = syncStore
-        let items = syncStore.loadItems(.mitm)
-        loadedItems = items
-        self.isEnabled = AWCore.getMITMEnabled()
-        let split = Tombstone.split(SyncCodec.decodeItems(MITMRuleSet.self, key: .mitm, payloads: items))
-        self.ruleSets = split.live
-        self.tombstones = split.tombstones
+        collection = SyncedCollection(.mitm, in: syncStore)
+        isEnabled = AWCore.getMITMEnabled()
     }
 
     package func reload() async {
-        while true {
-            let previous = loadedItems
-            let epoch = mutationEpoch
-            let outcome = await Task.detached(priority: .utility) {
-                [syncStore] () -> (items: [Data], ruleSets: [MITMRuleSet])? in
-                let items = syncStore.loadItems(.mitm)
-                guard items != previous else { return nil }
-                return (items, SyncCodec.decodeItems(MITMRuleSet.self, key: .mitm, payloads: items))
-            }.value
-            guard let outcome else { return }
-            guard epoch == mutationEpoch else { continue }
-            loadedItems = outcome.items
-            let split = Tombstone.split(outcome.ruleSets)
-            ruleSets = split.live
-            tombstones = split.tombstones
-            return
-        }
+        await collection.reload()
     }
 
     // MARK: - Master toggle
@@ -62,63 +38,50 @@ package final class MITMRuleSetStore {
     // MARK: - Rule set CRUD
 
     package func addRuleSet(_ ruleSet: MITMRuleSet) {
-        let tombstone = tombstones.first { $0.id == ruleSet.id }
-        tombstones.removeAll { $0.id == ruleSet.id }
-        var stamped = ruleSet
-        stamped.updatedAt = SyncStamp.after(tombstone)
-        ruleSets.append(stamped)
-        save()
+        collection.insert(ruleSet)
     }
 
     package func updateRuleSet(_ id: UUID, domainSuffixes: [String], rules: [MITMRule]) {
-        guard let index = ruleSets.firstIndex(where: { $0.id == id }) else { return }
-        guard ruleSets[index].domainSuffixes != domainSuffixes || ruleSets[index].rules != rules else { return }
-        ruleSets[index].domainSuffixes = domainSuffixes
-        ruleSets[index].rules = rules
-        ruleSets[index].updatedAt = SyncStamp.after(ruleSets[index])
-        save()
+        collection.update(id: id) { ruleSet in
+            guard ruleSet.domainSuffixes != domainSuffixes || ruleSet.rules != rules else { return false }
+            ruleSet.domainSuffixes = domainSuffixes
+            ruleSet.rules = rules
+            return true
+        }
     }
 
     package func setRuleSet(_ id: UUID, enabled: Bool) {
-        guard let index = ruleSets.firstIndex(where: { $0.id == id }) else { return }
-        guard ruleSets[index].enabled != enabled else { return }
-        ruleSets[index].enabled = enabled
-        ruleSets[index].updatedAt = SyncStamp.after(ruleSets[index])
-        save()
+        collection.update(id: id) { ruleSet in
+            guard ruleSet.enabled != enabled else { return false }
+            ruleSet.enabled = enabled
+            return true
+        }
     }
 
     package func setParameterValue(_ id: UUID, name: String, value: String) {
-        guard let index = ruleSets.firstIndex(where: { $0.id == id }),
-              let definition = ruleSets[index].parameters.first(where: { $0.name == name })
-        else { return }
-        if definition.defaultValue == value {
-            guard ruleSets[index].parameterValues[name] != nil else { return }
-            ruleSets[index].parameterValues.removeValue(forKey: name)
-        } else {
-            guard ruleSets[index].parameterValues[name] != value else { return }
-            ruleSets[index].parameterValues[name] = value
+        collection.update(id: id) { ruleSet in
+            guard let definition = ruleSet.parameters.first(where: { $0.name == name }) else { return false }
+            if definition.defaultValue == value {
+                guard ruleSet.parameterValues[name] != nil else { return false }
+                ruleSet.parameterValues.removeValue(forKey: name)
+            } else {
+                guard ruleSet.parameterValues[name] != value else { return false }
+                ruleSet.parameterValues[name] = value
+            }
+            return true
         }
-        ruleSets[index].updatedAt = SyncStamp.after(ruleSets[index])
-        save()
     }
 
     package func removeRuleSets(atOffsets offsets: IndexSet) {
-        recordTombstones(offsets.map { ruleSets[$0] })
-        ruleSets.remove(atOffsets: offsets)
-        save()
+        collection.remove(Set(offsets.map { ruleSets[$0].id }))
     }
 
     package func removeRuleSet(id: UUID) {
-        if let removed = ruleSets.first(where: { $0.id == id }) {
-            recordTombstones([removed])
-        }
-        ruleSets.removeAll { $0.id == id }
-        save()
+        collection.remove(id)
     }
 
     package func moveRuleSets(fromOffsets source: IndexSet, toOffset destination: Int) {
-        ruleSets.move(fromOffsets: source, toOffset: destination)
-        save()
+        collection.reorder { $0.move(fromOffsets: source, toOffset: destination) }
     }
 
     // MARK: - Per-set rule CRUD
@@ -128,28 +91,26 @@ package final class MITMRuleSetStore {
     }
 
     package func addRule(_ rule: MITMRule, toRuleSet ruleSetID: UUID) {
-        guard let index = ruleSets.firstIndex(where: { $0.id == ruleSetID }) else { return }
-        guard ruleSets[index].rules.count < MITMRuleSet.maxRuleCount else { return }
-        ruleSets[index].rules.append(rule)
-        ruleSets[index].updatedAt = SyncStamp.after(ruleSets[index])
-        save()
+        collection.update(id: ruleSetID) { ruleSet in
+            guard ruleSet.rules.count < MITMRuleSet.maxRuleCount else { return false }
+            ruleSet.rules.append(rule)
+            return true
+        }
     }
 
     package func updateRule(_ rule: MITMRule, inRuleSet ruleSetID: UUID) {
-        guard let setIndex = ruleSets.firstIndex(where: { $0.id == ruleSetID }) else { return }
-        guard let ruleIndex = ruleSets[setIndex].rules.firstIndex(where: { $0.id == rule.id }) else {
-            return
+        collection.update(id: ruleSetID) { ruleSet in
+            guard let ruleIndex = ruleSet.rules.firstIndex(where: { $0.id == rule.id }) else { return false }
+            ruleSet.rules[ruleIndex] = rule
+            return true
         }
-        ruleSets[setIndex].rules[ruleIndex] = rule
-        ruleSets[setIndex].updatedAt = SyncStamp.after(ruleSets[setIndex])
-        save()
     }
 
     package func removeRules(atOffsets offsets: IndexSet, inRuleSet ruleSetID: UUID) {
-        guard let setIndex = ruleSets.firstIndex(where: { $0.id == ruleSetID }) else { return }
-        ruleSets[setIndex].rules.remove(atOffsets: offsets)
-        ruleSets[setIndex].updatedAt = SyncStamp.after(ruleSets[setIndex])
-        save()
+        collection.update(id: ruleSetID) { ruleSet in
+            ruleSet.rules.remove(atOffsets: offsets)
+            return true
+        }
     }
 
     package func moveRules(
@@ -157,10 +118,10 @@ package final class MITMRuleSetStore {
         toOffset destination: Int,
         inRuleSet ruleSetID: UUID
     ) {
-        guard let setIndex = ruleSets.firstIndex(where: { $0.id == ruleSetID }) else { return }
-        ruleSets[setIndex].rules.move(fromOffsets: source, toOffset: destination)
-        ruleSets[setIndex].updatedAt = SyncStamp.after(ruleSets[setIndex])
-        save()
+        collection.update(id: ruleSetID) { ruleSet in
+            ruleSet.rules.move(fromOffsets: source, toOffset: destination)
+            return true
+        }
     }
 
     // MARK: - Subscription
@@ -174,22 +135,18 @@ package final class MITMRuleSetStore {
         iconDark: Data?,
         to id: UUID
     ) -> MITMRuleSet? {
-        guard let writeIndex = ruleSets.firstIndex(where: { $0.id == id }) else {
-            return nil
+        collection.update(id: id) { ruleSet in
+            ruleSet.domainSuffixes = domainSuffixes
+            ruleSet.rules = rules
+            ruleSet.parameters = parameters
+            ruleSet.iconLight = iconLight
+            ruleSet.iconDark = iconDark
+            ruleSet.parameterValues = Self.mergedParameterValues(
+                definitions: parameters,
+                previousValues: ruleSet.parameterValues
+            )
+            return true
         }
-        let previousValues = ruleSets[writeIndex].parameterValues
-        ruleSets[writeIndex].domainSuffixes = domainSuffixes
-        ruleSets[writeIndex].rules = rules
-        ruleSets[writeIndex].parameters = parameters
-        ruleSets[writeIndex].iconLight = iconLight
-        ruleSets[writeIndex].iconDark = iconDark
-        ruleSets[writeIndex].parameterValues = Self.mergedParameterValues(
-            definitions: parameters,
-            previousValues: previousValues
-        )
-        ruleSets[writeIndex].updatedAt = SyncStamp.after(ruleSets[writeIndex])
-        save()
-        return ruleSets[writeIndex]
     }
 
     package static func mergedParameterValues(
@@ -205,30 +162,19 @@ package final class MITMRuleSetStore {
         return merged
     }
 
-    // MARK: - Persistence
+}
 
-    private func recordTombstones(_ removed: [MITMRuleSet]) {
-        guard !removed.isEmpty else { return }
-        let now = Date.now
-        let ids = Set(removed.map { $0.id })
-        tombstones.removeAll { ids.contains($0.id) }
-        for item in removed {
-            var tombstone = item
-            tombstone.deletedAt = now
-            tombstone.domainSuffixes = []
-            tombstone.rules = []
-            tombstone.parameters = []
-            tombstone.parameterValues = [:]
-            tombstone.iconLight = nil
-            tombstone.iconDark = nil
-            tombstones.append(tombstone)
-        }
-    }
-
-    private func save() {
-        mutationEpoch += 1
-        let live = ruleSets
-        syncStore.save(.mitm, items: SyncCodec.encodeItems(live + tombstones), order: SyncCodec.order(of: live))
+nonisolated extension MITMRuleSet: SyncedItem {
+    package func tombstone(deletedAt: Date) -> MITMRuleSet {
+        var tombstone = self
+        tombstone.deletedAt = deletedAt
+        tombstone.domainSuffixes = []
+        tombstone.rules = []
+        tombstone.parameters = []
+        tombstone.parameterValues = [:]
+        tombstone.iconLight = nil
+        tombstone.iconDark = nil
+        return tombstone
     }
 }
 

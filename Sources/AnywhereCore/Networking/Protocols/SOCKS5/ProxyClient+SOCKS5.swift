@@ -11,7 +11,7 @@ extension ProxyClient {
     package func connectWithSOCKS5(_ request: ProxyRequest) async throws -> ProxyConnection {
         let destinationHost = request.host
         let destinationPort = request.port
-        guard case .socks5(let socks5) = configuration.outbound else {
+        guard case .socks5(let socks5) = proxy.outbound else {
             throw AnywhereError.proxy(.socks5, .invalidConfiguration(detail: "SOCKS5 outbound expected"))
         }
 
@@ -19,7 +19,7 @@ extension ProxyClient {
         if let tunnel = self.tunnel {
             transport = TunneledTransport(tunnel: tunnel)
         } else {
-            let tcp = TCPTransport(host: directDialHost, port: configuration.serverPort, resolution: configuration.dialResolution)
+            let tcp = TCPTransport(host: directDialHost, port: proxy.serverPort, resolution: proxy.dialResolution)
             try await tcp.connect()
             transport = tcp
         }
@@ -34,7 +34,7 @@ extension ProxyClient {
                         transport: transport,
                         username: socks5.username,
                         password: socks5.password,
-                        serverAddress: configuration.serverAddress
+                        serverAddress: proxy.serverAddress
                     )
                 }
                 let relayConnection = try await traced(LogScope(.socks5), "UDP relay", subject: "\(relay.host):\(relay.port)") {
@@ -78,8 +78,8 @@ extension ProxyClient {
         relayHost: String,
         relayPort: UInt16
     ) async throws -> ProxyConnection {
-        let effectiveChain: [ProxyConfiguration]
-        if let outerChain = configuration.chain, !outerChain.isEmpty {
+        let effectiveChain: [Proxy]
+        if let outerChain = proxy.chain, !outerChain.isEmpty {
             effectiveChain = outerChain
         } else if !parentChain.isEmpty {
             effectiveChain = parentChain
@@ -97,7 +97,7 @@ extension ProxyClient {
                 finalDestination: (relayHost, relayPort)
             )
         } else {
-            let transport = UDPTransport(host: relayHost, port: relayPort, resolution: configuration.dialResolution)
+            let transport = UDPTransport(host: relayHost, port: relayPort, resolution: proxy.dialResolution)
             try await transport.connect()
             return DirectUDPProxyConnection(transport: transport)
         }

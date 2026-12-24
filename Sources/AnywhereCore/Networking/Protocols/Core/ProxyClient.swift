@@ -9,7 +9,7 @@ import Foundation
 import Synchronization
 
 package nonisolated final class ProxyClient: Sendable {
-    package let configuration: ProxyConfiguration
+    package let proxy: Proxy
     package let useResolvedAddressForDirectDial: Bool
 
     private enum Phase: PhaseTransitionable {
@@ -49,16 +49,16 @@ package nonisolated final class ProxyClient: Sendable {
             return tunnel
         }
     }
-    package let parentChain: [ProxyConfiguration]
+    package let parentChain: [Proxy]
 
     package let isDefaultProxy: Bool
 
     package var directDialHost: String {
-        useResolvedAddressForDirectDial ? configuration.connectAddress : configuration.serverAddress
+        useResolvedAddressForDirectDial ? proxy.connectAddress : proxy.serverAddress
     }
 
     package var serverEndpoint: String {
-        "\(directDialHost):\(configuration.serverPort)"
+        "\(directDialHost):\(proxy.serverPort)"
     }
 
     package var isCancelled: Bool {
@@ -66,13 +66,13 @@ package nonisolated final class ProxyClient: Sendable {
     }
 
     package init(
-        configuration: ProxyConfiguration,
+        proxy: Proxy,
         tunnel: ProxyConnection? = nil,
         useResolvedAddressForDirectDial: Bool = false,
-        parentChain: [ProxyConfiguration] = [],
+        parentChain: [Proxy] = [],
         isDefaultProxy: Bool = false
     ) {
-        self.configuration = configuration
+        self.proxy = proxy
         self.state = Mutex(State(tunnel: tunnel))
         self.useResolvedAddressForDirectDial = useResolvedAddressForDirectDial
         self.parentChain = parentChain
@@ -104,7 +104,7 @@ package nonisolated final class ProxyClient: Sendable {
         case .alreadyDelivered:
             connection.cancel()
             throw AnywhereError.transport(.connectionFailed(
-                endpoint: configuration.serverAddress,
+                endpoint: proxy.serverAddress,
                 detail: "proxy client already delivered a connection"
             ))
         }
@@ -159,22 +159,22 @@ package nonisolated final class ProxyClient: Sendable {
                 }
             }
         } catch {
-            throw error.traced(LogScope(configuration.outboundProtocol.wire), "dial", subject: configuration.name)
+            throw error.traced(LogScope(proxy.outboundProtocol.wire), "dial", subject: proxy.name)
         }
     }
 
     private func connectThroughChainIfNeeded(network: ProxyNetwork, open: () async throws -> ProxyConnection) async throws -> ProxyConnection {
-        guard let chain = configuration.chain, !chain.isEmpty, tunnel == nil else {
+        guard let chain = proxy.chain, !chain.isEmpty, tunnel == nil else {
             return try await open()
         }
         
-        if configuration.dialsOwnChain {
+        if proxy.dialsOwnChain {
             return try await open()
         }
 
-        guard let lastDeliver = configuration.upstreamNetwork(for: network) else {
-            throw AnywhereError.proxy(configuration.outboundProtocol.wire, .invalidConfiguration(
-                detail: "\(configuration.outboundProtocol.name) does not support \(network)"
+        guard let lastDeliver = proxy.upstreamNetwork(for: network) else {
+            throw AnywhereError.proxy(proxy.outboundProtocol.wire, .invalidConfiguration(
+                detail: "\(proxy.outboundProtocol.name) does not support \(network)"
             ))
         }
 
@@ -196,7 +196,7 @@ package nonisolated final class ProxyClient: Sendable {
     }
 
     package static func computeChainHopNetworks(
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         outerProtocol: OutboundProtocol,
         outerNetwork: ProxyNetwork
     ) -> Result<[ProxyNetwork], Error> {
@@ -212,7 +212,7 @@ package nonisolated final class ProxyClient: Sendable {
     }
     
     package static func computeChainHopNetworks(
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         lastDeliver: ProxyNetwork
     ) -> Result<[ProxyNetwork], Error> {
         guard !chain.isEmpty else { return .success([]) }
@@ -237,7 +237,7 @@ package nonisolated final class ProxyClient: Sendable {
 
     @discardableResult
     package func buildChainTunnel(
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         index: Int,
         currentTunnel: ProxyConnection?,
         hopNetworks: [ProxyNetwork],
@@ -248,7 +248,7 @@ package nonisolated final class ProxyClient: Sendable {
         if let finalDestination {
             resolvedDestination = finalDestination
         } else {
-            resolvedDestination = (configuration.serverAddress, configuration.serverPort)
+            resolvedDestination = (proxy.serverAddress, proxy.serverPort)
         }
         let resolvedTrack: (ProxyClient) -> Void = track ?? { _ in }
         return try await Self.dialChain(
@@ -263,7 +263,7 @@ package nonisolated final class ProxyClient: Sendable {
     }
 
     package static func buildDetachedChainTunnel(
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         hopNetworks: [ProxyNetwork],
         finalDestination: (host: String, port: UInt16),
         useResolvedAddressForDirectDial: Bool,
@@ -280,13 +280,13 @@ package nonisolated final class ProxyClient: Sendable {
         )
     }
 
-    package var undialedChain: [ProxyConfiguration] {
+    package var undialedChain: [Proxy] {
         guard tunnel == nil else { return [] }
-        return configuration.chain ?? []
+        return proxy.chain ?? []
     }
 
     package static func withChainTunnel<T>(
-        through chain: [ProxyConfiguration],
+        through chain: [Proxy],
         to destination: (host: String, port: UInt16),
         delivering network: ProxyNetwork = .tcp,
         useResolvedAddressForDirectDial: Bool,
@@ -310,7 +310,7 @@ package nonisolated final class ProxyClient: Sendable {
     }
 
     private static func dialChain(
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         index: Int,
         currentTunnel: ProxyConnection?,
         hopNetworks: [ProxyNetwork],
@@ -325,16 +325,16 @@ package nonisolated final class ProxyClient: Sendable {
                 let nextHost: String
                 let nextPort: UInt16
                 if !isLastHop {
-                    let nextConfiguration = chain[hopIndex + 1]
-                    nextHost = nextConfiguration.serverAddress
-                    nextPort = nextConfiguration.serverPort
+                    let nextProxy = chain[hopIndex + 1]
+                    nextHost = nextProxy.serverAddress
+                    nextPort = nextProxy.serverPort
                 } else {
                     nextHost = finalDestination.host
                     nextPort = finalDestination.port
                 }
 
                 let chainClient = ProxyClient(
-                    configuration: chain[hopIndex],
+                    proxy: chain[hopIndex],
                     tunnel: currentTunnel,
                     useResolvedAddressForDirectDial: useResolvedAddressForDirectDial,
                     parentChain: Array(chain[0..<hopIndex])
@@ -385,7 +385,7 @@ package nonisolated final class ProxyClient: Sendable {
     // MARK: - Connection Routing
 
     private func connectWithOutbound(_ request: ProxyRequest) async throws -> ProxyConnection {
-        switch configuration.outboundProtocol {
+        switch proxy.outboundProtocol {
         case .nowhere:
             return try await connectWithNowhere(request)
         case .vless:
@@ -410,7 +410,7 @@ package nonisolated final class ProxyClient: Sendable {
     }
     
     package func dialServerTransport() async throws -> TCPTransport {
-        let transport = TCPTransport(host: directDialHost, port: configuration.serverPort, resolution: configuration.dialResolution)
+        let transport = TCPTransport(host: directDialHost, port: proxy.serverPort, resolution: proxy.dialResolution)
         try await transport.connect()
         return transport
     }
@@ -428,8 +428,8 @@ package nonisolated final class ProxyClient: Sendable {
         } else {
             return try await tlsClient.connect(
                 host: self.directDialHost,
-                port: self.configuration.serverPort,
-                resolution: self.configuration.dialResolution
+                port: self.proxy.serverPort,
+                resolution: self.proxy.dialResolution
             )
         }
     }

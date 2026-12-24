@@ -26,8 +26,8 @@ package struct TunnelOperations {
     }
 
     package func connect() {
-        guard let configuration = selection.selectedConfiguration else { return }
-        tunnel.connect(using: configuration)
+        guard let proxy = selection.selectedProxy else { return }
+        tunnel.connect(using: proxy)
     }
 
     package func disconnect() {

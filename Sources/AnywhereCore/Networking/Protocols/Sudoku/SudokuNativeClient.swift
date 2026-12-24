@@ -18,8 +18,8 @@ package nonisolated final class SudokuNativeClient {
     private let factory: SudokuConnectionFactory
     private let tables: SudokuTables
 
-    package init(configuration: ProxyConfiguration, factory: SudokuConnectionFactory) throws {
-        self.config = try SudokuNativeConfig(configuration: configuration)
+    package init(proxy: Proxy, factory: SudokuConnectionFactory) throws {
+        self.config = try SudokuNativeConfig(proxy: proxy)
         self.factory = factory
         self.tables = try SudokuTables(config: config)
     }

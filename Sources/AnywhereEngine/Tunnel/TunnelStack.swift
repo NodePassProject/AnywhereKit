@@ -169,13 +169,13 @@ package actor TunnelStack {
     package var rootTask: Task<Void, Never>?
 
     package enum NurseryJob {
-        case deferredRestart(configuration: ProxyConfiguration, revalidateMode: Bool, delay: TimeInterval, generation: Int)
+        case deferredRestart(proxy: Proxy, revalidateMode: Bool, delay: TimeInterval, generation: Int)
     }
     package private(set) var nurseryJobs: AsyncStream<NurseryJob>
     package var nurseryJobContinuation: AsyncStream<NurseryJob>.Continuation
 
     package var packetFlow: NEPacketTunnelFlow?
-    package var configuration: ProxyConfiguration?
+    package var proxy: Proxy?
 
     package struct OutputBufferState {
         package var generation: UInt64 = 0
@@ -351,8 +351,8 @@ package actor TunnelStack {
     // MARK: - UDP Config Snapshot
     
     package final class UDPConfig: Sendable {
-        package let configuration: ProxyConfiguration?
-        package let configurationID: UUID?
+        package let proxy: Proxy?
+        package let proxyID: UUID?
         package let hostPolicy: SourcePolicy
         package let remotePolicy: SourcePolicy
         package let devicePolicies: [AnywhereIP.IPAddress: SourcePolicy]
@@ -361,8 +361,8 @@ package actor TunnelStack {
         package let syntheticAddressExcludedDomains: DomainSuffixSet
 
         package init(
-            configuration: ProxyConfiguration?,
-            configurationID: UUID?,
+            proxy: Proxy?,
+            proxyID: UUID?,
             hostPolicy: SourcePolicy,
             remotePolicy: SourcePolicy,
             devicePolicies: [AnywhereIP.IPAddress: SourcePolicy],
@@ -370,8 +370,8 @@ package actor TunnelStack {
             interceptExemptDNSServers: Set<String>,
             syntheticAddressExcludedDomains: DomainSuffixSet
         ) {
-            self.configuration = configuration
-            self.configurationID = configurationID
+            self.proxy = proxy
+            self.proxyID = proxyID
             self.hostPolicy = hostPolicy
             self.remotePolicy = remotePolicy
             self.devicePolicies = devicePolicies
@@ -402,8 +402,8 @@ package actor TunnelStack {
 
     private let _udpConfig = Mutex(
         UDPConfig(
-            configuration: nil,
-            configurationID: nil,
+            proxy: nil,
+            proxyID: nil,
             hostPolicy: idlePolicy,
             remotePolicy: idlePolicy,
             devicePolicies: [:],
@@ -430,8 +430,8 @@ package actor TunnelStack {
         return udpConfig.policy(for: address, isRemote: sourceClassifier.isRemote(address))
     }
 
-    package nonisolated func isDefaultConfiguration(_ id: UUID) -> Bool {
-        udpConfig().configurationID == id
+    package nonisolated func isDefaultProxy(_ id: UUID) -> Bool {
+        udpConfig().proxyID == id
     }
 
     private var gatewayDeviceSettings: [GatewayDeviceSettings] {
@@ -442,7 +442,7 @@ package actor TunnelStack {
         let appliesMITMAndPurify = proxyMode.appliesMITMAndPurify
         return SourcePolicy(
             proxyMode: proxyMode,
-            defaultRouteTarget: proxyMode.sendsDirectly ? .direct : (configuration.map { .proxy($0.id) } ?? .direct),
+            defaultRouteTarget: proxyMode.sendsDirectly ? .direct : (proxy.map { .proxy($0.id) } ?? .direct),
             blockUDP: appliesMITMAndPurify && settings.blockUDP,
             quicPolicy: appliesMITMAndPurify ? settings.quicPolicy : .unblocked,
             blockWebRTC: appliesMITMAndPurify && settings.blockWebRTC,
@@ -484,8 +484,8 @@ package actor TunnelStack {
 
     package func publishUDPConfig() {
         let snapshot = UDPConfig(
-            configuration: configuration,
-            configurationID: configuration?.id,
+            proxy: proxy,
+            proxyID: proxy?.id,
             hostPolicy: hostPolicy,
             remotePolicy: makePolicy(proxyMode: proxyMode, allowsMITM: false),
             devicePolicies: devicePolicies,
@@ -500,7 +500,7 @@ package actor TunnelStack {
         )
     }
 
-    package func publishOutboundRoutingContext(configuration: ProxyConfiguration?) {
+    package func publishOutboundRoutingContext(proxy: Proxy?) {
         let hostPolicy = hostPolicy
         OutboundConnector.setRoutingContext(OutboundConnector.RoutingContext(
             domainRouter: domainRouter,
@@ -508,7 +508,7 @@ package actor TunnelStack {
             requestLog: requestLog,
             ruleScope: hostPolicy.ruleScope,
             defaultRouteTarget: hostPolicy.defaultRouteTarget,
-            defaultConfiguration: configuration,
+            defaultProxy: proxy,
             preventDNSLeak: hostPolicy.preventDNSLeak
         ))
     }
@@ -623,7 +623,7 @@ package actor TunnelStack {
     // MARK: - Runtime Configuration
 
     package func configureRuntime(
-        for configuration: ProxyConfiguration,
+        for proxy: Proxy,
         precompiledRouting: DomainRouter.CompiledRouting? = nil
     ) {
         settings = TunnelSettings.load()
@@ -632,11 +632,11 @@ package actor TunnelStack {
 
         loadMITMSetting()
 
-        ConnectionMetrics.shared.setDefaultServer(configuration.id)
+        ConnectionMetrics.shared.setDefaultServer(proxy.id)
 
         publishUDPConfig()
         publishGatewayEnabled()
-        publishOutboundRoutingContext(configuration: configuration)
+        publishOutboundRoutingContext(proxy: proxy)
 
         if let scope = loadedRuleScope {
             if let precompiledRouting, precompiledRouting.scope == scope {

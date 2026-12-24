@@ -33,28 +33,28 @@ package final class ProxyListItem: Identifiable {
         return result
     }
 
-    package init(_ configuration: ProxyConfiguration, isSelected: Bool, latency: LatencyResult?) {
-        id = configuration.id
-        subscriptionId = configuration.subscriptionId
-        name = configuration.name
-        protocolName = configuration.outboundProtocol.name
-        networkTag = configuration.displayNetworkTag
-        transportLayerTag = configuration.displayTransportLayerTag
-        securityLayerTag = configuration.displaySecurityLayerTag
-        isVision = configuration.hasVisionFlow
-        isMorph = configuration.nowhereMorph
+    package init(_ proxy: Proxy, isSelected: Bool, latency: LatencyResult?) {
+        id = proxy.id
+        subscriptionId = proxy.subscriptionId
+        name = proxy.name
+        protocolName = proxy.outboundProtocol.name
+        networkTag = proxy.displayNetworkTag
+        transportLayerTag = proxy.displayTransportLayerTag
+        securityLayerTag = proxy.displaySecurityLayerTag
+        isVision = proxy.hasVisionFlow
+        isMorph = proxy.nowhereMorph
         self.isSelected = isSelected
         self.latency = latency
     }
     
-    package func update(_ configuration: ProxyConfiguration, isSelected: Bool, latency: LatencyResult?) {
-        if name != configuration.name { name = configuration.name }
-        if protocolName != configuration.outboundProtocol.name { protocolName = configuration.outboundProtocol.name }
-        if networkTag != configuration.displayNetworkTag { networkTag = configuration.displayNetworkTag }
-        if transportLayerTag != configuration.displayTransportLayerTag { transportLayerTag = configuration.displayTransportLayerTag }
-        if securityLayerTag != configuration.displaySecurityLayerTag { securityLayerTag = configuration.displaySecurityLayerTag }
-        if isVision != configuration.hasVisionFlow { isVision = configuration.hasVisionFlow }
-        if isMorph != configuration.nowhereMorph { isMorph = configuration.nowhereMorph }
+    package func update(_ proxy: Proxy, isSelected: Bool, latency: LatencyResult?) {
+        if name != proxy.name { name = proxy.name }
+        if protocolName != proxy.outboundProtocol.name { protocolName = proxy.outboundProtocol.name }
+        if networkTag != proxy.displayNetworkTag { networkTag = proxy.displayNetworkTag }
+        if transportLayerTag != proxy.displayTransportLayerTag { transportLayerTag = proxy.displayTransportLayerTag }
+        if securityLayerTag != proxy.displaySecurityLayerTag { securityLayerTag = proxy.displaySecurityLayerTag }
+        if isVision != proxy.hasVisionFlow { isVision = proxy.hasVisionFlow }
+        if isMorph != proxy.nowhereMorph { isMorph = proxy.nowhereMorph }
         if self.isSelected != isSelected { self.isSelected = isSelected }
         if self.latency != latency { self.latency = latency }
     }
@@ -80,8 +80,8 @@ package final class ChainListItem: Identifiable {
         return text
     }
 
-    package init(_ chain: ProxyChain, configurations: [ProxyConfiguration], isSelected: Bool, latency: LatencyResult?) {
-        let displayInfo = chain.listDisplayInfo(configurations: configurations)
+    package init(_ chain: Chain, proxies: [Proxy], isSelected: Bool, latency: LatencyResult?) {
+        let displayInfo = chain.listDisplayInfo(proxies: proxies)
         id = chain.id
         name = chain.name
         proxyNames = displayInfo.names
@@ -92,8 +92,8 @@ package final class ChainListItem: Identifiable {
         self.latency = latency
     }
     
-    package func update(_ chain: ProxyChain, configurations: [ProxyConfiguration], isSelected: Bool, latency: LatencyResult?) {
-        let d = chain.listDisplayInfo(configurations: configurations)
+    package func update(_ chain: Chain, proxies: [Proxy], isSelected: Bool, latency: LatencyResult?) {
+        let d = chain.listDisplayInfo(proxies: proxies)
         if name != chain.name { name = chain.name }
         if proxyNames != d.names { proxyNames = d.names }
         if isValid != d.isValid { isValid = d.isValid }

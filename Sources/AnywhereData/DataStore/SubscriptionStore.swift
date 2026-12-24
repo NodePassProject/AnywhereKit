@@ -13,125 +13,60 @@ import AnywhereCore
 @MainActor
 @Observable
 package class SubscriptionStore {
-    package private(set) var subscriptions: [Subscription] = []
-    private var tombstones: [Subscription] = []
+    package var subscriptions: [Subscription] { collection.items }
 
-    package private(set) var hasUnreadableItems = false
+    package var hasUnreadableItems: Bool { collection.hasUnreadableItems }
 
-    @ObservationIgnored private let syncStore: SyncStore
-    @ObservationIgnored private var loadedItems: [Data]?
-    @ObservationIgnored private var mutationEpoch = 0
-
-    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private let collection: SyncedCollection<Subscription>
 
     package init(syncStore: SyncStore) {
-        self.syncStore = syncStore
-        let items = syncStore.loadItems(.subscriptions)
-        loadedItems = items
-        let split = Self.decodeSplit(from: items)
-        subscriptions = split.live
-        tombstones = split.tombstones
-        hasUnreadableItems = split.unreadable
+        collection = SyncedCollection(.subscriptions, in: syncStore)
     }
 
     package func reload() async {
-        while true {
-            let previous = loadedItems
-            let epoch = mutationEpoch
-            await saveTask?.value
-            guard epoch == mutationEpoch else { continue }
-            let outcome = await Task.detached(priority: .utility) {
-                [syncStore] () -> (items: [Data], live: [Subscription], tombstones: [Subscription], unreadable: Bool)? in
-                let items = syncStore.loadItems(.subscriptions)
-                guard items != previous else { return nil }
-                let split = Self.decodeSplit(from: items)
-                return (items, split.live, split.tombstones, split.unreadable)
-            }.value
-            guard let outcome else { return }
-            guard epoch == mutationEpoch else { continue }
-            loadedItems = outcome.items
-            subscriptions = outcome.live
-            tombstones = outcome.tombstones
-            hasUnreadableItems = outcome.unreadable
-            return
-        }
+        await collection.reload()
     }
 
     // MARK: - CRUD
 
     package func add(_ subscription: Subscription) {
-        let tombstone = tombstones.first { $0.id == subscription.id }
-        tombstones.removeAll { $0.id == subscription.id }
-        var stamped = subscription
-        stamped.updatedAt = SyncStamp.after(tombstone)
-        subscriptions.append(stamped)
-        save()
+        collection.insert(subscription)
     }
-    
+
     private func mutate(id: UUID, _ apply: (inout Subscription) -> Void) {
-        guard let index = subscriptions.firstIndex(where: { $0.id == id }) else { return }
-        var record = subscriptions[index]
-        apply(&record)
-        record.updatedAt = SyncStamp.after(subscriptions[index])
-        subscriptions[index] = record
-        save()
+        collection.update(id: id) { subscription in
+            apply(&subscription)
+            return true
+        }
     }
-    
+
     package func delete(_ subscription: Subscription) {
-        subscriptions.removeAll { $0.id == subscription.id }
-        recordTombstone(subscription)
-        save()
+        collection.remove(subscription.id)
     }
 
     package func move(fromOffsets source: IndexSet, toOffset destination: Int) {
-        subscriptions.move(fromOffsets: source, toOffset: destination)
-        save()
+        collection.reorder { $0.move(fromOffsets: source, toOffset: destination) }
     }
+}
 
-    // MARK: - Persistence
-    
-    nonisolated private static func decodeSplit(
-        from items: [Data]
-    ) -> (live: [Subscription], tombstones: [Subscription], unreadable: Bool) {
-        let decoded = SyncCodec.decodeItems(Subscription.self, key: .subscriptions, payloads: items)
-        let split = Tombstone.split(decoded)
-        return (split.live, split.tombstones, decoded.count != items.count)
-    }
-    
-    private func recordTombstone(_ subscription: Subscription) {
-        var tomb = Subscription(
-            id: subscription.id,
-            name: subscription.name,
-            url: "",
-            updatedAt: subscription.updatedAt
-        )
-        tomb.deletedAt = .now
-        tombstones.removeAll { $0.id == subscription.id }
-        tombstones.append(tomb)
-    }
-
-    private func save() {
-        mutationEpoch += 1
-        let live = subscriptions
-        let snapshot = live + tombstones
-        let previous = saveTask
-        saveTask = Task.detached { [syncStore] in
-            await previous?.value
-            syncStore.save(.subscriptions, items: SyncCodec.encodeItems(snapshot), order: SyncCodec.order(of: live))
-        }
+nonisolated extension Subscription: SyncedItem {
+    package func tombstone(deletedAt: Date) -> Subscription {
+        var tombstone = Subscription(id: id, name: name, url: "", updatedAt: updatedAt)
+        tombstone.deletedAt = deletedAt
+        return tombstone
     }
 }
 
 extension SubscriptionStore {
     package var deletionDates: [UUID: Date] {
         Dictionary(
-            tombstones.compactMap { tombstone in tombstone.deletedAt.map { (tombstone.id, $0) } },
+            collection.tombstones.compactMap { tombstone in tombstone.deletedAt.map { (tombstone.id, $0) } },
             uniquingKeysWith: max
         )
     }
 
-    package func subscription(for configuration: ProxyConfiguration) -> Subscription? {
-        guard let subId = configuration.subscriptionId else { return nil }
+    package func subscription(for proxy: Proxy) -> Subscription? {
+        guard let subId = proxy.subscriptionId else { return nil }
         return subscriptions.first { $0.id == subId }
     }
 

@@ -15,7 +15,7 @@ package nonisolated final class HysteriaClient: Sendable {
         let resolution: DialResolution
         let sni: String
         let password: String
-        let chain: [ProxyConfiguration]
+        let chain: [Proxy]
     }
 
     private struct RegistryState {
@@ -61,7 +61,7 @@ package nonisolated final class HysteriaClient: Sendable {
 
     package static func acquireChained(
         configuration: HysteriaRuntimeConfiguration,
-        chain: [ProxyConfiguration],
+        chain: [Proxy],
         builder: @escaping @Sendable () async throws -> (QUICDatagramTransport, [ProxyClient])
     ) async throws -> HysteriaClient {
         let key = Key(

@@ -10,11 +10,11 @@ import AnywhereCore
 
 @MainActor
 package struct LoadOperation {
-    package let configurationStore: ConfigurationStore
+    package let proxyStore: ProxyStore
     package let reaction: StoreMutationReaction
 
     package func run() async {
-        await configurationStore.loadInitial()
+        await proxyStore.loadInitial()
         reaction.run()
     }
 }

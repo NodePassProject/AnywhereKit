@@ -80,15 +80,15 @@ package nonisolated struct RoutingRule: Codable, Equatable, Identifiable {
 /// All integers little-endian. Layout:
 /// ```
 /// magic       "ARB2"              4 bytes
-/// configLen   UInt32              byte length of the configs JSON blob
-/// configBytes [configLen]         {"<uuid>": {…}, …} (sortedKeys), or "{}"
+/// proxiesLen  UInt32              byte length of the proxies JSON blob
+/// proxies     [proxiesLen]        {"<uuid>": {…}, …} (sortedKeys), or "{}"
 /// entryCount  UInt32
 /// entries     entryCount × Entry
 ///
 /// Entry:
 ///   tier      UInt8               0 adBlock · 1 builtIn · 2 user · 3 neutral · 4 bypass
 ///   action    UInt8               0 fallback · 1 defaultProxy · 2 direct · 3 reject · 4 proxy
-///   configId  [16]                raw UUID bytes — present iff action == proxy
+///   proxyId   [16]                raw UUID bytes — present iff action == proxy
 ///   ruleCount UInt32
 ///   rules     ruleCount × Rule
 ///

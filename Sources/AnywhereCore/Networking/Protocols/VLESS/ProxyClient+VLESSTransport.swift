@@ -12,7 +12,7 @@ nonisolated extension ProxyClient {
     // MARK: - Entry point
 
     package func connectWithVLESS(_ request: ProxyRequest) async throws -> ProxyConnection {
-        switch configuration.xrayTransportLayer {
+        switch proxy.xrayTransportLayer {
         case .ws:
             return try await connectWithWebSocket(request)
         case .httpUpgrade:
@@ -22,7 +22,7 @@ nonisolated extension ProxyClient {
         case .xhttp:
             return try await connectWithXHTTP(request)
         case .raw:
-            switch configuration.xraySecurityLayer {
+            switch proxy.xraySecurityLayer {
             case .tls(let tlsConfig):
                 return try await connectWithTLS(tlsConfig: tlsConfig, request: request)
             case .reality(let realityConfig):
@@ -66,8 +66,8 @@ nonisolated extension ProxyClient {
         } else {
             return try await realityClient.connect(
                 host: self.directDialHost,
-                port: self.configuration.serverPort,
-                resolution: self.configuration.dialResolution
+                port: self.proxy.serverPort,
+                resolution: self.proxy.dialResolution
             )
         }
     }
@@ -89,12 +89,12 @@ nonisolated extension ProxyClient {
     // MARK: - WebSocket Connection
 
     private func connectWithWebSocket(_ request: ProxyRequest) async throws -> ProxyConnection {
-        guard case .ws(let wsConfig) = configuration.xrayTransportLayer else {
+        guard case .ws(let wsConfig) = proxy.xrayTransportLayer else {
             throw AnywhereError.proxy(.webSocket, .invalidConfiguration(detail: "WebSocket transport specified but no WebSocket configuration"))
         }
 
         let wsConnection: WebSocketConnection
-        if case .tls(let baseTLSConfig) = configuration.xraySecurityLayer {
+        if case .tls(let baseTLSConfig) = proxy.xraySecurityLayer {
             let wsTlsConfig = TLSConfiguration(
                 serverName: baseTLSConfig.serverName,
                 alpn: ["http/1.1"],
@@ -126,12 +126,12 @@ nonisolated extension ProxyClient {
     // MARK: - HTTP Upgrade Connection
 
     private func connectWithHTTPUpgrade(_ request: ProxyRequest) async throws -> ProxyConnection {
-        guard case .httpUpgrade(let huConfig) = configuration.xrayTransportLayer else {
+        guard case .httpUpgrade(let huConfig) = proxy.xrayTransportLayer else {
             throw AnywhereError.proxy(.httpUpgrade, .invalidConfiguration(detail: "HTTP upgrade transport specified but no configuration"))
         }
 
         let huConnection: HTTPUpgradeConnection
-        if case .tls(let tlsConfiguration) = configuration.xraySecurityLayer {
+        if case .tls(let tlsConfiguration) = proxy.xraySecurityLayer {
             let tlsClient = TLSClient(configuration: tlsConfiguration)
             let tlsConnection = try await connectTLSRecord(tlsClient)
             huConnection = HTTPUpgradeConnection(tlsConnection: tlsConnection, configuration: huConfig)
@@ -156,26 +156,26 @@ nonisolated extension ProxyClient {
     // MARK: - gRPC Connection
 
     private func connectWithGRPC(_ request: ProxyRequest) async throws -> ProxyConnection {
-        guard case .grpc(let grpcConfig) = configuration.xrayTransportLayer else {
+        guard case .grpc(let grpcConfig) = proxy.xrayTransportLayer else {
             throw AnywhereError.proxy(.grpc, .invalidConfiguration(detail: "gRPC transport specified but no gRPC configuration"))
         }
         
         let tlsServerName: String?
-        if case .tls(let tls) = configuration.xraySecurityLayer { tlsServerName = tls.serverName } else { tlsServerName = nil }
+        if case .tls(let tls) = proxy.xraySecurityLayer { tlsServerName = tls.serverName } else { tlsServerName = nil }
         let realityServerName: String?
-        if case .reality(let reality) = configuration.xraySecurityLayer { realityServerName = reality.serverName } else { realityServerName = nil }
+        if case .reality(let reality) = proxy.xraySecurityLayer { realityServerName = reality.serverName } else { realityServerName = nil }
         let authority = grpcConfig.resolvedAuthority(
             tlsServerName: tlsServerName,
             realityServerName: realityServerName,
-            serverAddress: configuration.serverAddress
+            serverAddress: proxy.serverAddress
         )
 
         let grpcConnection: GRPCConnection
-        if case .reality(let realityConfig) = configuration.xraySecurityLayer {
+        if case .reality(let realityConfig) = proxy.xraySecurityLayer {
             let realityClient = RealityClient(configuration: realityConfig)
             let realityConnection = try await connectRealityRecord(realityClient)
             grpcConnection = GRPCConnection(tlsConnection: realityConnection, configuration: grpcConfig, authority: authority)
-        } else if case .tls(let baseTLSConfig) = configuration.xraySecurityLayer {
+        } else if case .tls(let baseTLSConfig) = proxy.xraySecurityLayer {
             let grpcTLSConfig = sanitizedGRPCTLSConfiguration(from: baseTLSConfig)
             let tlsClient = TLSClient(configuration: grpcTLSConfig)
             let tlsConnection = try await connectTLSRecord(tlsClient)

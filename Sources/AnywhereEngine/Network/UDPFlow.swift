@@ -25,7 +25,7 @@ package actor UDPFlow {
     package nonisolated let sniffedHost: String?
     package nonisolated let isQUIC: Bool
     package nonisolated var dstPort: UInt16 { flowKey.destination.port }
-    package nonisolated let configuration: ProxyConfiguration
+    package nonisolated let proxy: Proxy
 
     private struct Activity {
         var lastActivity: TimeInterval
@@ -144,7 +144,7 @@ package actor UDPFlow {
         restoresNowherePort: Bool = false,
         sniffedHost: String? = nil,
         isQUIC: Bool = false,
-        configuration: ProxyConfiguration,
+        proxy: Proxy,
         routeTarget: RouteTarget,
         ruleSetName: String?
     ) {
@@ -156,7 +156,7 @@ package actor UDPFlow {
         self.restoresNowherePort = restoresNowherePort
         self.sniffedHost = sniffedHost
         self.isQUIC = isQUIC
-        self.configuration = configuration
+        self.proxy = proxy
         self.routeTarget = routeTarget
         self.requestRecord = stack.requestLog.open(
             source: source,
@@ -401,22 +401,22 @@ package actor UDPFlow {
             return
         }
 
-        let hasChain = configuration.chain != nil && !configuration.chain!.isEmpty
+        let hasChain = proxy.chain != nil && !proxy.chain!.isEmpty
 
         if !hasChain {
-            let isDefaultConfiguration = stack?.isDefaultConfiguration(configuration.id) ?? false
-            if isDefaultConfiguration, let pool = await plane?.multiplexerPool {
+            let isDefaultProxy = stack?.isDefaultProxy(proxy.id) ?? false
+            if isDefaultProxy, let pool = await plane?.multiplexerPool {
                 guard phase != .closed else { return }
                 await runMultiplexerLifecycle(pool: pool)
                 return
             }
-            if configuration.outboundProtocol == .shadowsocks {
+            if proxy.outboundProtocol == .shadowsocks {
                 await runShadowsocksLifecycle()
                 return
             }
         }
 
-        if configuration.outboundProtocol == .nowhere {
+        if proxy.outboundProtocol == .nowhere {
             await runNowhereLifecycle()
         } else {
             await runProxyClientLifecycle()
@@ -566,7 +566,7 @@ package actor UDPFlow {
             return
         }
 
-        let sessionResult = await plane.shadowsocksSession(for: configuration)
+        let sessionResult = await plane.shadowsocksSession(for: proxy)
         guard phase != .closed else { return }
         let session: ShadowsocksUDPSession
         switch sessionResult {
@@ -599,8 +599,8 @@ package actor UDPFlow {
         guard phase != .closed else { return }
 
         let client = ProxyClient(
-            configuration: configuration,
-            isDefaultProxy: stack?.isDefaultConfiguration(configuration.id) ?? false
+            proxy: proxy,
+            isDefaultProxy: stack?.isDefaultProxy(proxy.id) ?? false
         )
         self.proxyClient = client
 

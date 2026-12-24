@@ -8,7 +8,7 @@
 import Foundation
 
 package nonisolated enum TunnelMessage: Codable, Sendable {
-    case testLatency(ProxyConfiguration)
+    case testLatency(Proxy)
     case fetchStats
     case resetStats
     case fetchLogs
@@ -19,16 +19,16 @@ package nonisolated enum TunnelMessage: Codable, Sendable {
     case endThroughputTest
 }
 
-// MARK: - Active Configuration
+// MARK: - Active Proxy
 
-package nonisolated enum ActiveConfiguration {
-    package static func load() throws -> ProxyConfiguration? {
-        guard let data = AWCore.getActiveConfigurationData() else { return nil }
-        return try JSONDecoder().decode(ProxyConfiguration.self, from: data)
+package nonisolated enum ActiveProxy {
+    package static func load() throws -> Proxy? {
+        guard let data = AWCore.getActiveProxyData() else { return nil }
+        return try JSONDecoder().decode(Proxy.self, from: data)
     }
 
-    package static func store(_ configuration: ProxyConfiguration?) throws {
-        AWCore.setActiveConfigurationData(try configuration.map { try JSONEncoder().encode($0) })
+    package static func store(_ proxy: Proxy?) throws {
+        AWCore.setActiveProxyData(try proxy.map { try JSONEncoder().encode($0) })
     }
 }
 

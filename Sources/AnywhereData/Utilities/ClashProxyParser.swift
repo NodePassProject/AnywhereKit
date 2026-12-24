@@ -11,7 +11,7 @@ import AnywhereCore
 
 package nonisolated enum ClashProxyParser {
     package struct ParseResult {
-        package let configurations: [ProxyConfiguration]
+        package let proxies: [Proxy]
         package let skippedCount: Int
     }
 
@@ -26,17 +26,17 @@ package nonisolated enum ClashProxyParser {
         guard case .mapping = root else {
             throw AnywhereError.parse(.yaml(detail: "root document is not a mapping"))
         }
-        guard let proxies = root["proxies"]?.sequence else {
+        guard let entries = root["proxies"]?.sequence else {
             throw AnywhereError.parse(.clashConfigMissingProxies)
         }
 
-        let configurations = proxies.compactMap(parseProxy)
-        return ParseResult(configurations: configurations, skippedCount: proxies.count - configurations.count)
+        let proxies = entries.compactMap(parseProxy)
+        return ParseResult(proxies: proxies, skippedCount: entries.count - proxies.count)
     }
 
     // MARK: - Dispatch
 
-    private static func parseProxy(_ node: YAML.Node) -> ProxyConfiguration? {
+    private static func parseProxy(_ node: YAML.Node) -> Proxy? {
         guard let type = node.string(forKey: "type") else { return nil }
         switch type {
         case "vless":     return parseVLESSProxy(node)
@@ -86,7 +86,7 @@ package nonisolated enum ClashProxyParser {
         }
     }
 
-    private static func parseVLESSProxy(_ node: YAML.Node) -> ProxyConfiguration? {
+    private static func parseVLESSProxy(_ node: YAML.Node) -> Proxy? {
         guard
             let basics = parseBasics(node),
             let uuidString = node.string(forKey: "uuid"),
@@ -114,7 +114,7 @@ package nonisolated enum ClashProxyParser {
             xrayTransportLayer = .raw
         }
 
-        return ProxyConfiguration(
+        return Proxy(
             name: basics.name,
             serverAddress: basics.server,
             serverPort: basics.port,
@@ -270,7 +270,7 @@ package nonisolated enum ClashProxyParser {
 
     // MARK: - Hysteria2
 
-    private static func parseHysteria2Proxy(_ node: YAML.Node) -> ProxyConfiguration? {
+    private static func parseHysteria2Proxy(_ node: YAML.Node) -> Proxy? {
         guard let basics = parseBasics(node) else { return nil }
 
         let obfuscation: HysteriaObfuscation?
@@ -298,7 +298,7 @@ package nonisolated enum ClashProxyParser {
         let hasBandwidth = upload?.isEmpty == false || download?.isEmpty == false
         let congestionControl: HysteriaCongestionControl = hasBandwidth ? .brutal : .bbr
 
-        return ProxyConfiguration(
+        return Proxy(
             name: basics.name,
             serverAddress: basics.server,
             serverPort: basics.port,
@@ -317,7 +317,7 @@ package nonisolated enum ClashProxyParser {
 
     // MARK: - Sudoku
 
-    private static func parseSudokuProxy(_ node: YAML.Node) -> ProxyConfiguration? {
+    private static func parseSudokuProxy(_ node: YAML.Node) -> Proxy? {
         guard
             let basics = parseBasics(node),
             let key = node.string(forKey: "key")
@@ -360,7 +360,7 @@ package nonisolated enum ClashProxyParser {
         let multiplexValue = legacyMultiplex.flatMap { $0.isEmpty ? nil : $0 } ?? topLevelMultiplex
         let multiplex = SudokuMultiplex(normalized: multiplexValue)
 
-        return ProxyConfiguration(
+        return Proxy(
             name: basics.name,
             serverAddress: basics.server,
             serverPort: basics.port,
@@ -382,7 +382,7 @@ package nonisolated enum ClashProxyParser {
 
     // MARK: - Trojan
 
-    private static func parseTrojanProxy(_ node: YAML.Node) -> ProxyConfiguration? {
+    private static func parseTrojanProxy(_ node: YAML.Node) -> Proxy? {
         guard
             let basics = parseBasics(node),
             let password = node.string(forKey: "password")
@@ -405,7 +405,7 @@ package nonisolated enum ClashProxyParser {
             fingerprint: parseFingerprint(node)
         )
 
-        return ProxyConfiguration(
+        return Proxy(
             name: basics.name,
             serverAddress: basics.server,
             serverPort: basics.port,
@@ -415,7 +415,7 @@ package nonisolated enum ClashProxyParser {
 
     // MARK: - AnyTLS
 
-    private static func parseAnyTLSProxy(_ node: YAML.Node) -> ProxyConfiguration? {
+    private static func parseAnyTLSProxy(_ node: YAML.Node) -> Proxy? {
         guard let basics = parseBasics(node) else { return nil }
 
         let password = node.string(forKey: "password") ?? ""
@@ -434,7 +434,7 @@ package nonisolated enum ClashProxyParser {
             fingerprint: parseFingerprint(node)
         )
 
-        return ProxyConfiguration(
+        return Proxy(
             name: basics.name,
             serverAddress: basics.server,
             serverPort: basics.port,
@@ -452,7 +452,7 @@ package nonisolated enum ClashProxyParser {
 
     // MARK: - Shadowsocks
 
-    private static func parseShadowsocksProxy(_ node: YAML.Node) -> ProxyConfiguration? {
+    private static func parseShadowsocksProxy(_ node: YAML.Node) -> Proxy? {
         guard
             let basics = parseBasics(node),
             let password = node.string(forKey: "password"),
@@ -465,7 +465,7 @@ package nonisolated enum ClashProxyParser {
         if node.bool(forKey: "tls") == true { return nil }
         if let plugin = node.string(forKey: "plugin"), !plugin.isEmpty { return nil }
 
-        return ProxyConfiguration(
+        return Proxy(
             name: basics.name,
             serverAddress: basics.server,
             serverPort: basics.port,
@@ -475,10 +475,10 @@ package nonisolated enum ClashProxyParser {
 
     // MARK: - SOCKS5
 
-    private static func parseSOCKS5Proxy(_ node: YAML.Node) -> ProxyConfiguration? {
+    private static func parseSOCKS5Proxy(_ node: YAML.Node) -> Proxy? {
         guard let basics = parseBasics(node) else { return nil }
         if node.bool(forKey: "tls") == true { return nil }
-        return ProxyConfiguration(
+        return Proxy(
             name: basics.name,
             serverAddress: basics.server,
             serverPort: basics.port,
@@ -493,9 +493,9 @@ package nonisolated enum ClashProxyParser {
 
     // MARK: - Direct
 
-    private static func parseDirectProxy(_ node: YAML.Node) -> ProxyConfiguration? {
+    private static func parseDirectProxy(_ node: YAML.Node) -> Proxy? {
         guard let name = node.string(forKey: "name") else { return nil }
-        return ProxyConfiguration(
+        return Proxy(
             name: name,
             serverAddress: "",
             serverPort: 0,
@@ -505,7 +505,7 @@ package nonisolated enum ClashProxyParser {
 
     // MARK: - RFC
 
-    private static func parseRFCProxy(_ node: YAML.Node) -> ProxyConfiguration? {
+    private static func parseRFCProxy(_ node: YAML.Node) -> Proxy? {
         guard let basics = parseBasics(node) else { return nil }
 
         let securityLayer: GenericSecurityLayer
@@ -525,7 +525,7 @@ package nonisolated enum ClashProxyParser {
         let username = node.string(forKey: "username")
         if username?.contains(":") == true { return nil }
 
-        return ProxyConfiguration(
+        return Proxy(
             name: basics.name,
             serverAddress: basics.server,
             serverPort: basics.port,
