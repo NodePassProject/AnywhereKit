@@ -32,6 +32,31 @@ The only external dependency is a remote package resolved by version:
 
 The iOS/iPadOS/tvOS project and the macOS project both depend on this package by version.
 
+## Tests
+
+`swift test` runs every suite on macOS. Nothing needs a server, the network, or the App Group.
+
+Each suite carries one tag that says how much a failure matters:
+
+| Tag | A failure means | Suites |
+| --- | --- | --- |
+| `critical` | traffic stops or takes the wrong route | `TCPConversationTests`, `PacketIntakeTests`, `RouteMatcherTests`, `RoutingTests`, `SyntheticAddressPoolTests`, `DNSMessageTests`, `DNSPacketTests` |
+| `important` | the user's configuration is lost or misread, or one feature stops working | `SyncStoreTests`, `SyncedSettingsTests`, `SyncedCollectionTests`, `SettingsSyncTests`, `LegacySettingsMigrationTests`, `RuleSetParserTests`, `MITMPayloadTests`, `MITMCertificateTests`, `SnifferTests` |
+| `supporting` | a self-contained building block is wrong | `BLAKETests`, `YAMLTests` |
+
+The tests check behavior against something independent of the code under test: a scripted TCP peer
+with its own packet codec and checksum, a linear-scan route matcher, the system's X.509 verifier,
+published hash vectors, and the reader on the other side of each payload the app writes for the
+tunnel.
+
+Not covered: the proxy protocols and everything under `Networking/Protocols`, `AnywhereQUIC`,
+subscription and proxy parsing, CloudKit, the packet tunnel provider, and the view models.
+
+A suite that reads `AWCore` calls `Sandbox.install()` first, which bootstraps it with a property
+list and a data directory in the temporary directory. `MITMRewritePolicy.load(ruleSets:)` and
+`SyncStore.quarantine(_:_:)` write to the App Group container whatever the environment is, so no
+test calls them.
+
 ## Access control
 
 Declarations are `package`, not `public`. Every target that consumes the package sets the
