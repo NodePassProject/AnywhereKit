@@ -22,18 +22,14 @@ let package = Package(
         .library(name: "AnywhereData", targets: ["AnywhereData"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/NodePassProject/AnywhereIP.git", .upToNextMinor(from: "2.8.1")),
-        .package(url: "https://github.com/NodePassProject/AnywhereQUIC.git", .upToNextMinor(from: "3.1.0")),
-        .package(url: "https://github.com/NodePassProject/BLAKE.git", .upToNextMinor(from: "1.0.0")),
-        .package(url: "https://github.com/NodePassProject/YAML.git", .upToNextMinor(from: "1.0.0")),
         .package(url: "https://github.com/hiDandelion/AnywhereRules.git", .upToNextMinor(from: "1.0.0")),
     ],
     targets: [
         .target(
             name: "AnywhereCore",
             dependencies: [
-                .product(name: "AnywhereQUIC", package: "AnywhereQUIC"),
-                .product(name: "BLAKE", package: "BLAKE"),
+                "AnywhereQUIC",
+                "BLAKE",
             ],
             resources: [.process("Resources")],
             swiftSettings: sharedSettings + [.defaultIsolation(nil)]
@@ -42,8 +38,8 @@ let package = Package(
             name: "AnywhereEngine",
             dependencies: [
                 "AnywhereCore",
-                .product(name: "AnywhereIP", package: "AnywhereIP"),
-                .product(name: "AnywhereQUIC", package: "AnywhereQUIC"),
+                "AnywhereIP",
+                "AnywhereQUIC",
             ],
             swiftSettings: sharedSettings + [.defaultIsolation(nil)]
         ),
@@ -52,11 +48,15 @@ let package = Package(
             dependencies: [
                 "AnywhereCore",
                 .product(name: "AnywhereRules", package: "AnywhereRules"),
-                .product(name: "YAML", package: "YAML"),
+                "YAML",
             ],
             resources: [.process("Resources")],
             swiftSettings: sharedSettings + [.defaultIsolation(MainActor.self)]
         ),
+        .target(name: "AnywhereIP"),
+        .target(name: "AnywhereQUIC"),
+        .target(name: "BLAKE"),
+        .target(name: "YAML"),
     ],
     swiftLanguageModes: [.v6]
 )

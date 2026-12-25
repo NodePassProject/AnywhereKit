@@ -10,16 +10,24 @@ iOS/iPadOS/tvOS app and the macOS app build the same code.
 | `AnywhereEngine` | `TunnelStack`, `PacketTunnelProvider`, MITM session and script engine | packet tunnel extensions (subclass `PacketTunnelProvider` for the principal class) |
 | `AnywhereData` | SwiftData stores, CloudKit sync, operations, services, view models, rule-set parsers | app targets |
 
+## Internal modules
+
+The libraries the package builds on are targets of this package, with their sources under
+`Sources/`; they are not exported as products.
+
+| Module | Contents | Used by |
+| --- | --- | --- |
+| `AnywhereIP` | userspace TCP/IP stack | `AnywhereEngine` |
+| `AnywhereQUIC` | QUIC transport | `AnywhereCore`, `AnywhereEngine` |
+| `BLAKE` | BLAKE2 and BLAKE3 hashing | `AnywhereCore` |
+| `YAML` | YAML parser | `AnywhereData` |
+
 ## Dependencies
 
-Every dependency is a remote package resolved by version:
+The only external dependency is a remote package resolved by version:
 
 | Package | Used by |
 | --- | --- |
-| [AnywhereIP](https://github.com/NodePassProject/AnywhereIP) | `AnywhereEngine` |
-| [AnywhereQUIC](https://github.com/NodePassProject/AnywhereQUIC) | `AnywhereCore`, `AnywhereEngine` |
-| [BLAKE](https://github.com/NodePassProject/BLAKE) | `AnywhereCore` |
-| [YAML](https://github.com/NodePassProject/YAML) | `AnywhereData` |
 | [AnywhereRules](https://github.com/hiDandelion/AnywhereRules) | `AnywhereData` |
 
 The iOS/iPadOS/tvOS project and the macOS project both depend on this package by version.
