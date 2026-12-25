@@ -8,6 +8,8 @@ let sharedSettings: [SwiftSetting] = [
     .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
 ]
 
+let testSettings: [SwiftSetting] = sharedSettings + [.defaultIsolation(nil)]
+
 let package = Package(
     name: "AnywhereKit",
     defaultLocalization: "en",
@@ -57,6 +59,44 @@ let package = Package(
         .target(name: "AnywhereQUIC"),
         .target(name: "BLAKE"),
         .target(name: "YAML"),
+
+        .target(name: "TestSupport", path: "Tests/TestSupport"),
+        .target(
+            name: "SandboxSupport",
+            dependencies: ["AnywhereCore"],
+            path: "Tests/SandboxSupport",
+            swiftSettings: testSettings
+        ),
+        .testTarget(
+            name: "AnywhereIPTests",
+            dependencies: ["AnywhereIP", "TestSupport"],
+            swiftSettings: testSettings
+        ),
+        .testTarget(
+            name: "AnywhereCoreTests",
+            dependencies: ["AnywhereCore", "TestSupport", "SandboxSupport"],
+            swiftSettings: testSettings
+        ),
+        .testTarget(
+            name: "AnywhereEngineTests",
+            dependencies: ["AnywhereEngine", "AnywhereData", "AnywhereCore", "TestSupport", "SandboxSupport"],
+            swiftSettings: testSettings
+        ),
+        .testTarget(
+            name: "AnywhereDataTests",
+            dependencies: ["AnywhereData", "AnywhereCore", "TestSupport"],
+            swiftSettings: testSettings
+        ),
+        .testTarget(
+            name: "BLAKETests",
+            dependencies: ["BLAKE", "TestSupport"],
+            swiftSettings: testSettings
+        ),
+        .testTarget(
+            name: "YAMLTests",
+            dependencies: ["YAML", "TestSupport"],
+            swiftSettings: testSettings
+        ),
     ],
     swiftLanguageModes: [.v6]
 )
