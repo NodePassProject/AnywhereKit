@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 
 nonisolated private let logger = AnywhereLogger(category: "FlowSlot")
 

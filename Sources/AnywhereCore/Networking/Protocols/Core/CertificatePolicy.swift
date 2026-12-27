@@ -9,6 +9,7 @@ import Foundation
 import CryptoKit
 import Security
 import Synchronization
+import AnywhereBase
 
 package nonisolated enum CertificatePolicy {
     private struct State {

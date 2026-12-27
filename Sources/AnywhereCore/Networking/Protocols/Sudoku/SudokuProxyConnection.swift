@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 nonisolated private let sudokuTCPReceiveChunkSize = 64 * 1024
 

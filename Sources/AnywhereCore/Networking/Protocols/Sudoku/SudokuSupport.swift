@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 
 package nonisolated enum SudokuLifecycle: PhaseTransitionable {
     case open

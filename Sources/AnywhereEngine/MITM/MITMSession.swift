@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 import AnywhereCore
 
 nonisolated private let logger = AnywhereLogger(category: "MITMSession")
@@ -677,8 +678,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
             serverName: host,
             alpn: [innerALPN],
             minVersion: .tls12,
-            maxVersion: .tls13,
-            fingerprint: .plain
+            maxVersion: .tls13
         )
         let client = TLSClient(configuration: configuration)
         tlsClient = client
@@ -1153,8 +1153,8 @@ extension MITMSession: TLSServerDelegate {
         spawn(.inboundPump(inner: record))
     }
 
-    package nonisolated func tlsServer(_ server: TLSServer, didFail error: AnywhereError) {
-        assumeIsolated { $0.cancel(error: error) }
+    package nonisolated func tlsServer(_ server: TLSServer, didFail error: TLSError) {
+        assumeIsolated { $0.cancel(error: AnywhereError.tls(error)) }
     }
 }
 
@@ -1398,8 +1398,7 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             serverName: host,
             alpn: ["h2", "http/1.1"],
             minVersion: .tls12,
-            maxVersion: .tls13,
-            fingerprint: .plain
+            maxVersion: .tls13
         )
         let client = TLSClient(configuration: configuration)
         sharedUpstreamTLSClient = client
@@ -1731,8 +1730,7 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             serverName: host,
             alpn: ["http/1.1"],
             minVersion: .tls12,
-            maxVersion: .tls13,
-            fingerprint: .plain
+            maxVersion: .tls13
         )
         let client = TLSClient(configuration: configuration)
         bridgeStream.tlsClient = client

@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated enum XHTTPChannelRole {
     case combined
@@ -475,7 +476,7 @@ package nonisolated final class XHTTPConnection: Sendable {
 
         guard let teardown else { return }
 
-        packetUpChain.cancel()
+        packetUpChain.cancel(throwing: AnywhereError.transport(.terminated))
         download.cancel()
         teardown.upload?.cancel()
         teardown.h3Download?.close()
@@ -1505,7 +1506,7 @@ package nonisolated final class XHTTPH2Multiplexer: XHTTPXMUXMultiplexerPoolable
         }
         guard didClose else { return }
         pumpTask?.cancel()
-        headersChain.cancel()
+        headersChain.cancel(throwing: AnywhereError.transport(.terminated))
         frameReader.reset()
         transport.cancel()
     }

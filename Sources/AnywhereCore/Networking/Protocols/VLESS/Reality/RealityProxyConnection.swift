@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 
 package nonisolated final class RealityProxyConnection: ProxyConnection {
     private let realityConnection: TLSRecordConnection
@@ -31,8 +32,8 @@ package nonisolated final class RealityProxyConnection: ProxyConnection {
     package func receiveRaw() async throws -> Data? {
         do {
             return try await realityConnection.receive()
-        } catch AnywhereError.tls(.record(.authenticationFailed)) {
-            throw AnywhereError.tls(.reality(.decryptionFailed))
+        } catch TLSError.record(.authenticationFailed) {
+            throw AnywhereError.reality(.decryptionFailed)
         }
     }
 

@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 import AnywhereCore
 
 nonisolated private let logger = AnywhereLogger(category: "MITMHTTP1Stream")

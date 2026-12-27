@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 
 package nonisolated func withDialDeadline<T: Sendable>(
     _ duration: Duration,

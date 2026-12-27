@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 
 extension ProxyClient {
     package func connectWithRFC(_ request: ProxyRequest) async throws -> ProxyConnection {

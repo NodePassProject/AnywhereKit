@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated final class RFCHTTP2Multiplexer: Multiplexer, Sendable {
 
@@ -195,7 +196,7 @@ package nonisolated final class RFCHTTP2Multiplexer: Multiplexer, Sendable {
             stream.deliverClose(error: error)
         }
         teardown.readTask?.cancel()
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         inner.cancel()
         onClose?(self)
     }

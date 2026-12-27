@@ -6,6 +6,7 @@
 //
 
 import Dispatch
+import AnywhereBase
 
 package nonisolated final class BridgeExecutor: SerialExecutor, @unchecked Sendable {
     package let queue: DispatchQueue

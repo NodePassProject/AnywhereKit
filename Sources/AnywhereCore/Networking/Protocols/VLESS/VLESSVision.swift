@@ -8,6 +8,7 @@
 import Foundation
 import Security
 import Synchronization
+import AnywhereBase
 
 // MARK: - Constants
 
@@ -527,7 +528,7 @@ package nonisolated final class VLESSVisionConnection: ProxyConnection {
     }
 
     package func cancel() {
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         innerConnection.cancel()
     }
 }

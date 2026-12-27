@@ -7,6 +7,7 @@
 
 import Foundation
 import CryptoKit
+import AnywhereBase
 
 package nonisolated final class ECHClientContext {
     package let config: ECHConfig
@@ -19,18 +20,6 @@ package nonisolated final class ECHClientContext {
 
     package var innerRandom = Data()
 
-    package enum Outcome {
-        case undetermined
-        case accepted
-        case rejected(retryConfigList: Data?)
-    }
-    package var outcome: Outcome = .undetermined
-
-    package var isRejected: Bool {
-        if case .rejected = outcome { return true }
-        return false
-    }
-
     private let sealClaim = OneShotLatch()
 
     package init(config: ECHConfig, cipherSuite: ECHCipherSuite) throws {
@@ -38,20 +27,20 @@ package nonisolated final class ECHClientContext {
         self.cipherSuite = cipherSuite
 
         guard config.kemID == ECHKemID.dhkemX25519HKDFSHA256 else {
-            throw AnywhereError.tls(.ech(.unsupportedKEM))
+            throw TLSError.ech(.unsupportedKEM)
         }
         guard let kdf = ECHEncryption.hpkeKDF(cipherSuite.kdfID) else {
-            throw AnywhereError.tls(.ech(.unsupportedKDF))
+            throw TLSError.ech(.unsupportedKDF)
         }
         guard let aead = ECHEncryption.hpkeAEAD(cipherSuite.aeadID) else {
-            throw AnywhereError.tls(.ech(.unsupportedAEAD))
+            throw TLSError.ech(.unsupportedAEAD)
         }
 
         let recipientKey: Curve25519.KeyAgreement.PublicKey
         do {
             recipientKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: config.publicKey)
         } catch {
-            throw AnywhereError.tls(.ech(.invalidPublicKey))
+            throw TLSError.ech(.invalidPublicKey)
         }
 
         let suite = HPKE.Ciphersuite(kem: .Curve25519_HKDF_SHA256, kdf: kdf, aead: aead)
@@ -64,7 +53,7 @@ package nonisolated final class ECHClientContext {
         do {
             createdSender = try HPKE.Sender(recipientKey: recipientKey, ciphersuite: suite, info: info)
         } catch {
-            throw AnywhereError.tls(.ech(.hpkeSetupFailed))
+            throw TLSError.ech(.hpkeSetupFailed)
         }
         self.sender = createdSender
         self.encapsulatedKey = createdSender.encapsulatedKey
@@ -72,12 +61,12 @@ package nonisolated final class ECHClientContext {
 
     package func seal(plaintext: Data, aad: Data) throws -> Data {
         guard sealClaim.claim() else {
-            throw AnywhereError.tls(.ech(.sealFailed))
+            throw TLSError.ech(.sealFailed)
         }
         do {
             return try sender.seal(plaintext, authenticating: aad)
         } catch {
-            throw AnywhereError.tls(.ech(.sealFailed))
+            throw TLSError.ech(.sealFailed)
         }
     }
 }
@@ -108,7 +97,7 @@ package nonisolated enum ECHEncryption {
     // MARK: - EncodedClientHelloInner
 
     package static func encodeInnerClientHello(_ innerMessage: Data, serverName: String, maxNameLength: Int) throws -> Data {
-        guard innerMessage.count >= 4 else { throw AnywhereError.tls(.ech(.malformedInnerHello)) }
+        guard innerMessage.count >= 4 else { throw TLSError.ech(.malformedInnerHello) }
         
         var encodedHelloBody = Data(innerMessage.dropFirst(4))
         

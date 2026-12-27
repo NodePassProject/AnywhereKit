@@ -7,23 +7,36 @@
 
 import Foundation
 import CryptoKit
-import CommonCrypto
 import Security
-import Compression
 import Synchronization
+import AnywhereBase
 
-// MARK: - ServerHello Result
+// MARK: - TLSClientCustomization
 
-nonisolated private enum ServerHelloResult {
-    case tls13(keyShare: Data, keyShareGroup: UInt16, cipherSuite: UInt16)
-    case tls12(cipherSuite: UInt16, serverRandom: Data, version: UInt16, extendedMasterSecret: Bool)
-    case helloRetryRequest
+package nonisolated struct TLSClientCustomization: Sendable {
+    package var sessionID: @Sendable (_ random: Data, _ keyShare: Curve25519.KeyAgreement.PrivateKey, _ clientHello: Data) throws -> Data
+    package var serverPublicKey: @Sendable (_ certificates: [Data]) throws(TLSError) -> Data
+    package var signatureAlgorithms: Set<UInt16>
+    package var describeFailure: @Sendable (_ error: any Error, _ endpoint: String?) -> any Error
+
+    package init(
+        sessionID: @escaping @Sendable (_ random: Data, _ keyShare: Curve25519.KeyAgreement.PrivateKey, _ clientHello: Data) throws -> Data,
+        serverPublicKey: @escaping @Sendable (_ certificates: [Data]) throws(TLSError) -> Data,
+        signatureAlgorithms: Set<UInt16>,
+        describeFailure: @escaping @Sendable (_ error: any Error, _ endpoint: String?) -> any Error
+    ) {
+        self.sessionID = sessionID
+        self.serverPublicKey = serverPublicKey
+        self.signatureAlgorithms = signatureAlgorithms
+        self.describeFailure = describeFailure
+    }
 }
 
 // MARK: - TLSClient
 
 package actor TLSClient {
     package let configuration: TLSConfiguration
+    package let customization: TLSClientCustomization?
 
     // MARK: Lifecycle
 
@@ -71,9 +84,9 @@ package actor TLSClient {
             case .idle:
                 break
             case .cancelled:
-                throw AnywhereError.tls(.handshakeFailed(detail: "handshake cancelled before start"))
+                throw TLSError.cancelled
             case .connecting, .established, .failed:
-                throw AnywhereError.tls(.handshakeFailed(detail: "client already used"))
+                throw TLSError.internalFailure(reason: "client already used")
             }
             state.transition(to: .connecting)
         }
@@ -89,20 +102,22 @@ package actor TLSClient {
         guard committed else {
             taken?.cancel()
             record.cancel()
-            throw AnywhereError.tls(.handshakeFailed(detail: "handshake cancelled"))
+            throw TLSError.cancelled
         }
         record.adoptTransport(taken)
     }
 
     package var ephemeralPrivateKey: Curve25519.KeyAgreement.PrivateKey?
-    private var mlkemPrivateKey: CryptoKit.MLKEM768.PrivateKey?
-    private var storedClientHello: Data?
-    private var sentSessionID: Data?
+    private var offer: TLS13ClientHandshake.Offer?
+
+    package var clientFinishedSent = false
+    package var changeCipherSpecSent = false
 
     package var echContext: ECHClientContext?
     private var resolvedECHConfigList: Data?
 
-    package var tls13 = TLS13HandshakeState()
+    package var tls13Protection: TLS13HandshakeProtection?
+    package var tls12ClientProtection: TLS12RecordProtection?
 
     package var clientRandom: Data?
     package var serverRandom: Data?
@@ -116,7 +131,9 @@ package actor TLSClient {
 
     package var serverCertificates: [SecCertificate] = []
 
-    package var postHandshakeBuffer: Data?
+    package var records = TLSRecordFramer()
+    package var handshakeMessages = TLSHandshakeReassembler(maxMessageLength: TLSClient.maxHandshakeBufferSize)
+    private var receivedHandshakeBytes = 0
 
     package var negotiatedALPN: String = ""
 
@@ -131,27 +148,24 @@ package actor TLSClient {
         TLSCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
         TLSCipherSuite.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
         TLSCipherSuite.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
-        TLSCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256,
-        TLSCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384,
-        TLSCipherSuite.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256,
-        TLSCipherSuite.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,
         TLSCipherSuite.TLS_RSA_WITH_AES_128_GCM_SHA256,
         TLSCipherSuite.TLS_RSA_WITH_AES_256_GCM_SHA384,
         TLSCipherSuite.TLS_RSA_WITH_AES_128_CBC_SHA,
         TLSCipherSuite.TLS_RSA_WITH_AES_256_CBC_SHA,
-        TLSCipherSuite.TLS_RSA_WITH_AES_128_CBC_SHA256,
-        TLSCipherSuite.TLS_RSA_WITH_AES_256_CBC_SHA256,
     ]
 
     // MARK: Initialization
 
-    package init(configuration: TLSConfiguration) {
+    package init(configuration: TLSConfiguration, customization: TLSClientCustomization? = nil) {
         self.configuration = configuration
+        self.customization = customization
     }
 
     // MARK: - Public API
 
     private static let handshakeDeadline: Duration = .seconds(30)
+
+    private static let failureAlertDeadline: Duration = .seconds(1)
     
     package static let maxHandshakeBufferSize = 1 << 18
     
@@ -165,15 +179,49 @@ package actor TLSClient {
             return try await withDialDeadline(Self.handshakeDeadline, onExpiry: {
                 self.cancel()
             }, error: {
-                AnywhereError.tls(.handshakeFailed(detail: "handshake timed out"))
+                TLSError.timedOut
             }, discardingLateResult: { record in
                 record.cancel()
             }, operation: handshake)
         } catch {
+            await sendFailureAlert(for: error)
             releaseOnFailure()
+            if let customization {
+                throw customization.describeFailure(error, endpoint)
+            }
             throw error.traced(.tls, "handshake", subject: endpoint)
         }
     }
+
+    private func sendFailureAlert(for error: any Error) async {
+        guard let alert = (error as? TLSError)?.alert,
+              let connection,
+              let record = failureAlertRecord(alert) else { return }
+        let deadline = Task {
+            do {
+                try await Task.sleep(for: Self.failureAlertDeadline)
+            } catch {
+                return
+            }
+            connection.cancel()
+        }
+        try? await connection.send(record)
+        deadline.cancel()
+    }
+
+    private func failureAlertRecord(_ alert: TLSAlert) -> Data? {
+        let payload = Data([TLSAlertLevel.fatal, alert.rawValue])
+        if clientFinishedSent {
+            return tls12FailureAlertRecord(payload)
+        }
+        guard var protection = tls13Protection else {
+            return Data([TLSContentType.alert, 0x03, 0x03, 0x00, 0x02]) + payload
+        }
+        guard let sealed = try? protection.seal(payload, contentType: TLSContentType.alert) else { return nil }
+        return changeCipherSpecSent ? sealed : Self.changeCipherSpecRecord + sealed
+    }
+
+    package static let changeCipherSpecRecord = Data([TLSContentType.changeCipherSpec, 0x03, 0x03, 0x00, 0x01, 0x01])
 
     package func connect(host: String, port: UInt16, resolution: DialResolution) async throws -> TLSRecordConnection {
         try claimConnect()
@@ -187,15 +235,15 @@ package actor TLSClient {
 
         ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
         guard let privateKey = ephemeralPrivateKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ephemeral key unavailable"))
+            throw TLSError.internalFailure(reason: "ephemeral key unavailable")
         }
 
-        let clientHello = try buildTLSClientHello(privateKey: privateKey)
-        storedClientHello = clientHello.subdata(in: 5..<clientHello.count)
+        let offer = try makeOffer(privateKey: privateKey)
+        self.offer = offer
 
         let transport = TCPTransport(host: host, port: port, resolution: resolution)
         adoptTransport(transport)
-        try await transport.connect(initialData: clientHello)
+        try await transport.connect(initialData: TLSClientHelloBuilder.wrapInTLSRecord(clientHello: offer.clientHello))
 
         return try await receiveServerResponse()
     }
@@ -223,17 +271,17 @@ package actor TLSClient {
 
         ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
         guard let privateKey = ephemeralPrivateKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ephemeral key unavailable"))
+            throw TLSError.internalFailure(reason: "ephemeral key unavailable")
         }
         adoptTransport(transport)
 
-        let clientHello = try buildTLSClientHello(privateKey: privateKey)
-        storedClientHello = clientHello.subdata(in: 5..<clientHello.count)
+        let offer = try makeOffer(privateKey: privateKey)
+        self.offer = offer
 
         guard let connection = self.connection else {
-            throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
+            throw TLSError.cancelled
         }
-        try await connection.send(clientHello)
+        try await connection.send(TLSClientHelloBuilder.wrapInTLSRecord(clientHello: offer.clientHello))
 
         return try await receiveServerResponse()
     }
@@ -266,38 +314,38 @@ package actor TLSClient {
         let serverName = configuration.serverName
         let config: Data? = await ECHResolver.shared.resolveConfigList(for: serverName)
         guard let config else {
-            throw AnywhereError.tls(.handshakeFailed(detail:
-                "no ECH config published in DNS for \(serverName)"))
+            throw TLSError.ech(.noConfigDiscovered)
         }
         self.resolvedECHConfigList = config
     }
 
-    private func buildTLSClientHello(privateKey: Curve25519.KeyAgreement.PrivateKey) throws -> Data {
+    private func makeOffer(privateKey: Curve25519.KeyAgreement.PrivateKey) throws -> TLS13ClientHandshake.Offer {
         var random = Data(count: 32)
         guard random.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }) == errSecSuccess else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "failed to generate random bytes"))
+            throw TLSError.internalFailure(reason: "failed to generate random bytes")
         }
         clientRandom = random
 
         var sessionId = Data(count: 32)
         guard sessionId.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }) == errSecSuccess else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "failed to generate session ID"))
+            throw TLSError.internalFailure(reason: "failed to generate session ID")
         }
-        sentSessionID = sessionId
+
+        let protocols = configuration.alpn ?? ["h2", "http/1.1"]
 
         if configuration.echEnabled,
            let echConfigData = ECHConfigResolver.resolveImmediate(configuration.echConfig) ?? resolvedECHConfigList {
             let configs = try ECHConfigParser.parseConfigList(echConfigData)
             guard let config = ECHConfig.pick(from: configs) else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "ECHConfigList contains no usable config"))
+                throw TLSError.ech(.noCompatibleConfig)
             }
             guard let cipherSuite = config.pickCipherSuite() else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "ECH config offers no supported cipher suite"))
+                throw TLSError.ech(.noCompatibleCipherSuite)
             }
 
             var innerRandom = Data(count: 32)
             guard innerRandom.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }) == errSecSuccess else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "failed to generate ECH inner random"))
+                throw TLSError.internalFailure(reason: "failed to generate ECH inner random")
             }
 
             let (outerMessage, context) = try TLSClientHelloBuilder.buildECHClientHello(
@@ -306,311 +354,174 @@ package actor TLSClient {
                 sessionId: sessionId,
                 innerServerName: configuration.serverName,
                 publicKey: privateKey.publicKey.rawRepresentation,
-                alpn: configuration.alpn ?? ["h2", "http/1.1"],
+                alpn: protocols,
                 config: config,
                 cipherSuite: cipherSuite
             )
             self.echContext = context
-            return TLSClientHelloBuilder.wrapInTLSRecord(clientHello: outerMessage)
+            return TLS13ClientHandshake.Offer(
+                clientHello: outerMessage,
+                sessionID: sessionId,
+                keyShares: TLS13ClientHandshake.KeyShares(x25519: privateKey),
+                applicationProtocols: protocols,
+                requiresApplicationProtocol: false,
+                signatureAlgorithms: TLSSignatureScheme.tls13HandshakeSignatureAlgorithms,
+                acceptsCompressedCertificate: true,
+                encryptedClientHello: TLS13ClientHandshake.EncryptedClientHello(
+                    innerClientHello: context.innerTranscriptMessage,
+                    innerRandom: context.innerRandom
+                )
+            )
         } else if configuration.echEnabled, configuration.echConfig != nil {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ECHConfigList is not valid base64"))
+            throw TLSError.ech(.malformedConfigList)
         } else if configuration.echEnabled {
-            throw AnywhereError.tls(.handshakeFailed(detail: "no ECH config was discovered for opportunistic ECH"))
+            throw TLSError.ech(.noConfigDiscovered)
         }
 
-        var rawClientHello = TLSClientHelloBuilder.buildRawClientHello(
+        guard let mlkemPrivateKey = try? CryptoKit.MLKEM768.PrivateKey.seeded() else {
+            throw TLSError.internalFailure(reason: "failed to generate the ML-KEM key")
+        }
+        let p256PrivateKey = configuration.fingerprint.sendsP256KeyShare ? P256.KeyAgreement.PrivateKey() : nil
+        var clientHello = TLSClientHelloBuilder.buildRawClientHello(
             fingerprint: configuration.fingerprint,
             random: random,
-            sessionId: sessionId,
+            sessionId: customization == nil ? sessionId : Data(count: sessionId.count),
             serverName: configuration.serverName,
             publicKey: privateKey.publicKey.rawRepresentation,
-            alpn: configuration.alpn ?? ["h2", "http/1.1"],
-            mlkemEncapsulationKey: generateMLKEMEncapsulationKey()
+            alpn: protocols,
+            mlkemEncapsulationKey: Data(mlkemPrivateKey.publicKey.rawRepresentation),
+            p256PublicKey: p256PrivateKey?.publicKey.x963Representation
         )
 
         if let maxVersion = configuration.maxVersion, maxVersion.rawValue <= 0x0303 {
-            rawClientHello = TLSClientHelloBuilder.clampSupportedVersionsToTLS12(rawClientHello)
+            clientHello = TLSClientHelloBuilder.clampSupportedVersionsToTLS12(clientHello)
         }
 
-        return TLSClientHelloBuilder.wrapInTLSRecord(clientHello: rawClientHello)
+        if let customization {
+            sessionId = try customization.sessionID(random, privateKey, clientHello)
+            guard TLSClientHelloBuilder.replaceSessionID(in: &clientHello, with: sessionId) else {
+                throw TLSError.internalFailure(reason: "session ID does not fit the ClientHello")
+            }
+        }
+
+        return TLS13ClientHandshake.Offer(
+            clientHello: clientHello,
+            sessionID: sessionId,
+            keyShares: TLS13ClientHandshake.KeyShares(x25519: privateKey, p256: p256PrivateKey, mlkem768: mlkemPrivateKey),
+            applicationProtocols: protocols,
+            requiresApplicationProtocol: false,
+            signatureAlgorithms: customization?.signatureAlgorithms ?? TLSSignatureScheme.tls13HandshakeSignatureAlgorithms,
+            acceptsCompressedCertificate: true
+        )
+    }
+
+    // MARK: - Handshake Input
+
+    package func nextRecord(during stage: TLSError.Stage) async throws -> TLSRecord {
+        while true {
+            if let record = try records.next() {
+                return record
+            }
+            guard let connection else {
+                throw TLSError.cancelled
+            }
+            switch try await connection.receive() {
+            case .bytes(let data):
+                receivedHandshakeBytes += data.count
+                guard receivedHandshakeBytes <= Self.maxHandshakeBufferSize else {
+                    throw TLSError.peerViolation(.illegalParameter, reason: "handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes")
+                }
+                records.append(data)
+            case .end:
+                throw TLSError.peerClosed(stage)
+            }
+        }
+    }
+
+    package func nextPlaintextHandshakeMessage(
+        during stage: TLSError.Stage,
+        ignoringChangeCipherSpec: Bool = false
+    ) async throws -> TLSHandshakeMessage {
+        while true {
+            if let message = try handshakeMessages.next() {
+                return message
+            }
+            let record = try await nextRecord(during: stage)
+            switch record.contentType {
+            case TLSContentType.handshake:
+                try handshakeMessages.append(record.payload)
+            case TLSContentType.changeCipherSpec where ignoringChangeCipherSpec && handshakeMessages.isEmpty:
+                guard record.payload == Data([0x01]) else {
+                    throw TLSError.peerViolation(.unexpectedMessage, reason: "malformed ChangeCipherSpec")
+                }
+            case TLSContentType.alert:
+                throw TLSError.receivedAlert(record.payload)
+            default:
+                throw TLSError.peerViolation(.unexpectedMessage, reason: "unexpected content type \(record.contentType)")
+            }
+        }
     }
 
     // MARK: - Server Response Processing
 
-    private func receiveServerResponse(buffer: Data = Data()) async throws -> TLSRecordConnection {
-        var buffer = buffer
-        while buffer.count < 5 {
-            guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
-            }
-            switch try await connection.receive() {
-            case .bytes(let data):
-                buffer.append(data)
-            case .end:
-                throw AnywhereError.tls(.handshakeFailed(detail: "no response from server"))
-            }
+    private func receiveServerResponse() async throws -> TLSRecordConnection {
+        guard let offer else {
+            throw TLSError.internalFailure(reason: "ClientHello unavailable")
         }
-
-        let contentType = buffer[buffer.startIndex]
-        if contentType == TLSContentType.handshake {
-            return try await continueReceivingHandshake(buffer: buffer)
-        } else if contentType == TLSContentType.alert {
-            let alertLevel = buffer.count > 5 ? buffer[buffer.startIndex + 5] : 0
-            let alertDesc = buffer.count > 6 ? buffer[buffer.startIndex + 6] : 0
-            throw AnywhereError.tls(.alert(level: alertLevel, code: alertDesc))
-        } else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "unexpected content type \(contentType)"))
+        let serverHello = try await nextPlaintextHandshakeMessage(during: .serverHello)
+        guard serverHello.type == TLSHandshakeType.serverHello else {
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "expected ServerHello, got handshake message type \(serverHello.type)")
         }
-    }
+        let hello = try TLSServerHello(body: serverHello.body)
 
-    private func continueReceivingHandshake(buffer: Data) async throws -> TLSRecordConnection {
-        var buffer = buffer
-        while !bufferContainsCompleteServerHello(buffer) {
-            guard let connection else {
-                throw AnywhereError.transport(.connectionFailed(endpoint: nil, detail: "connection cancelled"))
-            }
-            switch try await connection.receive() {
-            case .bytes(let moreData):
-                buffer.append(moreData)
-                guard buffer.count <= Self.maxHandshakeBufferSize else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "handshake flight exceeds \(Self.maxHandshakeBufferSize) bytes"))
-                }
-            case .end:
-                throw AnywhereError.tls(.handshakeFailed(detail: "connection closed before ServerHello"))
-            }
-        }
-
-        guard let serverHelloResult = parseServerHello(data: buffer),
-              let clientHello = storedClientHello else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "failed to parse ServerHello"))
-        }
-
-        switch serverHelloResult {
-        case .helloRetryRequest:
-            throw AnywhereError.tls(.helloRetryRequest)
-
-        case .tls13(let serverKeyShare, let keyShareGroup, let cipherSuite):
+        if hello.isHelloRetryRequest || hello.selectedVersion == TLSVersion.tls13.rawValue {
             if let maxVersion = configuration.maxVersion, maxVersion.rawValue < TLSVersion.tls13.rawValue {
-                throw AnywhereError.tls(.handshakeFailed(detail: "server selected TLS 1.3, above the configured maximum"))
+                throw TLSError.peerViolation(.illegalParameter, reason: "server selected TLS 1.3, above the configured maximum")
             }
-            return try await handleTLS13Handshake(
-                buffer: buffer,
-                serverKeyShare: serverKeyShare,
-                keyShareGroup: keyShareGroup,
-                cipherSuite: cipherSuite,
-                clientHello: clientHello
-            )
-
-        case .tls12(let cipherSuite, let serverRandom, let version, let extendedMasterSecret):
-            if echContext != nil {
-                throw AnywhereError.tls(.ech(.tls12Negotiated))
-            }
-            guard version == TLSVersion.tls12.rawValue else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "server selected unsupported TLS version 0x\(String(version, radix: 16))"))
-            }
-            if let minVersion = configuration.minVersion, minVersion.rawValue > version {
-                throw AnywhereError.tls(.handshakeFailed(detail: "server selected TLS 1.2, below the configured minimum"))
-            }
-            if (configuration.maxVersion?.rawValue ?? TLSVersion.tls13.rawValue) >= TLSVersion.tls13.rawValue,
-               serverRandom.suffix(8) == Self.tls12DowngradeSentinel {
-                throw AnywhereError.tls(.handshakeFailed(detail: "TLS 1.3 downgrade detected"))
-            }
-            self.serverRandom = serverRandom
-            self.tls12CipherSuite = cipherSuite
-            self.negotiatedVersion = version
-            self.useExtendedMasterSecret = extendedMasterSecret
-            return try await handleTLS12Handshake(
-                buffer: buffer,
-                clientHello: clientHello
-            )
+            return try await handleTLS13Handshake(serverHello: serverHello, offer: offer)
         }
+
+        try adoptTLS12ServerHello(hello, clientHello: offer.clientHello)
+        return try await handleTLS12Handshake(
+            serverHello: serverHello.raw,
+            clientHello: offer.clientHello
+        )
     }
 
-    // MARK: - ServerHello Parsing
+    // MARK: - TLS 1.2 ServerHello
 
-    private func bufferContainsCompleteServerHello(_ buffer: Data) -> Bool {
-        var offset = 0
-        while offset + 5 <= buffer.count {
-            let recordLen = Int(buffer[offset + 3]) << 8 | Int(buffer[offset + 4])
-
-            if offset + 5 + recordLen > buffer.count { return false }
-
-            if buffer[offset] == TLSContentType.handshake && offset + 5 < buffer.count && buffer[offset + 5] == TLSHandshakeType.serverHello {
-                return true
-            }
-
-            offset += 5 + recordLen
+    private func adoptTLS12ServerHello(_ hello: TLSServerHello, clientHello: Data) throws(TLSError) {
+        if echContext != nil {
+            throw .ech(.tls12Negotiated)
         }
-
-        return false
-    }
-
-    package func extractServerHelloMessage(from buffer: Data) -> Data {
-        var offset = 0
-        while offset + 5 < buffer.count {
-            let contentType = buffer[offset]
-            let recordLen = Int(buffer[offset + 3]) << 8 | Int(buffer[offset + 4])
-
-            if contentType == TLSContentType.handshake {
-                let recordStart = offset + 5
-                let recordEnd = min(recordStart + recordLen, buffer.count)
-                var hsOffset = recordStart
-                while hsOffset + 4 <= recordEnd {
-                    let hsType = buffer[hsOffset]
-                    let hsLen = Int(buffer[hsOffset + 1]) << 16 | Int(buffer[hsOffset + 2]) << 8 | Int(buffer[hsOffset + 3])
-                    guard hsOffset + 4 + hsLen <= recordEnd else { break }
-                    if hsType == TLSHandshakeType.serverHello {
-                        return buffer.subdata(in: hsOffset..<(hsOffset + 4 + hsLen))
-                    }
-                    hsOffset += 4 + hsLen
-                }
-            }
-
-            offset += 5 + recordLen
+        let version = hello.selectedVersion ?? hello.legacyVersion
+        guard version == TLSVersion.tls12.rawValue else {
+            throw .peerViolation(.protocolVersion, reason: "server selected unsupported TLS version 0x\(String(version, radix: 16))")
         }
-        return Data()
-    }
-
-    private func parseServerHello(data: Data) -> ServerHelloResult? {
-        var offset = 0
-
-        while offset + 5 < data.count {
-            let contentType = data[offset]
-            guard contentType == TLSContentType.handshake else { break }
-
-            let recordLen = Int(data[offset + 3]) << 8 | Int(data[offset + 4])
-            offset += 5
-
-            guard offset + recordLen <= data.count else { break }
-            guard data[offset] == TLSHandshakeType.serverHello else {
-                offset += recordLen
-                continue
-            }
-
-            let randomOffset = offset + 1 + 3 + 2
-            guard randomOffset + 32 <= data.count else { return nil }
-
-            let legacyVersion = UInt16(data[offset + 4]) << 8 | UInt16(data[offset + 5])
-            let srvRandom = data.subdata(in: randomOffset..<(randomOffset + 32))
-
-            if srvRandom == TLSRandom.helloRetryRequest {
-                return .helloRetryRequest
-            }
-
-            var shOffset = randomOffset + 32
-            guard shOffset < data.count else { return nil }
-
-            let sessionIdLen = Int(data[shOffset])
-            guard sessionIdLen <= 32, shOffset + 1 + sessionIdLen <= data.count else { return nil }
-            let sessionIDEcho = data.subdata(in: (shOffset + 1)..<(shOffset + 1 + sessionIdLen))
-            shOffset += 1 + sessionIdLen
-
-            guard shOffset + 3 <= data.count else { return nil }
-            let cipherSuite = UInt16(data[shOffset]) << 8 | UInt16(data[shOffset + 1])
-            guard data[shOffset + 2] == 0 else { return nil }
-            shOffset += 3
-
-            guard shOffset + 2 <= data.count else { return nil }
-
-            let extLen = Int(data[shOffset]) << 8 | Int(data[shOffset + 1])
-            shOffset += 2
-
-            let extEnd = shOffset + extLen
-            guard extEnd <= data.count else { return nil }
-
-            var foundVersion: UInt16 = 0
-            var keyShareData: Data?
-            var keyShareGroup: UInt16 = 0
-            var hasEMS = false
-            var observedExtensionTypes = Set<UInt16>()
-
-            var extOffset = shOffset
-            while extOffset + 4 <= extEnd {
-                let extType = UInt16(data[extOffset]) << 8 | UInt16(data[extOffset + 1])
-                let extDataLen = Int(data[extOffset + 2]) << 8 | Int(data[extOffset + 3])
-                extOffset += 4
-
-                guard extOffset + extDataLen <= extEnd else { return nil }
-
-                let (inserted, _) = observedExtensionTypes.insert(extType)
-                if !inserted {
-                    return nil
-                }
-
-                switch extType {
-                case TLSExtensionType.supportedVersions:
-                    if extDataLen == 2 {
-                        foundVersion = UInt16(data[extOffset]) << 8 | UInt16(data[extOffset + 1])
-                    }
-
-                case TLSExtensionType.keyShare:
-                    if extDataLen >= 4 {
-                        let group = UInt16(data[extOffset]) << 8 | UInt16(data[extOffset + 1])
-                        let keyLen = Int(data[extOffset + 2]) << 8 | Int(data[extOffset + 3])
-                        if group == TLSNamedGroup.x25519 && keyLen == 32, 4 + 32 <= extDataLen {
-                            keyShareData = data.subdata(in: (extOffset + 4)..<(extOffset + 4 + 32))
-                            keyShareGroup = group
-                        } else if group == TLSNamedGroup.x25519MLKEM768,
-                                  keyLen == 1120, 4 + 1120 <= extDataLen,
-                                  offeredHybridKeyShare {
-                            keyShareData = data.subdata(in: (extOffset + 4)..<(extOffset + 4 + 1120))
-                            keyShareGroup = group
-                        }
-                    }
-
-                case TLSExtensionType.extendedMasterSecret:
-                    hasEMS = true
-
-                case TLSExtensionType.applicationLayerProtocolNegotiation:
-                    if extDataLen >= 3 {
-                        let listLen = Int(data[extOffset]) << 8 | Int(data[extOffset + 1])
-                        if 2 + listLen <= extDataLen {
-                            let nameLen = Int(data[extOffset + 2])
-                            if 3 + nameLen <= extDataLen {
-                                let nameStart = extOffset + 3
-                                let name = data.subdata(in: nameStart..<(nameStart + nameLen))
-                                if let alpnProtocol = String(data: name, encoding: .utf8) {
-                                    guard (configuration.alpn ?? ["h2", "http/1.1"]).contains(alpnProtocol) else {
-                                        return nil
-                                    }
-                                    self.negotiatedALPN = alpnProtocol
-                                }
-                            }
-                        }
-                    }
-
-                default:
-                    break
-                }
-
-                extOffset += extDataLen
-            }
-            
-            if foundVersion == 0x0304 {
-                guard legacyVersion == 0x0303 else { return nil }
-                if let sent = sentSessionID, sessionIDEcho != sent {
-                    return nil
-                }
-                switch cipherSuite {
-                case TLSCipherSuite.TLS_AES_128_GCM_SHA256,
-                     TLSCipherSuite.TLS_AES_256_GCM_SHA384,
-                     TLSCipherSuite.TLS_CHACHA20_POLY1305_SHA256:
-                    break
-                default:
-                    return nil
-                }
-                if let keyShare = keyShareData {
-                    return .tls13(keyShare: keyShare, keyShareGroup: keyShareGroup, cipherSuite: cipherSuite)
-                }
-                return nil
-            }
-
-            let version = foundVersion != 0 ? foundVersion : legacyVersion
-            guard Self.supportedTLS12CipherSuites.contains(cipherSuite) else { return nil }
-            return .tls12(cipherSuite: cipherSuite, serverRandom: srvRandom, version: version, extendedMasterSecret: hasEMS)
+        if let minVersion = configuration.minVersion, minVersion.rawValue > version {
+            throw .peerViolation(.protocolVersion, reason: "server selected TLS 1.2, below the configured minimum")
         }
-
-        return nil
+        if (configuration.maxVersion?.rawValue ?? TLSVersion.tls13.rawValue) >= TLSVersion.tls13.rawValue,
+           hello.random.suffix(8) == Self.tls12DowngradeSentinel {
+            throw .peerViolation(.illegalParameter, reason: "TLS 1.3 downgrade detected")
+        }
+        guard let offered = TLSClientHelloParser.offeredCipherSuites(in: clientHello) else {
+            throw .internalFailure(reason: "ClientHello cannot be read back")
+        }
+        guard offered.contains(hello.cipherSuite) else {
+            throw .peerViolation(.illegalParameter, reason: String(format: "server selected cipher suite 0x%04x, which was not offered", hello.cipherSuite))
+        }
+        guard Self.supportedTLS12CipherSuites.contains(hello.cipherSuite) else {
+            throw .peerViolation(.illegalParameter, reason: String(format: "server selected unsupported cipher suite 0x%04x", hello.cipherSuite))
+        }
+        if let selected = hello.applicationProtocol {
+            try TLSApplicationProtocol.check(selected, offered: configuration.alpn ?? ["h2", "http/1.1"], isRequired: false)
+            negotiatedALPN = selected
+        }
+        serverRandom = hello.random
+        tls12CipherSuite = hello.cipherSuite
+        negotiatedVersion = version
+        useExtendedMasterSecret = hello.extendedMasterSecret
     }
 
     // MARK: - Certificate Validation
@@ -619,14 +530,32 @@ package actor TLSClient {
         if configuration.insecureSkipVerify {
             return
         }
-        switch await CertificatePolicy.verify(chain: serverCertificates, serverName: configuration.serverName) {
+        try await validate(chain: serverCertificates, serverName: configuration.serverName)
+    }
+
+    package func certificateChain(from certificates: [Data]) throws(TLSError) -> [SecCertificate] {
+        guard !certificates.isEmpty else {
+            throw .peerViolation(.decodeError, reason: "server sent an empty certificate list")
+        }
+        var chain: [SecCertificate] = []
+        chain.reserveCapacity(certificates.count)
+        for certificate in certificates {
+            guard let parsed = SecCertificateCreateWithData(nil, certificate as CFData) else {
+                throw .peerViolation(.badCertificate, reason: "server certificate cannot be parsed")
+            }
+            chain.append(parsed)
+        }
+        return chain
+    }
+
+    package func validate(chain: [SecCertificate], serverName: String) async throws {
+        switch await CertificatePolicy.verify(chain: chain, serverName: serverName) {
         case .trusted:
             return
         case .rejected(let reason):
-            throw AnywhereError.tls(.certificateValidationFailed(detail: reason))
+            throw TLSError.certificateValidationFailed(.untrusted(detail: reason))
         }
     }
-
 
     // MARK: - Helpers
 
@@ -639,32 +568,15 @@ package actor TLSClient {
         return result == 0
     }
     
-    private func generateMLKEMEncapsulationKey() -> Data? {
-        guard configuration.fingerprint.offersPostQuantumKeyShare,
-              let privateKey = try? CryptoKit.MLKEM768.PrivateKey.seeded() else {
-            return nil
-        }
-        mlkemPrivateKey = privateKey
-        return Data(privateKey.publicKey.rawRepresentation)
-    }
-    
-    package var offeredHybridKeyShare: Bool { mlkemPrivateKey != nil }
-
-    package func decapsulateMLKEM(ciphertext: Data) throws -> Data {
-        guard let mlkemPrivateKey else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ML-KEM private key unavailable"))
-        }
-        return try mlkemPrivateKey.decapsulate(ciphertext).withUnsafeBytes { Data($0) }
-    }
-
     package func clearHandshakeState() {
         ephemeralPrivateKey = nil
-        mlkemPrivateKey = nil
-        storedClientHello = nil
-        sentSessionID = nil
+        offer = nil
         echContext = nil
-        tls13 = TLS13HandshakeState()
-        postHandshakeBuffer = nil
+        tls13Protection = nil
+        tls12ClientProtection = nil
+        records = TLSRecordFramer()
+        handshakeMessages = TLSHandshakeReassembler(maxMessageLength: Self.maxHandshakeBufferSize)
+        receivedHandshakeBytes = 0
         serverCertificates.removeAll()
         clientRandom = nil
         serverRandom = nil

@@ -9,6 +9,7 @@ import Foundation
 import CryptoKit
 import CommonCrypto
 import Synchronization
+import AnywhereBase
 
 nonisolated extension TLSRecordConnection {
 
@@ -39,7 +40,7 @@ nonisolated extension TLSRecordConnection {
     
     package func decryptTLS13Record(ciphertext: Data, header: Data, ingress: DirectionState, receive state: inout ReceiveState) throws -> Data {
         guard ciphertext.count >= 16 else {
-            throw AnywhereError.tls(.record(.ciphertextTooShort))
+            throw TLSError.record(.ciphertextTooShort)
         }
 
         var nonce = ingress.iv
@@ -51,7 +52,7 @@ nonisolated extension TLSRecordConnection {
         let decrypted = try openAEAD(ciphertext: ct, tag: tag, nonce: nonce, aad: header, key: ingress.symmetricKey)
 
         guard !decrypted.isEmpty else {
-            throw AnywhereError.tls(.record(.emptyPlaintext))
+            throw TLSError.record(.emptyPlaintext)
         }
 
         var innerContentType: UInt8 = 0
@@ -65,7 +66,7 @@ nonisolated extension TLSRecordConnection {
         }
 
         guard contentLen >= 0 else {
-            throw AnywhereError.tls(.record(.missingContentType))
+            throw TLSError.record(.missingContentType)
         }
         
         if innerContentType == TLSContentType.handshake {
@@ -75,49 +76,51 @@ nonisolated extension TLSRecordConnection {
 
         if innerContentType == TLSContentType.alert {
             let body = decrypted.prefix(Int(contentLen))
-            let level = body.first ?? 0
             let description = body.count >= 2 ? body[body.startIndex + 1] : 0
-            if description == TLSAlertDescription.closeNotify {
+            if description == TLSAlert.closeNotify.rawValue {
                 state.receivedCloseNotify = true
                 return Data()
             }
-            throw AnywhereError.tls(.alert(level: level, code: description))
+            throw TLSError.peerAlert(TLSAlert(rawValue: description))
         }
 
+        guard state.postHandshakeMessages.isEmpty else {
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "application data interleaved with a handshake message")
+        }
         return decrypted.prefix(Int(contentLen))
     }
 
-    // MARK: - TLS 1.3 KeyUpdate
+    // MARK: - TLS 1.3 Post-Handshake Messages
     
-    private func handlePostHandshakeTLS13(_ fragment: Data, receive state: inout ReceiveState) throws {
-        state.pendingPostHandshake.append(fragment)
-        let messages = state.pendingPostHandshake
-        var i = messages.startIndex
-        let end = messages.endIndex
-        while i + 4 <= end {
-            let type = messages[i]
-            let length = Int(messages[i + 1]) << 16 | Int(messages[i + 2]) << 8 | Int(messages[i + 3])
-            let bodyStart = i + 4
-            let bodyEnd = bodyStart + length
-            guard bodyEnd <= end else {
-                guard length <= 1 << 17 else {
-                    throw AnywhereError.tls(.record(.malformed(detail: "post-handshake message too large (\(length) bytes)")))
+    private func handlePostHandshakeTLS13(_ fragment: Data, receive state: inout ReceiveState) throws(TLSError) {
+        try state.postHandshakeMessages.append(fragment)
+        while let message = try state.postHandshakeMessages.next() {
+            switch message.type {
+            case TLSHandshakeType.keyUpdate:
+                let body = message.body
+                guard body.count == 1 else {
+                    throw .peerViolation(.decodeError, reason: "KeyUpdate malformed")
                 }
-                break
-            }
-
-            if type == TLSHandshakeType.keyUpdate {
+                guard body[body.startIndex] <= 1 else {
+                    throw .peerViolation(.illegalParameter, reason: "KeyUpdate carries request value \(body[body.startIndex])")
+                }
+                guard state.postHandshakeMessages.isEmpty else {
+                    throw .peerViolation(.unexpectedMessage, reason: "handshake data follows KeyUpdate before the key change")
+                }
                 rekeyIngress()
-                let requestUpdate = length >= 1 ? messages[bodyStart] : 0
-                if requestUpdate == 1 {
+                if body[body.startIndex] == 1 {
                     state.keyUpdateResponsePending = true
                 }
+
+            case TLSHandshakeType.newSessionTicket where direction == .client:
+                break
+
+            default:
+                throw .peerViolation(.unexpectedMessage, reason: "unexpected handshake message type \(message.type) after the handshake")
             }
-            i = bodyEnd
         }
-        state.pendingPostHandshake = i < end ? Data(messages[i..<end]) : Data()
     }
-    
+
     private func rekeyIngress() {
         let keyDerivation = TLS13KeyDerivation(cipherSuite: cipherSuite)
         mutateIngressState { state in

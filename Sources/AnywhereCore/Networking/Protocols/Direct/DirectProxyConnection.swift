@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 
 package nonisolated final class DirectProxyConnection: ProxyConnection, Sendable {
 

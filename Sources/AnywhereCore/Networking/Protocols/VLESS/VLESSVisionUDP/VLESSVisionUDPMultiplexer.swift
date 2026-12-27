@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable {
 
@@ -357,7 +358,7 @@ package nonisolated final class VLESSVisionUDPMultiplexer: Multiplexer, Sendable
             stream.deliverClose(error: error)
         }
 
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         teardown.connection?.cancel()
         teardown.client?.cancel()
         teardown.readyTask?.cancel()

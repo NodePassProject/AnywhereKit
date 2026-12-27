@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 import AnywhereCore
 
 nonisolated private let logger = AnywhereLogger(category: "MITMBridgeClientLeg")

@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package actor VLESSVisionUDPStream {
     package nonisolated let sessionID: UInt16
@@ -123,7 +124,7 @@ package actor VLESSVisionUDPStream {
     package nonisolated func close() {
         guard closeLifecycle() else { return }
         inbox.finish()
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         Task { await self.sendEndAndRemove() }
     }
 

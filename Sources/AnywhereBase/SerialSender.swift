@@ -67,7 +67,7 @@ package nonisolated final class SerialSender: Sendable {
         private static let compactHeadThreshold = 32
 
         private enum Admission {
-            case rejected
+            case rejected(any Error)
             case queued
             case starts(round: UInt64)
         }
@@ -76,7 +76,7 @@ package nonisolated final class SerialSender: Sendable {
             var jobs: [Job] = []
             var head = 0
             var isDraining = false
-            var isCancelled = false
+            var cancellation: (any Error)?
             var round: UInt64 = 0
             var drain: Task<Void, Never>?
         }
@@ -85,7 +85,7 @@ package nonisolated final class SerialSender: Sendable {
 
         func submit(_ job: Job, startingImmediately: Bool) {
             let admission = state.withLock { state -> Admission in
-                guard !state.isCancelled else { return .rejected }
+                if let cancellation = state.cancellation { return .rejected(cancellation) }
                 state.jobs.append(job)
                 guard !state.isDraining else { return .queued }
                 state.isDraining = true
@@ -93,15 +93,15 @@ package nonisolated final class SerialSender: Sendable {
                 return .starts(round: state.round)
             }
             switch admission {
-            case .rejected:
-                job.completion.resolve(.failure(AnywhereError.transport(.terminated)))
+            case .rejected(let error):
+                job.completion.resolve(.failure(error))
             case .queued:
                 break
             case .starts(let round):
                 let drain = startDrain(immediately: startingImmediately)
                 let cancelled = state.withLock { state -> Bool in
                     if state.isDraining, state.round == round { state.drain = drain }
-                    return state.isCancelled
+                    return state.cancellation != nil
                 }
                 if cancelled { drain.cancel() }
             }
@@ -114,13 +114,14 @@ package nonisolated final class SerialSender: Sendable {
             return Task { await self.drain(yieldingAfterFirstJob: false) }
         }
 
-        func cancel() {
-            let drain = state.withLock { state -> Task<Void, Never>? in
-                guard !state.isCancelled else { return nil }
-                state.isCancelled = true
-                return state.drain
+        func cancel(throwing error: any Error) -> Bool {
+            let (drain, hadUnfinishedJobs) = state.withLock { state -> (Task<Void, Never>?, Bool) in
+                guard state.cancellation == nil else { return (nil, false) }
+                state.cancellation = error
+                return (state.drain, state.isDraining)
             }
             drain?.cancel()
+            return hadUnfinishedJobs
         }
 
         private func drain(yieldingAfterFirstJob: Bool) async {
@@ -145,7 +146,7 @@ package nonisolated final class SerialSender: Sendable {
         private func next() -> Job? {
             state.withLock { state in
                 guard state.head < state.jobs.count else {
-                    state.jobs.removeAll(keepingCapacity: !state.isCancelled)
+                    state.jobs.removeAll(keepingCapacity: state.cancellation == nil)
                     state.head = 0
                     state.isDraining = false
                     state.drain = nil
@@ -167,12 +168,15 @@ package nonisolated final class SerialSender: Sendable {
 
     private let core = Core()
 
+    package init() {}
+
     deinit {
-        core.cancel()
+        _ = core.cancel(throwing: CancellationError())
     }
 
-    package func cancel() {
-        core.cancel()
+    @discardableResult
+    package func cancel(throwing error: any Error) -> Bool {
+        core.cancel(throwing: error)
     }
 
     package func submit(_ body: @escaping @Sendable () async throws -> Void) -> Pending {

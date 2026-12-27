@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import NetworkExtension
+import AnywhereBase
 import AnywhereIP
 import AnywhereCore
 

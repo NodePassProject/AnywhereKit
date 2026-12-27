@@ -9,6 +9,7 @@ import Foundation
 import CryptoKit
 import CommonCrypto
 import Synchronization
+import AnywhereBase
 
 private nonisolated protocol PlaintextCursor {
     mutating func take(_ count: Int) -> Data
@@ -41,6 +42,16 @@ package nonisolated final class TLSRecordConnection: Sendable {
 
     package var connection: (any ByteTransport)? {
         phase.withLock { if case .attached(let transport) = $0 { transport } else { nil } }
+    }
+
+    private func attachedTransport() throws -> any ByteTransport {
+        try phase.withLock { phase in
+            switch phase {
+            case .attached(let transport): transport
+            case .cancelled: throw TLSError.cancelled
+            case .unattached: throw TLSError.record(.connectionUnavailable)
+            }
+        }
     }
     
     package func adoptTransport(_ transport: (any ByteTransport)?) {
@@ -88,8 +99,8 @@ package nonisolated final class TLSRecordConnection: Sendable {
     private let egressState: Mutex<DirectionState>
     private let ingressState: Mutex<DirectionState>
     
-    package let egressMACKey: Data
-    package let ingressMACKey: Data
+    package let tls12Egress: TLS12RecordProtection?
+    package let tls12Ingress: TLS12RecordProtection?
     
     package func nextEgressState() -> DirectionState {
         egressState.withLock { state in
@@ -124,7 +135,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
         package var keyUpdateResponsePending = false
         package var receivedCloseNotify = false
         package var pendingError: Error?
-        package var pendingPostHandshake = Data()
+        package var postHandshakeMessages = TLSHandshakeReassembler(maxMessageLength: 1 << 17)
 
         package mutating func append(_ data: Data) {
             if let overflow {
@@ -197,8 +208,8 @@ package nonisolated final class TLSRecordConnection: Sendable {
         )
         self.egressState = Mutex(direction == .server ? server : client)
         self.ingressState = Mutex(direction == .server ? client : server)
-        self.egressMACKey = Data()
-        self.ingressMACKey = Data()
+        self.tls12Egress = nil
+        self.tls12Ingress = nil
     }
 
     package init(
@@ -230,13 +241,21 @@ package nonisolated final class TLSRecordConnection: Sendable {
         )
         self.egressState = Mutex(direction == .server ? server : client)
         self.ingressState = Mutex(direction == .server ? client : server)
-        self.egressMACKey = direction == .server ? serverMACKey : clientMACKey
-        self.ingressMACKey = direction == .server ? clientMACKey : serverMACKey
+        let clientProtection = TLS12RecordProtection(
+            cipherSuite: cipherSuite, version: protocolVersion,
+            key: clientKey, iv: clientIV, macKey: clientMACKey
+        )
+        let serverProtection = TLS12RecordProtection(
+            cipherSuite: cipherSuite, version: protocolVersion,
+            key: serverKey, iv: serverIV, macKey: serverMACKey
+        )
+        self.tls12Egress = direction == .server ? serverProtection : clientProtection
+        self.tls12Ingress = direction == .server ? clientProtection : serverProtection
     }
     
     package func exportKeyingMaterial(label: String, context: Data, length: Int) throws -> Data {
         guard tlsVersion == 0x0304, let exporterMasterSecret, length > 0 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "keying material exporter unavailable"))
+            throw TLSError.internalFailure(reason: "keying material exporter unavailable")
         }
         return TLS13KeyDerivation(cipherSuite: cipherSuite).exportKeyingMaterial(
             exporterMasterSecret: exporterMasterSecret,
@@ -263,27 +282,30 @@ package nonisolated final class TLSRecordConnection: Sendable {
     // MARK: - Send / Receive (Raw, Unencrypted)
     
     package func sendRaw(_ data: Data) async throws {
+        usesPassthrough.store(true, ordering: .relaxed)
         try await chainedSend { [self] in
-            guard let connection else { throw AnywhereError.tls(.record(.connectionUnavailable)) }
+            let connection = try attachedTransport()
             try await connection.send(data)
         }
     }
 
     package func sendRaw(_ regions: ByteRegions) async throws {
+        usesPassthrough.store(true, ordering: .relaxed)
         try await chainedSend { [self] in
-            guard let connection else { throw AnywhereError.tls(.record(.connectionUnavailable)) }
+            let connection = try attachedTransport()
             try await connection.send(regions)
         }
     }
     
     package func receiveRaw() async throws -> Data? {
+        usesPassthrough.store(true, ordering: .relaxed)
         let buffered: Data? = receiveState.withLock { state in
             guard !state.buffer.isEmpty else { return nil }
             return state.drain()
         }
         if let buffered { return buffered }
 
-        guard let connection else { throw AnywhereError.tls(.record(.connectionUnavailable)) }
+        let connection = try attachedTransport()
         switch try await connection.receive() {
         case .bytes(let data): return data
         case .end: return nil
@@ -299,7 +321,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
     package func send(contentsOf parts: [Data]) async throws {
         let byteCount = parts.reduce(0) { $0 + $1.count }
         try await chainedSend(startingImmediately: byteCount <= Self.maxRecordPlaintext) { [self] in
-            guard let connection else { throw AnywhereError.tls(.record(.connectionUnavailable)) }
+            let connection = try attachedTransport()
             var cursor = PartsCursor(parts)
             let record = try buildTLSRecords(byteCount: byteCount, from: &cursor)
             try await connection.send(record)
@@ -308,7 +330,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
 
     package func send(_ regions: ByteRegions) async throws {
         try await chainedSend(startingImmediately: regions.byteCount <= Self.maxRecordPlaintext) { [self] in
-            guard let connection else { throw AnywhereError.tls(.record(.connectionUnavailable)) }
+            let connection = try attachedTransport()
             var cursor = RegionCursor(regions.vectors)
             let record = try withExtendedLifetime(regions) {
                 try buildTLSRecords(byteCount: regions.byteCount, from: &cursor)
@@ -335,6 +357,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
                 case .data(let data):
                     return data
                 case .error(let error):
+                    noteFailure(error)
                     throw error
                 case .needMore:
                     break
@@ -345,9 +368,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
                 }
             }
 
-            guard let connection else {
-                throw AnywhereError.tls(.record(.connectionUnavailable))
-            }
+            let connection = try attachedTransport()
             switch try await connection.receive() {
             case .bytes(let data):
                 receiveState.withLock { $0.append(data) }
@@ -367,11 +388,79 @@ package nonisolated final class TLSRecordConnection: Sendable {
             return attached
         }
 
-        sendChain.cancel()
+        let hadUnfinishedSends = sendChain.cancel(throwing: TLSError.cancelled)
 
-        receiveState.withLock { $0.removeAll() }
+        let undelivered = receiveState.withLock { state -> (any Error)? in
+            state.removeAll()
+            return state.pendingError
+        }
+        if let undelivered {
+            noteFailure(undelivered)
+        }
 
-        transport?.cancel()
+        guard let transport else { return }
+        guard !hadUnfinishedSends, let finalAlert = finalAlertRecord() else {
+            transport.cancel()
+            return
+        }
+        Task {
+            let deadline = Task {
+                do {
+                    try await Task.sleep(for: Self.finalAlertDeadline)
+                } catch {
+                    return
+                }
+                transport.cancel()
+            }
+            try? await transport.send(finalAlert)
+            deadline.cancel()
+            transport.cancel()
+        }
+    }
+
+    // MARK: - Final Alert
+
+    private enum Failure {
+        case none
+        case silent
+        case alert(TLSAlert)
+    }
+
+    private static let finalAlertDeadline: Duration = .seconds(1)
+
+    private let usesPassthrough = Atomic<Bool>(false)
+    private let failure = Mutex<Failure>(.none)
+
+    private func noteFailure(_ error: any Error) {
+        let alert: TLSAlert?
+        switch error as? TLSError {
+        case nil, .cancelled?, .timedOut?: alert = nil
+        case let failure?: alert = failure.alert
+        }
+        failure.withLock { failure in
+            guard case .none = failure else { return }
+            failure = alert.map(Failure.alert) ?? .silent
+        }
+    }
+
+    private func finalAlertRecord() -> Data? {
+        guard !usesPassthrough.load(ordering: .relaxed) else {
+            return nil
+        }
+        let alert: Data
+        switch failure.withLock({ $0 }) {
+        case .none: alert = Data([TLSAlertLevel.warning, TLSAlert.closeNotify.rawValue])
+        case .alert(let description): alert = Data([TLSAlertLevel.fatal, description.rawValue])
+        case .silent: return nil
+        }
+        if tlsVersion >= 0x0304 {
+            return try? encryptTLS13Record(plaintext: alert, contentType: TLSContentType.alert)
+        }
+        var record = Data()
+        guard (try? appendTLS12Record(plaintext: alert, contentType: TLSContentType.alert, to: &record)) != nil else {
+            return nil
+        }
+        return record
     }
 
     // MARK: - Internal Buffer Processing
@@ -435,7 +524,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
             let maxCiphertext = tlsVersion >= 0x0304 ? 16384 + 256 : 16384 + 2048
             guard Int(recordLen) <= maxCiphertext else {
                 state.removeAll()
-                return .error(AnywhereError.tls(.record(.malformed(detail: "record overflow (\(recordLen) bytes)"))))
+                return .error(TLSError.peerViolation(.recordOverflow, reason: "record of \(recordLen) bytes exceeds the limit"))
             }
 
             let totalLen = 5 + Int(recordLen)
@@ -473,7 +562,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
                     }
                     if state.receivedCloseNotify { break }
                 } catch {
-                    if case AnywhereError.tls(.alert) = error {
+                    if case TLSError.peerAlert = error {
                         state.removeAll()
                         consumed = 0
                         hasError = error
@@ -492,18 +581,17 @@ package nonisolated final class TLSRecordConnection: Sendable {
                     consumed += totalLen
                     if let alert = try? decryptTLSRecord(ciphertext: body, header: header, ingress: ingress, receive: &state),
                        alert.count >= 2 {
-                        if alert[alert.startIndex + 1] == TLSAlertDescription.closeNotify {
+                        if alert[alert.startIndex + 1] == TLSAlert.closeNotify.rawValue {
                             state.receivedCloseNotify = true
                         } else {
-                            hasError = AnywhereError.tls(.alert(level: alert[alert.startIndex],
-                                                                code: alert[alert.startIndex + 1]))
+                            hasError = TLSError.peerAlert(TLSAlert(rawValue: alert[alert.startIndex + 1]))
                         }
                     } else {
-                        hasError = AnywhereError.tls(.unexpectedAlert)
+                        hasError = TLSError.peerViolation(.badRecordMac, reason: "peer sent an alert that could not be read")
                     }
                 } else {
                     consumed += totalLen
-                    hasError = AnywhereError.tls(.unexpectedAlert)
+                    hasError = TLSError.peerViolation(.unexpectedMessage, reason: "peer sent an alert that could not be read")
                 }
                 break
             } else {
@@ -701,7 +789,7 @@ package nonisolated final class TLSRecordConnection: Sendable {
                 return Data(try AES.GCM.open(sealedBox, using: key, authenticating: aad))
             }
         } catch CryptoKitError.authenticationFailure {
-            throw AnywhereError.tls(.record(.authenticationFailed))
+            throw TLSError.record(.authenticationFailed)
         }
     }
 

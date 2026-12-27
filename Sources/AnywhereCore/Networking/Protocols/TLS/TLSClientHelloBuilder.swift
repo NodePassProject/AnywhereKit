@@ -301,16 +301,6 @@ package nonisolated struct TLSClientHelloBuilder {
         }
     }
 
-    // MARK: - P256 Key Derivation (Firefox)
-
-    private static func deriveP256PublicKey(from random: Data) -> Data {
-        let seed = Data(SHA256.hash(data: random + Data("p256-fingerprint".utf8)))
-        if let key = try? P256.KeyAgreement.PrivateKey(rawRepresentation: seed) {
-            return key.publicKey.x963Representation
-        }
-        return Data(count: 65)
-    }
-
     // MARK: - X25519MLKEM768 Key Share Generation
 
     private static func mlkem768HybridKeyShare(mlkemEncapsulationKey: Data, publicKey: Data) -> Data {
@@ -341,7 +331,8 @@ package nonisolated struct TLSClientHelloBuilder {
         serverName: String,
         publicKey: Data,
         alpn: [String]? = nil,
-        mlkemEncapsulationKey: Data? = nil
+        mlkemEncapsulationKey: Data,
+        p256PublicKey: Data?
     ) -> Data {
         let (suites, extensions, padded) = buildFingerprintedParts(
             fingerprint: fingerprint,
@@ -349,7 +340,8 @@ package nonisolated struct TLSClientHelloBuilder {
             serverName: serverName,
             publicKey: publicKey,
             alpn: alpn,
-            mlkemEncapsulationKey: mlkemEncapsulationKey
+            mlkemEncapsulationKey: mlkemEncapsulationKey,
+            p256PublicKey: p256PublicKey
         )
 
         return assembleClientHello(
@@ -409,62 +401,15 @@ package nonisolated struct TLSClientHelloBuilder {
         serverName: String,
         publicKey: Data,
         alpn: [String]?,
-        mlkemEncapsulationKey: Data? = nil
+        mlkemEncapsulationKey: Data,
+        p256PublicKey: Data?
     ) -> (cipherSuites: Data, extensions: Data, needsPadding: Bool) {
-        let fingerprint = mlkemEncapsulationKey == nil
-            ? fingerprint.withoutPostQuantum
-            : fingerprint
-
         switch fingerprint {
         case .chrome155:  return buildChrome155(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn, mlkemEncapsulationKey: mlkemEncapsulationKey)
         case .chrome133:  return buildChrome133(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn, mlkemEncapsulationKey: mlkemEncapsulationKey)
-        case .chrome120:  return buildChrome120(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn)
-        case .chrome106:  return buildChrome106(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn)
-        case .firefox148: return buildFirefox148(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn, mlkemEncapsulationKey: mlkemEncapsulationKey)
-        case .firefox120: return buildFirefox120(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn)
+        case .firefox148: return buildFirefox148(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn, mlkemEncapsulationKey: mlkemEncapsulationKey, p256PublicKey: p256PublicKey)
         case .safari26:   return buildSafari26(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn, mlkemEncapsulationKey: mlkemEncapsulationKey)
-        case .edge106:    return buildEdge106(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn)
-        case .plain:      return buildPlain(serverName: serverName, publicKey: publicKey, alpn: alpn)
         }
-    }
-
-    // MARK: - Plain (minimal, honest client)
-
-    private static func buildPlain(
-        serverName: String, publicKey: Data, alpn: [String]?
-    ) -> (Data, Data, Bool) {
-        let suites = cipherSuitesData([
-            0x1301, 0x1302, 0x1303,                         // TLS 1.3
-            0xC02B, 0xC02F, 0xC02C, 0xC030,                 // ECDHE AES-GCM
-            0xCCA9, 0xCCA8,                                 // ECDHE ChaCha20
-            0xC013, 0xC014,                                 // ECDHE AES-CBC
-            0x009C, 0x009D,                                 // RSA AES-GCM
-            0x002F, 0x0035                                  // RSA AES-CBC
-        ])
-
-        let protocols = alpn ?? ["h2", "http/1.1"]
-
-        let exts: [Data] = [
-            buildSNIExtension(serverName: serverName),
-            extendedMasterSecretExt(),
-            renegotiationInfoExt(),
-            supportedGroupsExt([0x001D, 0x0017, 0x0018]),   // X25519, secp256r1, secp384r1
-            ecPointFormatsExt(),
-            alpnExt(protocols),
-            signatureAlgorithmsExt([
-                0x0403, 0x0804, 0x0401,  // ECDSA-P256-SHA256, PSS-SHA256, PKCS1-SHA256
-                0x0503, 0x0805, 0x0501,  // ECDSA-P384-SHA384, PSS-SHA384, PKCS1-SHA384
-                0x0806, 0x0601           // PSS-SHA512, PKCS1-SHA512
-            ]),
-            keyShareExt([(group: 0x001D, keyData: publicKey)]),   // X25519 only
-            pskKeyExchangeModesExt(),
-            supportedVersionsExt([0x0304, 0x0303]),
-        ]
-
-        var extensionsData = Data()
-        for e in exts { extensionsData.append(e) }
-
-        return (suites, extensionsData, false)
     }
 
     // MARK: - Chrome 155
@@ -501,7 +446,7 @@ package nonisolated struct TLSClientHelloBuilder {
     ]
 
     private static func buildChrome155(
-        random: Data, serverName: String, publicKey: Data, alpn: [String]?, mlkemEncapsulationKey: Data? = nil
+        random: Data, serverName: String, publicKey: Data, alpn: [String]?, mlkemEncapsulationKey: Data
     ) -> (Data, Data, Bool) {
         let gCipher  = grease(random[24])
         let gExt1    = grease(random[25])
@@ -523,18 +468,11 @@ package nonisolated struct TLSClientHelloBuilder {
 
         let protocols = alpn ?? ["h2", "http/1.1"]
 
-        let supportedGroups: [UInt16]
+        let supportedGroups: [UInt16] = [gGroup, 0x11EC, 0x001D, 0x0017, 0x0018]
         var keyShares: [(group: UInt16, keyData: Data)] = [
             (group: gGroup, keyData: Data([0x00])),           // GREASE key share
         ]
-
-        if let encapsulationKey = mlkemEncapsulationKey {
-            let hybrid = mlkem768HybridKeyShare(mlkemEncapsulationKey: encapsulationKey, publicKey: publicKey)
-            supportedGroups = [gGroup, 0x11EC, 0x001D, 0x0017, 0x0018]
-            keyShares.append((group: 0x11EC, keyData: hybrid))
-        } else {
-            supportedGroups = [gGroup, 0x001D, 0x0017, 0x0018]
-        }
+        keyShares.append((group: 0x11EC, keyData: mlkem768HybridKeyShare(mlkemEncapsulationKey: mlkemEncapsulationKey, publicKey: publicKey)))
         keyShares.append((group: 0x001D, keyData: publicKey))
 
         var exts: [Data] = [
@@ -576,7 +514,7 @@ package nonisolated struct TLSClientHelloBuilder {
     // MARK: - Chrome 133
 
     private static func buildChrome133(
-        random: Data, serverName: String, publicKey: Data, alpn: [String]?, mlkemEncapsulationKey: Data? = nil
+        random: Data, serverName: String, publicKey: Data, alpn: [String]?, mlkemEncapsulationKey: Data
     ) -> (Data, Data, Bool) {
         let gCipher  = grease(random[24])
         let gExt1    = grease(random[25])
@@ -597,18 +535,11 @@ package nonisolated struct TLSClientHelloBuilder {
 
         let protocols = alpn ?? ["h2", "http/1.1"]
 
-        let supportedGroups: [UInt16]
+        let supportedGroups: [UInt16] = [gGroup, 0x11EC, 0x001D, 0x0017, 0x0018]
         var keyShares: [(group: UInt16, keyData: Data)] = [
             (group: gGroup, keyData: Data([0x00])),           // GREASE key share
         ]
-
-        if let encapsulationKey = mlkemEncapsulationKey {
-            let hybrid = mlkem768HybridKeyShare(mlkemEncapsulationKey: encapsulationKey, publicKey: publicKey)
-            supportedGroups = [gGroup, 0x11EC, 0x001D, 0x0017, 0x0018]
-            keyShares.append((group: 0x11EC, keyData: hybrid))
-        } else {
-            supportedGroups = [gGroup, 0x001D, 0x0017, 0x0018]
-        }
+        keyShares.append((group: 0x11EC, keyData: mlkem768HybridKeyShare(mlkemEncapsulationKey: mlkemEncapsulationKey, publicKey: publicKey)))
         keyShares.append((group: 0x001D, keyData: publicKey))
 
         var exts: [Data] = [
@@ -644,132 +575,10 @@ package nonisolated struct TLSClientHelloBuilder {
         return (suites, extensionsData, true)
     }
 
-    // MARK: - Chrome 120 (legacy)
-
-    private static func buildChrome120(
-        random: Data, serverName: String, publicKey: Data, alpn: [String]?
-    ) -> (Data, Data, Bool) {
-        let gCipher  = grease(random[24])
-        let gExt1    = grease(random[25])
-        let gGroup   = grease(random[26])
-        let gVersion = grease(random[28])
-        var gExt2    = grease(random[29])
-        if gExt2 == gExt1 { gExt2 = grease(random[29] &+ 1) }
-
-        let suites = cipherSuitesData([
-            gCipher,
-            0x1301, 0x1302, 0x1303,
-            0xC02B, 0xC02F, 0xC02C, 0xC030,
-            0xCCA9, 0xCCA8,
-            0xC013, 0xC014,
-            0x009C, 0x009D,
-            0x002F, 0x0035
-        ])
-
-        let protocols = alpn ?? ["h2", "http/1.1"]
-
-        let echPayloadLens = [144, 176, 208, 240]
-        let echPayloadLen = echPayloadLens[Int(random[30]) % echPayloadLens.count]
-
-        var exts: [Data] = [
-            greaseExt(gExt1),
-            buildSNIExtension(serverName: serverName),
-            extendedMasterSecretExt(),
-            renegotiationInfoExt(),
-            supportedGroupsExt([gGroup, 0x001D, 0x0017, 0x0018]),
-            ecPointFormatsExt(),
-            sessionTicketExt(),
-            alpnExt(protocols),
-            statusRequestExt(),
-            signatureAlgorithmsExt([
-                0x0403, 0x0804, 0x0401,
-                0x0503, 0x0805, 0x0501,
-                0x0806, 0x0601
-            ]),
-            sctExt(),
-            keyShareExt([
-                (group: gGroup, keyData: Data([0x00])),
-                (group: 0x001D, keyData: publicKey)
-            ]),
-            pskKeyExchangeModesExt(),
-            supportedVersionsExt([gVersion, 0x0304, 0x0303]),
-            compressCertExt([0x0002]),
-            applicationSettingsExt(["h2"]),
-            greaseECHExt(random: random, kdfId: 0x0001, aeadId: 0x0001, payloadLen: echPayloadLen),
-            trailingGreaseExt(gExt2),
-        ]
-
-        shuffleChromeExtensions(&exts, random: random)
-
-        var extensionsData = Data()
-        for e in exts { extensionsData.append(e) }
-
-        return (suites, extensionsData, true)
-    }
-
-    // MARK: - Chrome 106 (legacy, Chrome 120 without ECH)
-
-    private static func buildChrome106(
-        random: Data, serverName: String, publicKey: Data, alpn: [String]?
-    ) -> (Data, Data, Bool) {
-        let gCipher  = grease(random[24])
-        let gExt1    = grease(random[25])
-        let gGroup   = grease(random[26])
-        let gVersion = grease(random[28])
-        var gExt2    = grease(random[29])
-        if gExt2 == gExt1 { gExt2 = grease(random[29] &+ 1) }
-
-        let suites = cipherSuitesData([
-            gCipher,
-            0x1301, 0x1302, 0x1303,
-            0xC02B, 0xC02F, 0xC02C, 0xC030,
-            0xCCA9, 0xCCA8,
-            0xC013, 0xC014,
-            0x009C, 0x009D,
-            0x002F, 0x0035
-        ])
-
-        let protocols = alpn ?? ["h2", "http/1.1"]
-
-        var exts: [Data] = [
-            greaseExt(gExt1),
-            buildSNIExtension(serverName: serverName),
-            extendedMasterSecretExt(),
-            renegotiationInfoExt(),
-            supportedGroupsExt([gGroup, 0x001D, 0x0017, 0x0018]),
-            ecPointFormatsExt(),
-            sessionTicketExt(),
-            alpnExt(protocols),
-            statusRequestExt(),
-            signatureAlgorithmsExt([
-                0x0403, 0x0804, 0x0401,
-                0x0503, 0x0805, 0x0501,
-                0x0806, 0x0601
-            ]),
-            sctExt(),
-            keyShareExt([
-                (group: gGroup, keyData: Data([0x00])),
-                (group: 0x001D, keyData: publicKey)
-            ]),
-            pskKeyExchangeModesExt(),
-            supportedVersionsExt([gVersion, 0x0304, 0x0303]),
-            compressCertExt([0x0002]),                        // Brotli
-            applicationSettingsExt(["h2"]),
-            trailingGreaseExt(gExt2),
-        ]
-
-        shuffleChromeExtensions(&exts, random: random)
-
-        var extensionsData = Data()
-        for e in exts { extensionsData.append(e) }
-
-        return (suites, extensionsData, true)
-    }
-
     // MARK: - Firefox 148
 
     private static func buildFirefox148(
-        random: Data, serverName: String, publicKey: Data, alpn: [String]?, mlkemEncapsulationKey: Data? = nil
+        random: Data, serverName: String, publicKey: Data, alpn: [String]?, mlkemEncapsulationKey: Data, p256PublicKey: Data?
     ) -> (Data, Data, Bool) {
         let suites = cipherSuitesData([
             0x1301, 0x1303, 0x1302,                           // TLS 1.3 (ChaCha20 before AES-256)
@@ -783,20 +592,14 @@ package nonisolated struct TLSClientHelloBuilder {
         ])
 
         let protocols = alpn ?? ["h2", "http/1.1"]
-        let p256PublicKey = deriveP256PublicKey(from: random)
 
-        let supportedGroups: [UInt16]
+        let supportedGroups: [UInt16] = [0x11EC, 0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101]
         var keyShares: [(group: UInt16, keyData: Data)] = []
-
-        if let encapsulationKey = mlkemEncapsulationKey {
-            let hybrid = mlkem768HybridKeyShare(mlkemEncapsulationKey: encapsulationKey, publicKey: publicKey)
-            supportedGroups = [0x11EC, 0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101]
-            keyShares.append((group: 0x11EC, keyData: hybrid))
-        } else {
-            supportedGroups = [0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101]
-        }
+        keyShares.append((group: 0x11EC, keyData: mlkem768HybridKeyShare(mlkemEncapsulationKey: mlkemEncapsulationKey, publicKey: publicKey)))
         keyShares.append((group: 0x001D, keyData: publicKey))
-        keyShares.append((group: 0x0017, keyData: p256PublicKey))
+        if let p256PublicKey {
+            keyShares.append((group: 0x0017, keyData: p256PublicKey))
+        }
 
         let exts: [Data] = [
             buildSNIExtension(serverName: serverName),
@@ -828,65 +631,10 @@ package nonisolated struct TLSClientHelloBuilder {
         return (suites, extensionsData, false) // No BoringSSL padding
     }
 
-    // MARK: - Firefox 120 (legacy)
-
-    private static func buildFirefox120(
-        random: Data, serverName: String, publicKey: Data, alpn: [String]?
-    ) -> (Data, Data, Bool) {
-        let suites = cipherSuitesData([
-            0x1301, 0x1303, 0x1302,
-            0xC02B, 0xC02F,
-            0xCCA9, 0xCCA8,
-            0xC02C, 0xC030,
-            0xC00A, 0xC009,
-            0xC013, 0xC014,
-            0x009C, 0x009D,
-            0x002F, 0x0035
-        ])
-
-        let protocols = alpn ?? ["h2", "http/1.1"]
-        let p256PublicKey = deriveP256PublicKey(from: random)
-        let echAead: UInt16 = (random[30] % 2 == 0) ? 0x0001 : 0x0003
-
-        let exts: [Data] = [
-            buildSNIExtension(serverName: serverName),
-            extendedMasterSecretExt(),
-            renegotiationInfoExt(),
-            supportedGroupsExt([
-                0x001D, 0x0017, 0x0018, 0x0019,
-                0x0100, 0x0101
-            ]),
-            ecPointFormatsExt(),
-            sessionTicketExt(),
-            alpnExt(protocols),
-            statusRequestExt(),
-            delegatedCredentialsExt([0x0403, 0x0503, 0x0603, 0x0203]),
-            keyShareExt([
-                (group: 0x001D, keyData: publicKey),
-                (group: 0x0017, keyData: p256PublicKey)
-            ]),
-            supportedVersionsExt([0x0304, 0x0303]),
-            signatureAlgorithmsExt([
-                0x0403, 0x0503, 0x0603,
-                0x0804, 0x0805, 0x0806,
-                0x0401, 0x0501, 0x0601,
-                0x0203, 0x0201
-            ]),
-            pskKeyExchangeModesExt(),
-            recordSizeLimitExt(0x4001),
-            greaseECHExt(random: random, kdfId: 0x0001, aeadId: echAead, payloadLen: 239),
-        ]
-
-        var extensionsData = Data()
-        for e in exts { extensionsData.append(e) }
-
-        return (suites, extensionsData, false)
-    }
-
     // MARK: - Safari 26.3
 
     private static func buildSafari26(
-        random: Data, serverName: String, publicKey: Data, alpn: [String]?, mlkemEncapsulationKey: Data? = nil
+        random: Data, serverName: String, publicKey: Data, alpn: [String]?, mlkemEncapsulationKey: Data
     ) -> (Data, Data, Bool) {
         let gCipher  = grease(random[24])
         let gExt1    = grease(random[25])
@@ -909,18 +657,11 @@ package nonisolated struct TLSClientHelloBuilder {
 
         let protocols = alpn ?? ["h2", "http/1.1"]
 
-        let supportedGroups: [UInt16]
+        let supportedGroups: [UInt16] = [gGroup, 0x11EC, 0x001D, 0x0017, 0x0018, 0x0019]
         var keyShares: [(group: UInt16, keyData: Data)] = [
             (group: gGroup, keyData: Data([0x00])),           // GREASE key share
         ]
-
-        if let encapsulationKey = mlkemEncapsulationKey {
-            let hybrid = mlkem768HybridKeyShare(mlkemEncapsulationKey: encapsulationKey, publicKey: publicKey)
-            supportedGroups = [gGroup, 0x11EC, 0x001D, 0x0017, 0x0018, 0x0019]
-            keyShares.append((group: 0x11EC, keyData: hybrid))
-        } else {
-            supportedGroups = [gGroup, 0x001D, 0x0017, 0x0018, 0x0019]
-        }
+        keyShares.append((group: 0x11EC, keyData: mlkem768HybridKeyShare(mlkemEncapsulationKey: mlkemEncapsulationKey, publicKey: publicKey)))
         keyShares.append((group: 0x001D, keyData: publicKey))
 
         let exts: [Data] = [
@@ -944,63 +685,6 @@ package nonisolated struct TLSClientHelloBuilder {
             pskKeyExchangeModesExt(),
             supportedVersionsExt([gVersion, 0x0304, 0x0303]),
             compressCertExt([0x0001]),                        // Zlib
-            trailingGreaseExt(gExt2),
-        ]
-
-        var extensionsData = Data()
-        for e in exts { extensionsData.append(e) }
-
-        return (suites, extensionsData, true)
-    }
-
-    // MARK: - Edge 106 (legacy)
-
-    private static func buildEdge106(
-        random: Data, serverName: String, publicKey: Data, alpn: [String]?
-    ) -> (Data, Data, Bool) {
-        let gCipher  = grease(random[24])
-        let gExt1    = grease(random[25])
-        let gGroup   = grease(random[26])
-        let gVersion = grease(random[28])
-        var gExt2    = grease(random[29])
-        if gExt2 == gExt1 { gExt2 = grease(random[29] &+ 1) }
-
-        let suites = cipherSuitesData([
-            gCipher,
-            0x1301, 0x1302, 0x1303,
-            0xC02B, 0xC02F, 0xC02C, 0xC030,
-            0xCCA9, 0xCCA8,
-            0xC013, 0xC014,
-            0x009C, 0x009D,
-            0x002F, 0x0035
-        ])
-
-        let protocols = alpn ?? ["h2", "http/1.1"]
-
-        let exts: [Data] = [
-            greaseExt(gExt1),
-            buildSNIExtension(serverName: serverName),
-            extendedMasterSecretExt(),
-            renegotiationInfoExt(),
-            supportedGroupsExt([gGroup, 0x001D, 0x0017, 0x0018]),
-            ecPointFormatsExt(),
-            sessionTicketExt(),
-            alpnExt(protocols),
-            statusRequestExt(),
-            signatureAlgorithmsExt([
-                0x0403, 0x0804, 0x0401,
-                0x0503, 0x0805, 0x0501,
-                0x0806, 0x0601
-            ]),
-            sctExt(),
-            keyShareExt([
-                (group: gGroup, keyData: Data([0x00])),
-                (group: 0x001D, keyData: publicKey)
-            ]),
-            pskKeyExchangeModesExt(),
-            supportedVersionsExt([gVersion, 0x0304, 0x0303]),
-            compressCertExt([0x0002]),
-            applicationSettingsExt(["h2"]),
             trailingGreaseExt(gExt2),
         ]
 
@@ -1202,6 +886,17 @@ package nonisolated struct TLSClientHelloBuilder {
             extensions: extsData,
             applyBoringPadding: false
         )
+    }
+
+    package static func replaceSessionID(in clientHello: inout Data, with sessionID: Data) -> Bool {
+        let lengthOffset = clientHello.startIndex + 4 + 2 + 32
+        guard clientHello.count > lengthOffset,
+              Int(clientHello[lengthOffset]) == sessionID.count,
+              clientHello.count >= lengthOffset + 1 + sessionID.count else {
+            return false
+        }
+        clientHello.replaceSubrange((lengthOffset + 1)..<(lengthOffset + 1 + sessionID.count), with: sessionID)
+        return true
     }
 
     package static func wrapInTLSRecord(clientHello: Data) -> Data {

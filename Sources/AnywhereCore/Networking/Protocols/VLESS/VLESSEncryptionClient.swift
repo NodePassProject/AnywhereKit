@@ -8,6 +8,7 @@
 import Foundation
 import CryptoKit
 import Synchronization
+import AnywhereBase
 import BLAKE
 
 // MARK: - Wire constants
@@ -912,7 +913,7 @@ package nonisolated final class VLESSEncryptedConnection: ProxyConnection {
     }
 
     package func cancel() {
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         inner.cancel()
     }
 }

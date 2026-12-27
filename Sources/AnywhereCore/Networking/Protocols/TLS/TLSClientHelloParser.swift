@@ -26,11 +26,11 @@ package nonisolated struct TLSClientHelloParsed {
 
 package nonisolated enum TLSClientHelloParser {
     package static func parse(_ record: Data) throws -> TLSClientHelloParsed {
-        guard record.count >= 5 else { throw AnywhereError.tls(.clientHello(.truncated)) }
-        guard record[record.startIndex] == TLSContentType.handshake else { throw AnywhereError.tls(.clientHello(.notHandshake)) }
+        guard record.count >= 5 else { throw TLSError.clientHello(.truncated) }
+        guard record[record.startIndex] == TLSContentType.handshake else { throw TLSError.clientHello(.notHandshake) }
 
         let recordLen = (Int(record[record.startIndex + 3]) << 8) | Int(record[record.startIndex + 4])
-        guard record.count >= 5 + recordLen else { throw AnywhereError.tls(.clientHello(.lengthMismatch)) }
+        guard record.count >= 5 + recordLen else { throw TLSError.clientHello(.lengthMismatch) }
         let body = record.subdata(in: (record.startIndex + 5)..<(record.startIndex + 5 + recordLen))
 
         return try parseHandshakeBody(body)
@@ -38,10 +38,10 @@ package nonisolated enum TLSClientHelloParser {
 
     package static func parseHandshakeBody(_ body: Data) throws -> TLSClientHelloParsed {
         var current = Cursor(body)
-        guard let msgType = current.readU8() else { throw AnywhereError.tls(.clientHello(.truncated)) }
-        guard msgType == TLSHandshakeType.clientHello else { throw AnywhereError.tls(.clientHello(.notClientHello)) }
+        guard let msgType = current.readU8() else { throw TLSError.clientHello(.truncated) }
+        guard msgType == TLSHandshakeType.clientHello else { throw TLSError.clientHello(.notClientHello) }
         guard let bodyLen = current.readU24(), let chBody = current.readBytes(bodyLen) else {
-            throw AnywhereError.tls(.clientHello(.truncated))
+            throw TLSError.clientHello(.truncated)
         }
 
         let handshakeMessage = body.subdata(in: body.startIndex..<(body.startIndex + 4 + bodyLen))
@@ -49,17 +49,35 @@ package nonisolated enum TLSClientHelloParser {
         return try parseClientHello(chBody, handshakeMessage: handshakeMessage)
     }
 
+    package static func offeredCipherSuites(in message: Data) -> Set<UInt16>? {
+        var reader = TLSByteReader(message)
+        guard reader.readUInt8() == TLSHandshakeType.clientHello,
+              reader.readUInt24() != nil,
+              reader.skip(2 + 32),
+              reader.readUInt8LengthPrefixed() != nil,
+              let encoded = reader.readUInt16LengthPrefixed(),
+              encoded.count % 2 == 0 else {
+            return nil
+        }
+        var suites = Set<UInt16>()
+        var suiteReader = TLSByteReader(encoded)
+        while let suite = suiteReader.readUInt16() {
+            suites.insert(suite)
+        }
+        return suites
+    }
+
     // MARK: - Internals
 
     private static func parseClientHello(_ body: Data, handshakeMessage: Data) throws -> TLSClientHelloParsed {
         var current = Cursor(body)
-        guard let legacyVersion = current.readU16() else { throw AnywhereError.tls(.clientHello(.truncated)) }
-        guard let random = current.readBytes(32) else { throw AnywhereError.tls(.clientHello(.truncated)) }
+        guard let legacyVersion = current.readU16() else { throw TLSError.clientHello(.truncated) }
+        guard let random = current.readBytes(32) else { throw TLSError.clientHello(.truncated) }
         guard let sessionIDLength = current.readU8(), sessionIDLength <= 32, let sessionID = current.readBytes(Int(sessionIDLength)) else {
-            throw AnywhereError.tls(.clientHello(.truncated))
+            throw TLSError.clientHello(.truncated)
         }
         guard let cipherSuitesLength = current.readU16(), let cipherSuitesData = current.readBytes(cipherSuitesLength) else {
-            throw AnywhereError.tls(.clientHello(.truncated))
+            throw TLSError.clientHello(.truncated)
         }
         var cipherSuites: [UInt16] = []
         cipherSuites.reserveCapacity(cipherSuitesLength / 2)
@@ -67,7 +85,7 @@ package nonisolated enum TLSClientHelloParser {
         while let cipherSuite = cipherSuiteCursor.readU16() { cipherSuites.append(UInt16(cipherSuite)) }
 
         guard let compressionMethodsLength = current.readU8(), let compressionMethodsData = current.readBytes(Int(compressionMethodsLength)) else {
-            throw AnywhereError.tls(.clientHello(.truncated))
+            throw TLSError.clientHello(.truncated)
         }
         var compressionMethods: [UInt8] = []
         compressionMethods.reserveCapacity(Int(compressionMethodsLength))
@@ -75,7 +93,7 @@ package nonisolated enum TLSClientHelloParser {
         while let m = compressionMethodCursor.readU8() { compressionMethods.append(m) }
 
         guard let extLen = current.readU16(), let extensions = current.readBytes(extLen) else {
-            throw AnywhereError.tls(.clientHello(.truncated))
+            throw TLSError.clientHello(.truncated)
         }
 
         let parsedExtensions = try parseExtensions(extensions)
@@ -120,11 +138,11 @@ package nonisolated enum TLSClientHelloParser {
             guard let extType = current.readU16(),
                   let extLen = current.readU16(),
                   let extData = current.readBytes(extLen) else {
-                throw AnywhereError.tls(.clientHello(.truncated))
+                throw TLSError.clientHello(.truncated)
             }
             let (inserted, _) = observedExtensionTypes.insert(UInt16(extType))
             if !inserted {
-                throw AnywhereError.tls(.clientHello(.malformed(detail: "duplicate ClientHello extension \(extType)")))
+                throw TLSError.clientHello(.malformed(detail: "duplicate ClientHello extension \(extType)"))
             }
             switch UInt16(extType) {
             case TLSExtensionType.serverName:

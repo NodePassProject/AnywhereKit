@@ -23,9 +23,8 @@ extension ConnectionCore {
         try self.applyHandshakeActions(actions, now: now)
     }
 
-    func tlsFailure(_ error: any Error) -> TransportError {
-        let alert = (error as? QUICTLSAlert)?.alert ?? QUICTLSAlert.internalError.alert
-        return TransportError(.cryptoError(alert: alert), reason: String(describing: error), underlying: error)
+    func tlsFailure(_ failure: QUICTLSFailure) -> TransportError {
+        TransportError(.cryptoError(alert: failure.alert.alert), underlying: failure.underlying)
     }
 
     func deliverCryptoData(_ data: Data, level: QUICEncryptionLevel, now: Nanoseconds) throws(TransportError) {

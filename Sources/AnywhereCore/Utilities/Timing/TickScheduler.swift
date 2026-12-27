@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated protocol DeadlineSource: AnyObject, Sendable {
     func nextDeadline() -> Deadline?

@@ -10,6 +10,7 @@ import CryptoKit
 import CommonCrypto
 import Security
 import Synchronization
+import AnywhereBase
 
 // MARK: - Constants
 
@@ -101,7 +102,7 @@ package nonisolated final class Shadowsocks2022Connection: ProxyConnection {
     }
 
     package func cancel() {
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         inner.cancel()
     }
 
