@@ -10,47 +10,73 @@ import Synchronization
 import Testing
 import TestSupport
 
-struct Testbed: Sendable {
-    enum Listener: String, Sendable {
-        case plain, tls12, tls13, retry, classic, fragmented, choppy
-    }
-
-    enum Identity: String, Sendable {
+package struct Testbed: Sendable {
+    package enum Identity: String, CaseIterable, Sendable {
         case p256, rsa
     }
 
-    struct Certificate: Sendable {
-        let serverName: String
-        let der: Data
+    package struct Certificate: Sendable {
+        package let serverName: String
+        package let der: Data
     }
 
-    enum Failure: Error {
+    package enum Failure: Error {
         case notStarted(String)
         case unsupportedManifest(version: Int)
         case missing(String)
     }
 
-    let applicationProtocol: String
-    private let ports: [String: UInt16]
-    private let certificates: [String: Certificate]
+    package struct Service<Dialect: TestbedDialect>: Sendable {
+        package typealias Listener = Dialect.Listener
+        package typealias Command = Dialect.Command
+        package typealias Info = Dialect.Info
 
-    func port(of listener: Listener) throws -> UInt16 {
-        guard let port = ports[listener.rawValue] else {
-            throw Failure.missing("listener \(listener.rawValue)")
+        package let address: String
+        package let applicationProtocol: String
+        package let offered: Vocabulary
+        private let ports: [String: UInt16]
+        private let certificates: [String: Certificate]
+
+        fileprivate init(address: String, manifest: Manifest.Service) {
+            self.address = address
+            applicationProtocol = manifest.protocol
+            ports = manifest.ports
+            certificates = manifest.certificates.mapValues {
+                Certificate(serverName: $0.serverName, der: Data([UInt8](hex: $0.der)))
+            }
+            offered = Vocabulary(
+                listeners: Set(manifest.ports.keys),
+                certificates: Set(manifest.certificates.keys),
+                commands: manifest.commands,
+                info: Set(manifest.info)
+            )
         }
-        return port
+
+        package var disagreements: [String] {
+            Dialect.known.differences(from: offered)
+        }
+
+        package func port(of listener: Listener) throws -> UInt16 {
+            guard let port = ports[listener.rawValue] else {
+                throw Failure.missing("listener \(listener.rawValue)")
+            }
+            return port
+        }
+
+        package func certificate(of identity: Identity) throws -> Certificate {
+            guard let certificate = certificates[identity.rawValue] else {
+                throw Failure.missing("certificate \(identity.rawValue)")
+            }
+            return certificate
+        }
     }
 
-    func certificate(of identity: Identity) throws -> Certificate {
-        guard let certificate = certificates[identity.rawValue] else {
-            throw Failure.missing("certificate \(identity.rawValue)")
-        }
-        return certificate
-    }
+    package let tls: TLS
+    package let quic: QUIC
 
     // MARK: - Pattern
 
-    static func pattern(length: Int, seed: UInt64) -> Data {
+    package static func pattern(length: Int, seed: UInt64) -> Data {
         var generator = SeededRandom(seed: seed)
         var data = Data(capacity: length)
         for _ in 0..<length {
@@ -72,23 +98,22 @@ struct Testbed: Sendable {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .deletingLastPathComponent()
             .appendingPathComponent("anywhere-testbed/target/release/anywhere-testbed")
     }()
 
-    static let isAvailable: Bool = {
+    package static let isAvailable: Bool = {
         ProcessInfo.processInfo.environment[environmentKey] != nil
             || FileManager.default.isExecutableFile(atPath: executable.path)
     }()
 
-    static let unavailableReason: Comment = """
+    package static let unavailableReason: Comment = """
         anywhere-testbed is not built: run "cargo build --release" in a checkout next to this package, \
         or point ANYWHERE_TESTBED at the executable
         """
 
     // MARK: - Launching
 
-    static func shared() throws -> Testbed {
+    package static func shared() throws -> Testbed {
         try launched.get()
     }
 
@@ -125,17 +150,14 @@ struct Testbed: Sendable {
             throw Failure.unsupportedManifest(version: manifest.version)
         }
         return Testbed(
-            applicationProtocol: manifest.tls.protocol,
-            ports: manifest.tls.ports,
-            certificates: manifest.tls.certificates.mapValues {
-                Certificate(serverName: $0.serverName, der: Data([UInt8](hex: $0.der)))
-            }
+            tls: TLS(address: manifest.address, manifest: manifest.tls),
+            quic: QUIC(address: manifest.address, manifest: manifest.quic)
         )
     }
 
     private static let keptOpen = Mutex<Pipe?>(nil)
 
-    private struct Manifest: Decodable {
+    fileprivate struct Manifest: Decodable {
         struct Service: Decodable {
             struct Certificate: Decodable {
                 let serverName: String
@@ -150,9 +172,13 @@ struct Testbed: Sendable {
             let `protocol`: String
             let certificates: [String: Certificate]
             let ports: [String: UInt16]
+            let commands: [String: [String]]
+            let info: [String]
         }
 
         let version: Int
+        let address: String
         let tls: Service
+        let quic: Service
     }
 }

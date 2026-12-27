@@ -9,12 +9,13 @@ import Foundation
 import Security
 import AnywhereBase
 import AnywhereTLS
+import TestbedSupport
 
 // MARK: - Connecting
 
-extension Testbed {
+extension Testbed.TLS {
     func configuration(
-        for identity: Identity = .p256,
+        for identity: Testbed.Identity = .p256,
         fingerprint: TLSFingerprint = .default,
         minVersion: TLSVersion? = nil,
         maxVersion: TLSVersion? = nil,
@@ -48,7 +49,7 @@ extension Testbed {
 
     func connect(
         to listener: Listener,
-        as identity: Identity = .p256,
+        as identity: Testbed.Identity = .p256,
         fingerprint: TLSFingerprint = .default,
         maxVersion: TLSVersion? = nil
     ) async throws -> TLSRecordConnection {
@@ -62,8 +63,8 @@ extension Testbed {
 
 // MARK: - Trust
 
-extension Testbed {
-    func environment(trusting identity: Identity) throws -> TLSEnvironment {
+extension Testbed.TLS {
+    func environment(trusting identity: Testbed.Identity) throws -> TLSEnvironment {
         let anchor = try certificate(of: identity).der
         return .verifying { chain, serverName in
             guard let anchor = SecCertificateCreateWithData(nil, anchor as CFData) else {
@@ -99,40 +100,20 @@ extension TLSEnvironment {
 
 // MARK: - Commands
 
-extension Testbed {
-    struct Info: Decodable {
-        enum Handshake: String, Decodable {
-            case full, retried, resumed
-        }
-
-        let version: String
-        let cipherSuite: UInt16
-        let group: UInt16
-        let serverName: String
-        let applicationProtocol: String?
-        let handshake: Handshake
-
-        enum CodingKeys: String, CodingKey {
-            case version, group, handshake
-            case cipherSuite = "cipher_suite"
-            case serverName = "server_name"
-            case applicationProtocol = "protocol"
-        }
-
-        var tlsVersion: TLSVersion? {
-            switch version {
-            case "1.3": .tls13
-            case "1.2": .tls12
-            default: nil
-            }
+extension Testbed.TLSDialect.Info {
+    var tlsVersion: TLSVersion? {
+        switch version {
+        case "1.3": .tls13
+        case "1.2": .tls12
+        default: nil
         }
     }
 }
 
 extension TLSRecordConnection {
-    func request(_ command: String, body: Data = Data()) async throws -> Data {
+    func request(_ command: Testbed.TLS.Command, body: Data = Data()) async throws -> Data {
         defer { cancel() }
-        try await send(Data("\(command)\n".utf8) + body)
+        try await send(command.line + body)
         var reply = Data()
         while let data = try await receive() {
             reply.append(data)
@@ -148,7 +129,7 @@ extension TLSRecordConnection {
         return received
     }
 
-    func info() async throws -> Testbed.Info {
-        try JSONDecoder().decode(Testbed.Info.self, from: try await request("info"))
+    func info() async throws -> Testbed.TLS.Info {
+        try JSONDecoder().decode(Testbed.TLS.Info.self, from: try await request(.info))
     }
 }

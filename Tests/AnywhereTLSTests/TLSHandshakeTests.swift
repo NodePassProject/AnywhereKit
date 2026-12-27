@@ -8,19 +8,20 @@
 import Foundation
 import Testing
 import TestSupport
+import TestbedSupport
 import AnywhereTLS
 
 @Suite(.tags(.critical), .enabled(if: Testbed.isAvailable, Testbed.unavailableReason), .timeLimit(.minutes(1)))
 struct TLSHandshakeTests {
-    private let testbed: Testbed
+    private let testbed: Testbed.TLS
 
     init() throws {
-        testbed = try Testbed.shared()
+        testbed = try Testbed.shared().tls
     }
 
     private func expectAgreement(
         between connection: TLSRecordConnection,
-        and info: Testbed.Info,
+        and info: Testbed.TLS.Info,
         on identity: Testbed.Identity = .p256,
         sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
@@ -74,8 +75,8 @@ struct TLSHandshakeTests {
         try expectAgreement(between: connection, and: info)
     }
 
-    @Test(arguments: [Testbed.Listener.tls13, .tls12])
-    func rsaCertificateIsAccepted(listener: Testbed.Listener) async throws {
+    @Test(arguments: [Testbed.TLSListener.tls13, .tls12])
+    func rsaCertificateIsAccepted(listener: Testbed.TLSListener) async throws {
         let connection = try await testbed.connect(to: listener, as: .rsa)
         let info = try await connection.info()
 
@@ -84,8 +85,8 @@ struct TLSHandshakeTests {
 
     // MARK: - Authentication
 
-    @Test(arguments: [Testbed.Listener.tls13, .tls12])
-    func rejectedCertificateFailsTheHandshake(listener: Testbed.Listener) async throws {
+    @Test(arguments: [Testbed.TLSListener.tls13, .tls12])
+    func rejectedCertificateFailsTheHandshake(listener: Testbed.TLSListener) async throws {
         let reason = "rejected by the test"
         let environment = TLSEnvironment.verifying { _, _ in .rejected(reason: reason) }
 

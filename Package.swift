@@ -77,6 +77,12 @@ let package = Package(
 
         .target(name: "TestSupport", path: "Tests/TestSupport"),
         .target(
+            name: "TestbedSupport",
+            dependencies: ["TestSupport"],
+            path: "Tests/TestbedSupport",
+            swiftSettings: testSettings
+        ),
+        .target(
             name: "SandboxSupport",
             dependencies: ["AnywhereCore"],
             path: "Tests/SandboxSupport",
@@ -94,7 +100,12 @@ let package = Package(
         ),
         .testTarget(
             name: "AnywhereTLSTests",
-            dependencies: ["AnywhereTLS", "AnywhereBase", "TestSupport"],
+            dependencies: ["AnywhereTLS", "AnywhereBase", "TestSupport", "TestbedSupport"],
+            swiftSettings: testSettings
+        ),
+        .testTarget(
+            name: "AnywhereQUICTests",
+            dependencies: ["AnywhereCore", "TestSupport", "SandboxSupport", "TestbedSupport"],
             swiftSettings: testSettings
         ),
         .testTarget(

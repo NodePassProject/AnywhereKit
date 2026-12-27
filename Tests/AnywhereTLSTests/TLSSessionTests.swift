@@ -8,14 +8,15 @@
 import Foundation
 import Testing
 import TestSupport
+import TestbedSupport
 import AnywhereTLS
 
 @Suite(.tags(.important), .enabled(if: Testbed.isAvailable, Testbed.unavailableReason), .timeLimit(.minutes(1)))
 struct TLSSessionTests {
-    private let testbed: Testbed
+    private let testbed: Testbed.TLS
 
     init() throws {
-        testbed = try Testbed.shared()
+        testbed = try Testbed.shared().tls
     }
 
     // MARK: - Refusals
@@ -48,7 +49,7 @@ struct TLSSessionTests {
         let connection = try await testbed.connect(to: .tls13)
         defer { connection.cancel() }
 
-        try await connection.send(Data("rekey\n".utf8) + first)
+        try await connection.send(Testbed.TLS.Command.rekey.line + first)
         #expect(try await connection.receive(count: first.count) == first)
 
         try await connection.send(second)
