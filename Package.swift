@@ -93,6 +93,11 @@ let package = Package(
             swiftSettings: testSettings
         ),
         .testTarget(
+            name: "AnywhereTLSTests",
+            dependencies: ["AnywhereTLS", "AnywhereBase", "TestSupport"],
+            swiftSettings: testSettings
+        ),
+        .testTarget(
             name: "AnywhereEngineTests",
             dependencies: ["AnywhereEngine", "AnywhereData", "AnywhereCore", "TestSupport", "SandboxSupport"],
             swiftSettings: testSettings

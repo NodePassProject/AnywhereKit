@@ -34,23 +34,44 @@ The iOS/iPadOS/tvOS project and the macOS project both depend on this package by
 
 ## Tests
 
-`swift test` runs every suite on macOS. Nothing needs a server, the network, or the App Group.
+`swift test` runs every suite on macOS. Nothing needs the network or the App Group. The suites of
+`AnywhereTLSTests` need the `anywhere-testbed` executable and are skipped, with the reason, when it
+is not found.
 
 Each suite carries one tag that says how much a failure matters:
 
 | Tag | A failure means | Suites |
 | --- | --- | --- |
-| `critical` | traffic stops or takes the wrong route | `TCPConversationTests`, `PacketIntakeTests`, `RouteMatcherTests`, `RoutingTests`, `SyntheticAddressPoolTests`, `DNSMessageTests`, `DNSPacketTests` |
-| `important` | the user's configuration is lost or misread, or one feature stops working | `LegacySettingsMigrationTests`, `RuleSetParserTests` |
+| `critical` | traffic stops or takes the wrong route | `TCPConversationTests`, `PacketIntakeTests`, `RouteMatcherTests`, `RoutingTests`, `SyntheticAddressPoolTests`, `DNSMessageTests`, `DNSPacketTests`, `TLSHandshakeTests`, `TLSStreamTests` |
+| `important` | the user's configuration is lost or misread, or one feature stops working | `LegacySettingsMigrationTests`, `RuleSetParserTests`, `TLSSessionTests` |
 | `supporting` | a self-contained building block is wrong | `BLAKETests`, `YAMLTests` |
 
 The tests check behavior against something independent of the code under test: a scripted TCP peer
-with its own packet codec and checksum, a linear-scan route matcher, published hash vectors, and
-the reader on the other side of each payload the app writes for the tunnel.
+with its own packet codec and checksum, a linear-scan route matcher, the system's X.509 verifier,
+published hash vectors, the reader on the other side of each payload the app writes for the
+tunnel, and a rustls server.
 
-Not covered: the proxy protocols and everything under `Networking/Protocols`, `AnywhereQUIC`,
+### TLS
+
+`AnywhereTLSTests` drives `TLSClient` and `TLSRecordConnection` over a loopback socket against the
+TLS service of anywhere-testbed, with a `TLSEnvironment` that verifies the chain through the system
+against the testbed's certificate. The tests look for the executable at the path in
+`ANYWHERE_TESTBED`, then at `../anywhere-testbed/target/release/anywhere-testbed`; build it with
+`cargo build --release` in that checkout. They start it once per run and it exits with them.
+
+| Suite | Checks |
+| --- | --- |
+| `TLSHandshakeTests` | every fingerprint on TLS 1.3 and 1.2, HelloRetryRequest, a server without hybrid key exchange that prefers AES-256-GCM-SHA384, an RSA certificate, and that a rejected certificate fails the handshake; the client and the server must report the same session |
+| `TLSStreamTests` | a megabyte in each direction against the testbed's pattern and digest, records and segments split at arbitrary points, and that a corrupted record is an error |
+| `TLSSessionTests` | a server below the minimum version, the server's alert on a refusal, a key update, and cancelling a handshake that gets no answer |
+
+Not covered: the proxy protocols and everything else under `Networking/Protocols`, `AnywhereQUIC`,
 subscription and proxy parsing, the sync store and what it merges between devices, CloudKit, the
-MITM payload and its certificates, the sniffer, the packet tunnel provider, and the view models.
+MITM payload and its certificates, the sniffer, the certificate policy, the packet tunnel provider,
+and the view models. In
+`AnywhereTLS`: REALITY and `TLSClientCustomization`, Encrypted Client Hello, `TLSServer`, how closely
+a fingerprint matches its browser, a server that signs with a key other than its certificate's, and
+a connection closed without `close_notify`.
 
 A suite that reads `AWCore` calls `Sandbox.install()` first, which bootstraps it with a property
 list and a data directory in the temporary directory. `MITMRewritePolicy.load(ruleSets:)` and
