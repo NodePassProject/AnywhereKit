@@ -37,6 +37,7 @@ package nonisolated struct TLSClientCustomization: Sendable {
 package actor TLSClient {
     package let configuration: TLSConfiguration
     package let customization: TLSClientCustomization?
+    package let environment: TLSEnvironment
 
     // MARK: Lifecycle
 
@@ -156,42 +157,19 @@ package actor TLSClient {
 
     // MARK: Initialization
 
-    package init(configuration: TLSConfiguration, customization: TLSClientCustomization? = nil) {
+    package init(configuration: TLSConfiguration, customization: TLSClientCustomization?, environment: TLSEnvironment) {
         self.configuration = configuration
         self.customization = customization
+        self.environment = environment
     }
 
     // MARK: - Public API
-
-    private static let handshakeDeadline: Duration = .seconds(30)
 
     private static let failureAlertDeadline: Duration = .seconds(1)
     
     package static let maxHandshakeBufferSize = 1 << 18
     
     private static let tls12DowngradeSentinel = Data([0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x01])
-
-    private func withHandshakeDeadline(
-        endpoint: String? = nil,
-        _ handshake: @escaping @Sendable () async throws -> TLSRecordConnection
-    ) async throws -> TLSRecordConnection {
-        do {
-            return try await withDialDeadline(Self.handshakeDeadline, onExpiry: {
-                self.cancel()
-            }, error: {
-                TLSError.timedOut
-            }, discardingLateResult: { record in
-                record.cancel()
-            }, operation: handshake)
-        } catch {
-            await sendFailureAlert(for: error)
-            releaseOnFailure()
-            if let customization {
-                throw customization.describeFailure(error, endpoint)
-            }
-            throw error.traced(.tls, "handshake", subject: endpoint)
-        }
-    }
 
     private func sendFailureAlert(for error: any Error) async {
         guard let alert = (error as? TLSError)?.alert,
@@ -223,67 +201,37 @@ package actor TLSClient {
 
     package static let changeCipherSpecRecord = Data([TLSContentType.changeCipherSpec, 0x03, 0x03, 0x00, 0x01, 0x01])
 
-    package func connect(host: String, port: UInt16, resolution: DialResolution) async throws -> TLSRecordConnection {
+    package func handshake(
+        over transport: any ByteTransport,
+        sendingClientHello send: (@Sendable (Data) async throws -> Void)? = nil
+    ) async throws -> TLSRecordConnection {
         try claimConnect()
-        return try await withHandshakeDeadline(endpoint: "\(host):\(port)") {
-            try await self.performConnect(host: host, port: port, resolution: resolution)
+        do {
+            try await prepareECH()
+
+            let privateKey = Curve25519.KeyAgreement.PrivateKey()
+            ephemeralPrivateKey = privateKey
+            adoptTransport(transport)
+
+            let offer = try makeOffer(privateKey: privateKey)
+            self.offer = offer
+
+            let clientHello = TLSClientHelloBuilder.wrapInTLSRecord(clientHello: offer.clientHello)
+            if let send {
+                try await send(clientHello)
+            } else {
+                guard let connection else {
+                    throw TLSError.cancelled
+                }
+                try await connection.send(clientHello)
+            }
+
+            return try await receiveServerResponse()
+        } catch {
+            await sendFailureAlert(for: error)
+            releaseOnFailure()
+            throw error
         }
-    }
-
-    private func performConnect(host: String, port: UInt16, resolution: DialResolution) async throws -> TLSRecordConnection {
-        try await prepareECH()
-
-        ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
-        guard let privateKey = ephemeralPrivateKey else {
-            throw TLSError.internalFailure(reason: "ephemeral key unavailable")
-        }
-
-        let offer = try makeOffer(privateKey: privateKey)
-        self.offer = offer
-
-        let transport = TCPTransport(host: host, port: port, resolution: resolution)
-        adoptTransport(transport)
-        try await transport.connect(initialData: TLSClientHelloBuilder.wrapInTLSRecord(clientHello: offer.clientHello))
-
-        return try await receiveServerResponse()
-    }
-
-    package func connect(overTunnel tunnel: ProxyConnection) async throws -> TLSRecordConnection {
-        try claimConnect()
-        return try await withHandshakeDeadline {
-            try await self.performConnect(overTunnel: tunnel)
-        }
-    }
-
-    package func connect(transport: any ByteTransport) async throws -> TLSRecordConnection {
-        try claimConnect()
-        return try await withHandshakeDeadline {
-            try await self.performConnect(transport: transport)
-        }
-    }
-
-    private func performConnect(overTunnel tunnel: ProxyConnection) async throws -> TLSRecordConnection {
-        try await performConnect(transport: TunneledTransport(tunnel: tunnel))
-    }
-
-    private func performConnect(transport: any ByteTransport) async throws -> TLSRecordConnection {
-        try await prepareECH()
-
-        ephemeralPrivateKey = Curve25519.KeyAgreement.PrivateKey()
-        guard let privateKey = ephemeralPrivateKey else {
-            throw TLSError.internalFailure(reason: "ephemeral key unavailable")
-        }
-        adoptTransport(transport)
-
-        let offer = try makeOffer(privateKey: privateKey)
-        self.offer = offer
-
-        guard let connection = self.connection else {
-            throw TLSError.cancelled
-        }
-        try await connection.send(TLSClientHelloBuilder.wrapInTLSRecord(clientHello: offer.clientHello))
-
-        return try await receiveServerResponse()
     }
 
     package nonisolated func cancel() {
@@ -312,7 +260,7 @@ package actor TLSClient {
     private func prepareECH() async throws {
         guard configuration.echIsOpportunistic else { return }
         let serverName = configuration.serverName
-        let config: Data? = await ECHResolver.shared.resolveConfigList(for: serverName)
+        let config = await environment.resolveECHConfigList(serverName)
         guard let config else {
             throw TLSError.ech(.noConfigDiscovered)
         }
@@ -549,7 +497,7 @@ package actor TLSClient {
     }
 
     package func validate(chain: [SecCertificate], serverName: String) async throws {
-        switch await CertificatePolicy.verify(chain: chain, serverName: serverName) {
+        switch await environment.verifyCertificateChain(chain, serverName) {
         case .trusted:
             return
         case .rejected(let reason):
