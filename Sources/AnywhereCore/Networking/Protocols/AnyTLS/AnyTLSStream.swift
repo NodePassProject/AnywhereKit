@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 
 package actor AnyTLSStream {
     package static let downlinkHighWaterMark = 64 * 1024

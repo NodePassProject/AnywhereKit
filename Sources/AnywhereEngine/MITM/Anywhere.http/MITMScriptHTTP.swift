@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereTLS
 import AnywhereCore
 
 package nonisolated final class MITMScriptHTTPClient: Sendable {

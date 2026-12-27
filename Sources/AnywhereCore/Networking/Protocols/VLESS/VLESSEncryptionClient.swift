@@ -9,6 +9,7 @@ import Foundation
 import CryptoKit
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 import BLAKE
 
 // MARK: - Wire constants

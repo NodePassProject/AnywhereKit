@@ -22,6 +22,7 @@ let package = Package(
         .library(name: "AnywhereCore", targets: ["AnywhereCore"]),
         .library(name: "AnywhereEngine", targets: ["AnywhereEngine"]),
         .library(name: "AnywhereData", targets: ["AnywhereData"]),
+        .library(name: "AnywhereTLS", targets: ["AnywhereTLS"]),
     ],
     dependencies: [
         .package(url: "https://github.com/hiDandelion/AnywhereRules.git", .upToNextMinor(from: "1.0.0")),
@@ -31,6 +32,7 @@ let package = Package(
             name: "AnywhereCore",
             dependencies: [
                 "AnywhereBase",
+                "AnywhereTLS",
                 "AnywhereQUIC",
                 "BLAKE",
             ],
@@ -41,6 +43,7 @@ let package = Package(
             name: "AnywhereEngine",
             dependencies: [
                 "AnywhereBase",
+                "AnywhereTLS",
                 "AnywhereCore",
                 "AnywhereIP",
                 "AnywhereQUIC",
@@ -50,6 +53,7 @@ let package = Package(
         .target(
             name: "AnywhereData",
             dependencies: [
+                "AnywhereTLS",
                 "AnywhereCore",
                 .product(name: "AnywhereRules", package: "AnywhereRules"),
                 "YAML",
@@ -59,6 +63,11 @@ let package = Package(
         ),
         .target(
             name: "AnywhereBase",
+            swiftSettings: sharedSettings + [.defaultIsolation(nil)]
+        ),
+        .target(
+            name: "AnywhereTLS",
+            dependencies: ["AnywhereBase"],
             swiftSettings: sharedSettings + [.defaultIsolation(nil)]
         ),
         .target(name: "AnywhereIP"),

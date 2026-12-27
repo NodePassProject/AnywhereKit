@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 
 package actor NowhereTCPConnection: ProxyConnection {
     private enum Phase: PhaseTransitionable {

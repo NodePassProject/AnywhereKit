@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 package nonisolated struct RFCConfiguration: Hashable, Sendable {
     package let username: String?

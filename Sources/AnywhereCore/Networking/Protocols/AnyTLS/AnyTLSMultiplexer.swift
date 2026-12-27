@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 
 nonisolated private let logger = AnywhereLogger(category: "AnyTLSMultiplexer")
 

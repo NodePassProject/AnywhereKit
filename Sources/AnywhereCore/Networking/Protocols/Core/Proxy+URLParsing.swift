@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 nonisolated extension Proxy {
     package static let parsableURLPrefixes = ["nowhere://", "vless://", "hysteria2://", "hy2://", "trojan://", "anytls://", "ss://", "socks5://", "socks://", "sudoku://", "rfc://", "direct://"]

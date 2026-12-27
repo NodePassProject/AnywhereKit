@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 import AnywhereCore
 
 nonisolated private let logger = AnywhereLogger(category: "MITMSession")

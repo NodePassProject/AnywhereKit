@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 
 package nonisolated final class ConnectionMetrics: Sendable {
     package static let shared = ConnectionMetrics()

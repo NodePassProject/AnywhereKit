@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 package nonisolated enum XHTTPMode: String, Codable, CaseIterable, Hashable {
     case auto

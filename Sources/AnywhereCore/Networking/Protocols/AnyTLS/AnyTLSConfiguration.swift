@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 package nonisolated struct AnyTLSConfiguration: Hashable, Sendable {
     package static let defaultIdleCheckInterval = 30

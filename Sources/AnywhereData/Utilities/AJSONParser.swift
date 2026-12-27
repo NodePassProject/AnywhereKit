@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 import AnywhereCore
 
 package nonisolated enum AJSONParser {

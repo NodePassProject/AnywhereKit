@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereTLS
 
 package nonisolated final class RFCMultiplexerRegistry: Sendable {
     package nonisolated static let shared = RFCMultiplexerRegistry()

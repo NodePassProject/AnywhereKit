@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 
 package nonisolated final class RFCHTTP2Multiplexer: Multiplexer, Sendable {
 

@@ -7,6 +7,7 @@
 
 #if DEBUG
 
+import AnywhereTLS
 import AnywhereCore
 import Foundation
 

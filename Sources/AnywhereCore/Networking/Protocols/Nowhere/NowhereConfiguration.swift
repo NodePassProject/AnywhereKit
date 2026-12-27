@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereTLS
 
 package nonisolated enum NowhereNetwork: String, Codable, CaseIterable, Sendable {
     case tcp

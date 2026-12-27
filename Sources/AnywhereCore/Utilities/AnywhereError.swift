@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 package nonisolated enum AnywhereError: Error {
     case certificate(Certificate)

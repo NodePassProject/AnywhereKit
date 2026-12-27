@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 nonisolated extension TLSEnvironment {
     package static let anywhere = TLSEnvironment(

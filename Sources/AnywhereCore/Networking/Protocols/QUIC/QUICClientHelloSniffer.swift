@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 import AnywhereQUIC
 
 package nonisolated struct QUICClientHelloSniffer {

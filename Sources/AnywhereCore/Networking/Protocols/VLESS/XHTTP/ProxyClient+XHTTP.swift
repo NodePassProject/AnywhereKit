@@ -7,6 +7,7 @@
 
 import Foundation
 import AnywhereBase
+import AnywhereTLS
 
 nonisolated extension ProxyClient {
     fileprivate static let sharedH2BringUpTimeout: TimeInterval = 30
