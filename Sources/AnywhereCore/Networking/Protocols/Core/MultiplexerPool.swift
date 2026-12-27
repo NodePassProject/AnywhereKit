@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereRuntime
 
 // MARK: - MultiplexerPolicy
 

@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import dnssd
+import AnywhereRuntime
 
 package nonisolated final class DNSSyscallConcurrencyBridge: Sendable {
     private static let maxConcurrentCalls = 16

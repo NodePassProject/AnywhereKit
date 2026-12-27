@@ -7,6 +7,7 @@
 
 #if os(macOS)
 import Foundation
+import AnywhereRuntime
 
 package nonisolated enum WiFiNetworkRequest {
     private final class Subscription: Sendable {

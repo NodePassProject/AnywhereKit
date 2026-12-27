@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereRuntime
 
 package nonisolated final class NowhereQueuedDatagram: Sendable {
     package let payload: Data

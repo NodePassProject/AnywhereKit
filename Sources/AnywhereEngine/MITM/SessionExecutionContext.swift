@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereRuntime
 import AnywhereCore
 
 package nonisolated final class SessionExecutionContext: Sendable {

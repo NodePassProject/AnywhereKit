@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereRuntime
 
 package nonisolated final class AnyTLSMultiplexerPool: TransportPool {
 

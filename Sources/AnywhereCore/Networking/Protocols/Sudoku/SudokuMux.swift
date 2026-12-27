@@ -9,6 +9,7 @@ import Foundation
 import Darwin
 import Synchronization
 import AnywhereBase
+import AnywhereRuntime
 
 nonisolated private let sudokuLogger = AnywhereLogger(category: "SudokuProxyConnection")
 nonisolated private let sudokuMuxMaxQueueBytes = 4 * 1024 * 1024

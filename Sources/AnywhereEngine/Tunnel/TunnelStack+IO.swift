@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 @preconcurrency import NetworkExtension
+import AnywhereRuntime
 import AnywhereIP
 import AnywhereCore
 

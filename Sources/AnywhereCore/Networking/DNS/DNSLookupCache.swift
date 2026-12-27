@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereRuntime
 
 package nonisolated final class DNSLookupCache<Key: Hashable & Sendable, Value: Sendable>: Sendable {
     package typealias Lookup = @Sendable () async -> (value: Value, ttl: TimeInterval)?

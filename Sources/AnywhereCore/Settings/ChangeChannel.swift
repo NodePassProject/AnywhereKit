@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereRuntime
 
 /// Carries `AWCore.Change` from the code that writes settings to the code that reacts.
 package protocol ChangeChannel: Sendable {

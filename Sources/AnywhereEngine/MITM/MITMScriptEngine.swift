@@ -10,6 +10,7 @@ import JavaScriptCore
 import CryptoKit
 import Security
 import Synchronization
+import AnywhereRuntime
 import AnywhereCore
 
 nonisolated private let logger = AnywhereLogger(category: "MITMScriptEngine")

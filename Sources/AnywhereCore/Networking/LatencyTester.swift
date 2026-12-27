@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereRuntime
 import AnywhereTLS
 
 nonisolated private let logger = AnywhereLogger(category: "LatencyTester")

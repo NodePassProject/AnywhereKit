@@ -8,6 +8,7 @@
 import Foundation
 import CryptoKit
 import Synchronization
+import AnywhereRuntime
 import AnywhereCore
 
 package nonisolated final class MITMLeafCertificateCache: Sendable {

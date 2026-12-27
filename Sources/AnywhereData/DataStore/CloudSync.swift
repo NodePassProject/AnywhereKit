@@ -7,6 +7,7 @@
 
 import Foundation
 import CloudKit
+import AnywhereRuntime
 import AnywhereCore
 
 nonisolated private let logger = AnywhereLogger(category: "CloudSync")

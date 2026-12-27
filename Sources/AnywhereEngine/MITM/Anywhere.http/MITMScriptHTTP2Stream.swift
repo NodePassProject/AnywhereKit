@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereRuntime
 import AnywhereCore
 
 package nonisolated final class MITMScriptHTTP2Stream: Sendable {

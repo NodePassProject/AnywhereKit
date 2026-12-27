@@ -8,6 +8,7 @@
 import Foundation
 import Security
 import Synchronization
+import AnywhereRuntime
 import BLAKE
 
 // MARK: - Salamander

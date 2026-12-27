@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereRuntime
 
 package actor VLESSVisionUDPStream {
     package nonisolated let sessionID: UInt16

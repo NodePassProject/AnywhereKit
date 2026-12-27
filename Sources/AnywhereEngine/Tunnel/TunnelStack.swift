@@ -9,6 +9,7 @@ import Foundation
 import Synchronization
 import NetworkExtension
 import AnywhereBase
+import AnywhereRuntime
 import AnywhereIP
 import AnywhereCore
 

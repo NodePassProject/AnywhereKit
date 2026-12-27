@@ -7,6 +7,7 @@
 
 import Foundation
 import AnywhereBase
+import AnywhereRuntime
 
 package nonisolated func withDialDeadline<T: Sendable>(
     _ duration: Duration,

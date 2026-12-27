@@ -9,6 +9,7 @@ import Foundation
 import Synchronization
 import Darwin
 import AnywhereBase
+import AnywhereRuntime
 
 package nonisolated struct QUICDatagramEngineSink: Sendable {
     fileprivate weak var carrier: QUICDatagramCarrier?

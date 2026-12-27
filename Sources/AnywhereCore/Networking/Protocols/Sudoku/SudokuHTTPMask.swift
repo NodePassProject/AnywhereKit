@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereRuntime
 
 nonisolated private let sudokuHTTPMaskMaxQueueBytes = 4 * 1024 * 1024
 nonisolated private let sudokuHTTPMaskMaxPollLineBytes = 256 * 1024

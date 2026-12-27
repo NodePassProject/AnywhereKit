@@ -7,6 +7,7 @@
 
 import Foundation
 import AnywhereBase
+import AnywhereRuntime
 import AnywhereTLS
 
 extension TLSClient {

@@ -32,6 +32,7 @@ let package = Package(
             name: "AnywhereCore",
             dependencies: [
                 "AnywhereBase",
+                "AnywhereRuntime",
                 "AnywhereTLS",
                 "AnywhereQUIC",
                 "BLAKE",
@@ -43,6 +44,7 @@ let package = Package(
             name: "AnywhereEngine",
             dependencies: [
                 "AnywhereBase",
+                "AnywhereRuntime",
                 "AnywhereTLS",
                 "AnywhereCore",
                 "AnywhereIP",
@@ -53,6 +55,7 @@ let package = Package(
         .target(
             name: "AnywhereData",
             dependencies: [
+                "AnywhereRuntime",
                 "AnywhereTLS",
                 "AnywhereCore",
                 .product(name: "AnywhereRules", package: "AnywhereRules"),
@@ -63,6 +66,11 @@ let package = Package(
         ),
         .target(
             name: "AnywhereBase",
+            swiftSettings: sharedSettings + [.defaultIsolation(nil)]
+        ),
+        .target(
+            name: "AnywhereRuntime",
+            dependencies: ["AnywhereBase"],
             swiftSettings: sharedSettings + [.defaultIsolation(nil)]
         ),
         .target(

@@ -7,6 +7,7 @@
 
 import Foundation
 import JavaScriptCore
+import AnywhereRuntime
 import AnywhereCore
 
 extension JSVirtualMachine: @unchecked @retroactive Sendable { }

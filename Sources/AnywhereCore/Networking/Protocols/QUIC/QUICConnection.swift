@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereRuntime
 import AnywhereQUIC
 
 package nonisolated final class QUICConnection: Sendable, DeadlineSource {

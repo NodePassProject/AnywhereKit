@@ -19,6 +19,26 @@ package nonisolated enum MonotonicClock {
         (Double(timebase.numer) / Double(timebase.denom)) / 1_000_000_000
     }()
 
+    private struct Scale {
+        let whole: UInt64
+        let fraction: UInt64
+
+        init(_ timebase: mach_timebase_info_data_t) {
+            let numer = UInt64(timebase.numer)
+            let denom = UInt64(timebase.denom)
+            whole = numer / denom
+            let (quotient, remainder) = denom.dividingFullWidth((high: numer % denom, low: 0))
+            fraction = remainder == 0 ? quotient : quotient + 1
+        }
+
+        @inline(__always)
+        func nanoseconds(ticks: UInt64) -> UInt64 {
+            ticks &* whole &+ ticks.multipliedFullWidth(by: fraction).high
+        }
+    }
+
+    private static let scale = Scale(timebase)
+
     package struct Instant: Hashable, Comparable, Sendable {
         package var nanoseconds: UInt64
 
@@ -63,11 +83,7 @@ package nonisolated enum MonotonicClock {
 
     @inline(__always)
     package static var nanoseconds: UInt64 {
-        let ticks = mach_continuous_time()
-        let numer = UInt64(timebase.numer)
-        let denom = UInt64(timebase.denom)
-        if numer == denom { return ticks }
-        return (ticks / denom) * numer + ((ticks % denom) * numer) / denom
+        scale.nanoseconds(ticks: mach_continuous_time())
     }
 
     @inline(__always)

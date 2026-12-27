@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereRuntime
 
 package actor AWNotificationCenter {
 

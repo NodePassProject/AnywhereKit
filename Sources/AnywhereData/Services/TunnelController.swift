@@ -8,6 +8,7 @@
 import Foundation
 import NetworkExtension
 import Observation
+import AnywhereRuntime
 import AnywhereCore
 
 nonisolated private let logger = AnywhereLogger(category: "TunnelController")

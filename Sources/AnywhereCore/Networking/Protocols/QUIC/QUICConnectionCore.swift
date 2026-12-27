@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereRuntime
 import AnywhereQUIC
 
 nonisolated private let logger = AnywhereLogger(category: "QUICConnection")

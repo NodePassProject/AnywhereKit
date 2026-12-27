@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereRuntime
 import AnywhereCore
 
 package nonisolated final class StatsRecorder: Sendable {
