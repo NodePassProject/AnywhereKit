@@ -28,7 +28,7 @@ extension TLSClient {
         let authentication: TLS13ClientHandshake.Authentication
         if let customization {
             authentication = .publicKey(customization.serverPublicKey)
-        } else if configuration.insecureSkipVerify || CertificatePolicy.allowInsecure {
+        } else if configuration.insecureSkipVerify || environment.allowsInsecure() {
             authentication = .unverified
         } else {
             authentication = .certificateChain

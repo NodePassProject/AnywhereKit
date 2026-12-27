@@ -231,7 +231,7 @@ extension TLSClient {
 
         if !isValid {
             let message = error?.takeRetainedValue().localizedDescription ?? "Signature verification failed"
-            if CertificatePolicy.allowInsecure {
+            if environment.allowsInsecure() {
                 return
             }
             throw TLSError.certificateValidationFailed(.signatureInvalid(detail: "ServerKeyExchange signature verification failed (\(message))"))
