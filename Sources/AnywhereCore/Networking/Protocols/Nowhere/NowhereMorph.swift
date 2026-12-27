@@ -10,6 +10,7 @@ import Foundation
 import Security
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 
 package nonisolated enum NowhereMorph {
     package static let nonceSize = 12

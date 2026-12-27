@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereTLS
 
 // MARK: - RFCHTTP11Tunnel
 

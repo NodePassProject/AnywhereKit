@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereTLS
 
 package nonisolated final class AnyTLSUDPConnection: ProxyConnection, UDPFramingCapable {
 

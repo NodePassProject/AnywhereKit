@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 
 package actor NowhereConnection {
     private let session: NowhereSession

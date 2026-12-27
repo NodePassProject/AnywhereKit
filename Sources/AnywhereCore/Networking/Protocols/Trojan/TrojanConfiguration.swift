@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 package nonisolated struct TrojanConfiguration: Hashable, Sendable {
     package let password: String

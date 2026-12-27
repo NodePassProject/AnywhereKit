@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 
 package nonisolated final class SudokuConnectionFactory: Sendable {
     private struct PreparedKey: Hashable {

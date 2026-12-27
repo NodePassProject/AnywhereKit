@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 package nonisolated enum OutboundProtocol: String, Codable, CaseIterable {
     case nowhere

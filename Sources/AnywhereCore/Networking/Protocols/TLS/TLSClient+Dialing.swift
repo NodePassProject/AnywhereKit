@@ -7,6 +7,7 @@
 
 import Foundation
 import AnywhereBase
+import AnywhereTLS
 
 extension TLSClient {
     private static let handshakeDeadline: Duration = .seconds(30)

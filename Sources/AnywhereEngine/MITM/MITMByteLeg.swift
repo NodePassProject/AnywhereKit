@@ -8,6 +8,7 @@
 import Foundation
 import Synchronization
 import AnywhereBase
+import AnywhereTLS
 import AnywhereCore
 
 package nonisolated protocol MITMByteLeg: AnyObject, Sendable {

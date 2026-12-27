@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 package nonisolated struct RealityConfiguration {
     package let serverName: String          // SNI of the website to impersonate

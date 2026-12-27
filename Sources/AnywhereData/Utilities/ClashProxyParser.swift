@@ -7,6 +7,7 @@
 
 import Foundation
 import YAML
+import AnywhereTLS
 import AnywhereCore
 
 package nonisolated enum ClashProxyParser {

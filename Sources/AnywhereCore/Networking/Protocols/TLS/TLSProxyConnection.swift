@@ -7,6 +7,7 @@
 
 import Foundation
 import AnywhereBase
+import AnywhereTLS
 
 package nonisolated final class TLSProxyConnection: ProxyConnection {
     private let tlsConnection: TLSRecordConnection

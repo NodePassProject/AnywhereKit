@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 extension Proxy {
     private var bracketedServerAddress: String {

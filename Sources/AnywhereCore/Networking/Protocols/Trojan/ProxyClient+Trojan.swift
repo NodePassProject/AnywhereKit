@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 extension ProxyClient {
     package func connectWithTrojan(_ request: ProxyRequest) async throws -> ProxyConnection {

@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereTLS
 
 nonisolated extension ProxyRequest {
     package static let vlessMultiplexerCarrier = ProxyRequest(

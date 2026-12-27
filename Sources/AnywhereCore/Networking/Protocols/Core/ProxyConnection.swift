@@ -7,6 +7,7 @@
 
 import Foundation
 import AnywhereBase
+import AnywhereTLS
 
 package nonisolated protocol ProxyConnection: AnyObject, Sendable {
     nonisolated var outerTLSVersion: TLSVersion? { get }
