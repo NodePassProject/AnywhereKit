@@ -32,7 +32,7 @@ package nonisolated struct RealityConfiguration {
         }
 
         guard let publicKey = Data(base64URLEncoded: pbkString), publicKey.count == 32 else {
-            throw AnywhereError.tls(.reality(.invalidPublicKey))
+            throw AnywhereError.reality(.invalidPublicKey)
         }
 
         let sidString = params["sid"] ?? ""
@@ -97,18 +97,11 @@ nonisolated extension RealityConfiguration: Equatable, Hashable {
 package nonisolated enum TLSFingerprint: String, Codable, CaseIterable {
     case chrome155 = "chrome_155"
     case chrome133 = "chrome_133"
-    case chrome120 = "chrome_120"
-    case chrome106 = "chrome_106"
 
     case firefox148 = "firefox_148"
-    case firefox120 = "firefox_120"
 
     case safari26 = "safari_26"
 
-    case edge106 = "edge_106"
-    
-    case plain = "plain"
-    
     package init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = TLSFingerprint(importValue: raw) ?? .default
@@ -118,52 +111,35 @@ package nonisolated enum TLSFingerprint: String, Codable, CaseIterable {
         switch self {
         case .chrome155:  return "Chrome 155"
         case .chrome133:  return "Chrome 133"
-        case .chrome120:  return "Chrome 120"
-        case .chrome106:  return "Chrome 106"
         case .firefox148: return "Firefox 148"
-        case .firefox120: return "Firefox 120"
         case .safari26:   return "Safari 26.3"
-        case .edge106:    return "Edge 106"
-        case .plain:      return "Plain"
         }
     }
-    
+
     package static var `default`: TLSFingerprint { .chrome155 }
+
+    package var sendsP256KeyShare: Bool { self == .firefox148 }
 
     package init(linkValue: String?) {
         guard let linkValue, !linkValue.isEmpty else {
-            self = .plain
+            self = .default
             return
         }
         self = TLSFingerprint(importValue: linkValue) ?? .default
     }
-    
+
     package init?(importValue: String) {
         if let exact = TLSFingerprint(rawValue: importValue) {
             self = exact
             return
         }
         switch importValue.lowercased() {
-        case "chrome":  self = .chrome155
-        case "firefox": self = .firefox148
-        case "safari":  self = .safari26
-        case "edge":    self = .edge106
-        case "plain":   self = .plain
-        default:        return nil
+        case "chrome", "chrome_120", "chrome_106":  self = .chrome155
+        case "firefox", "firefox_120":              self = .firefox148
+        case "safari", "ios":                       self = .safari26
+        case "edge", "edge_106":                    self = .chrome155
+        case "plain":                               self = .default
+        default:                                    return nil
         }
-    }
-    
-    package var withoutPostQuantum: TLSFingerprint {
-        switch self {
-        case .chrome155:  return .chrome120
-        case .chrome133:  return .chrome120
-        case .firefox148: return .firefox120
-        case .safari26:   return .chrome120
-        default:          return self
-        }
-    }
-
-    package var offersPostQuantumKeyShare: Bool {
-        withoutPostQuantum != self
     }
 }

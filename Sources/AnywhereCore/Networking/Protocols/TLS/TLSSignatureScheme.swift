@@ -57,23 +57,23 @@ package nonisolated enum TLS13CertificateVerifier {
         signature: Data?,
         serverCertificates: [SecCertificate],
         keyDerivation: TLS13KeyDerivation?
-    ) -> Error? {
+    ) -> TLSError? {
         guard let keyDerivation else {
-            return AnywhereError.tls(.handshakeFailed(detail: "key schedule unavailable"))
+            return TLSError.internalFailure(reason: "key schedule unavailable")
         }
 
         guard let transcript = transcriptBeforeCertVerify,
               let signature,
               let serverCert = serverCertificates.first else {
-            return AnywhereError.tls(.certificateValidationFailed(detail: "CertificateVerify missing from a full handshake"))
+            return TLSError.certificateValidationFailed(.missing(detail: "CertificateVerify missing from a full handshake"))
         }
 
         guard TLSSignatureScheme.tls13HandshakeSignatureAlgorithms.contains(algorithm) else {
-            return AnywhereError.tls(.certificateValidationFailed(detail: "CertificateVerify algorithm not permitted"))
+            return TLSError.certificateValidationFailed(.algorithmNotPermitted)
         }
 
         guard let serverPublicKey = SecCertificateCopyKey(serverCert) else {
-            return AnywhereError.tls(.certificateValidationFailed(detail: "failed to extract the public key from the certificate"))
+            return TLSError.certificateValidationFailed(.unusableKey)
         }
 
         let content = signedContent(transcriptHash: keyDerivation.transcriptHash(transcript))
@@ -89,7 +89,7 @@ package nonisolated enum TLS13CertificateVerifier {
 
         guard isValid else {
             let message = error?.takeRetainedValue().localizedDescription ?? "Signature verification failed"
-            return AnywhereError.tls(.certificateValidationFailed(detail: "CertificateVerify failed (\(message))"))
+            return TLSError.certificateValidationFailed(.signatureInvalid(detail: "CertificateVerify failed (\(message))"))
         }
 
         return nil
@@ -101,17 +101,17 @@ package nonisolated enum TLS13CertificateVerifier {
         signature: Data?,
         pinnedPublicKey: Data?,
         keyDerivation: TLS13KeyDerivation?
-    ) -> Error? {
+    ) -> TLSError? {
         guard let keyDerivation else {
-            return AnywhereError.tls(.handshakeFailed(detail: "key schedule unavailable"))
+            return TLSError.internalFailure(reason: "key schedule unavailable")
         }
 
         guard let transcript = transcriptBeforeCertVerify, let signature else {
-            return AnywhereError.tls(.handshakeFailed(detail: "CertificateVerify missing from a full handshake"))
+            return TLSError.peerViolation(.unexpectedMessage, reason: "CertificateVerify missing from a full handshake")
         }
 
         guard let pinnedPublicKey else {
-            return AnywhereError.tls(.handshakeFailed(detail: "pinned server key unavailable"))
+            return TLSError.internalFailure(reason: "pinned server key unavailable")
         }
 
         let content = signedContent(transcriptHash: keyDerivation.transcriptHash(transcript))
@@ -120,15 +120,15 @@ package nonisolated enum TLS13CertificateVerifier {
         switch algorithm {
         case TLSSignatureScheme.ed25519:
             guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pinnedPublicKey) else {
-                return AnywhereError.tls(.handshakeFailed(detail: "pinned server key is not an Ed25519 key"))
+                return TLSError.internalFailure(reason: "pinned server key is not an Ed25519 key")
             }
             isValid = key.isValidSignature(signature, for: content)
         default:
-            return AnywhereError.tls(.handshakeFailed(detail: "CertificateVerify algorithm not supported with a pinned key"))
+            return TLSError.peerViolation(.handshakeFailure, reason: "CertificateVerify algorithm not supported with a pinned key")
         }
 
         guard isValid else {
-            return AnywhereError.tls(.handshakeFailed(detail: "CertificateVerify does not match the pinned server key"))
+            return TLSError.peerViolation(.decryptError, reason: "CertificateVerify does not match the pinned server key")
         }
 
         return nil

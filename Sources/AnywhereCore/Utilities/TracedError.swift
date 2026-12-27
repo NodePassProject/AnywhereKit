@@ -38,7 +38,7 @@ package nonisolated struct TracedError: Error {
 
     package var chainDescription: String {
         var parts = frames.reversed().map(\.description)
-        if let root = root as? AnywhereError, root.scope == frames.first?.layer {
+        if let root = AnywhereError.normalized(root), root.scope == frames.first?.layer {
             parts.append(root.conciseDescription)
         } else {
             parts.append(AnywhereError.logDescription(root))

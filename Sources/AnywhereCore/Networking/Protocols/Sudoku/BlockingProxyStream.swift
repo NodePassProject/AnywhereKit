@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated final class BlockingProxyStream: Sendable {
     private let connection: ProxyConnection

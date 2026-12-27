@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated enum H2Framing {
     package typealias Frame = (type: UInt8, flags: UInt8, streamId: UInt32, payload: Data)

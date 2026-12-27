@@ -8,6 +8,7 @@
 import Foundation
 import CryptoKit
 import Security
+import AnywhereBase
 
 nonisolated extension TLSServer {
 
@@ -75,19 +76,19 @@ nonisolated extension TLSServer {
         sni = parsed.serverName
 
         guard parsed.compressionMethods.contains(0) else {
-            sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.handshakeFailure, message: "null compression required")
+            sendAlertAndFail(.handshakeFailure, reason: "null compression required")
             return
         }
 
         guard let suite = preferredCipherSuites12.first(where: { parsed.cipherSuites.contains($0) }) else {
-            sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.handshakeFailure, message: "no shared TLS 1.2 cipher")
+            sendAlertAndFail(.handshakeFailure, reason: "no shared TLS 1.2 cipher")
             return
         }
         chosenCipherSuite = suite
 
         // Absent signature_algorithms extension is allowed; defaults to server preference.
         if !parsed.signatureAlgorithms.isEmpty && !parsed.signatureAlgorithms.contains(TLSSignatureScheme.ecdsa_secp256r1_sha256) {
-            sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.handshakeFailure, message: "ecdsa_secp256r1_sha256 required (TLS 1.2)")
+            sendAlertAndFail(.handshakeFailure, reason: "ecdsa_secp256r1_sha256 required (TLS 1.2)")
             return
         }
 
@@ -101,7 +102,7 @@ nonisolated extension TLSServer {
             : preferredGroups.filter { parsed.supportedGroups.contains($0) }
         guard let namedCurve = candidateGroups.first,
               let serverPriv = TLS12ECDHEKey.generate(namedCurve: namedCurve) else {
-            sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.handshakeFailure, message: "no shared TLS 1.2 ECDHE group")
+            sendAlertAndFail(.handshakeFailure, reason: "no shared TLS 1.2 ECDHE group")
             return
         }
         ephemeralKey12 = serverPriv
@@ -158,85 +159,88 @@ nonisolated extension TLSServer {
     }
 
     package func processClientHandshakeMessages12() throws {
-        while phase == .sentServerHelloDone12, let record = try peekTLSRecord() {
-            let contentType = record[record.startIndex]
-            let payload = record.subdata(in: (record.startIndex + 5)..<record.endIndex)
-            rxBuffer.removeFirst(record.count)
-
-            switch contentType {
-            case TLSContentType.handshake:
+        while phase == .sentServerHelloDone12 {
+            if let message = try handshakeMessages.next() {
                 switch handshake12.flight {
                 case .awaitingClientKeyExchange:
-                    try handleClientKeyExchange12(payload)
+                    try handleClientKeyExchange12(message)
                     TLS12ServerHandshakeState.Flight.transition(&handshake12.flight, to: .awaitingChangeCipherSpec)
                 case .awaitingChangeCipherSpec:
-                    throw AnywhereError.tls(.handshakeFailed(detail: "unexpected handshake record between ClientKeyExchange and ChangeCipherSpec"))
+                    throw TLSError.peerViolation(.unexpectedMessage, reason: "unexpected handshake message between ClientKeyExchange and ChangeCipherSpec")
                 case .awaitingFinished:
-                    try handleClientFinished12(payload)
+                    try handleClientFinished12(message)
                 }
+                continue
+            }
+            guard let record = try records.next() else { return }
+            switch record.contentType {
+            case TLSContentType.handshake:
+                try handshakeMessages.append(try openClientRecord12(record))
             case TLSContentType.changeCipherSpec:
                 switch handshake12.flight {
                 case .awaitingClientKeyExchange:
-                    throw AnywhereError.tls(.handshakeFailed(detail: "ChangeCipherSpec before ClientKeyExchange"))
+                    throw TLSError.peerViolation(.unexpectedMessage, reason: "ChangeCipherSpec before ClientKeyExchange")
                 case .awaitingChangeCipherSpec:
+                    try consumeChangeCipherSpec(record)
+                    guard handshakeMessages.isEmpty else {
+                        throw TLSError.peerViolation(.unexpectedMessage, reason: "handshake message spans the key change")
+                    }
                     TLS12ServerHandshakeState.Flight.transition(&handshake12.flight, to: .awaitingFinished)
                 case .awaitingFinished:
-                    handshake12.ccsBudget -= 1
-                    guard handshake12.ccsBudget > 0 else {
-                        throw AnywhereError.tls(.handshakeFailed(detail: "too many ChangeCipherSpec records"))
-                    }
+                    try consumeChangeCipherSpec(record)
                 }
             case TLSContentType.alert:
-                let level = payload.count > 0 ? payload[payload.startIndex] : 0
-                let description = payload.count > 1 ? payload[payload.startIndex + 1] : 0
-                throw AnywhereError.tls(.alert(level: level, code: description))
+                throw TLSError.receivedAlert(try openClientRecord12(record))
             default:
-                throw AnywhereError.tls(.handshakeFailed(detail: "unexpected content type \(contentType)"))
+                throw TLSError.peerViolation(.unexpectedMessage, reason: "unexpected content type \(record.contentType)")
             }
         }
     }
 
-    private func handleClientKeyExchange12(_ recordBody: Data) throws {
-        guard recordBody.count >= 4 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ClientKeyExchange too short"))
+    private func openClientRecord12(_ record: TLSRecord) throws -> Data {
+        guard handshake12.flight == .awaitingFinished else {
+            return record.payload
         }
-        let msgType = recordBody[recordBody.startIndex]
-        guard msgType == TLSHandshakeType.clientKeyExchange else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "expected ClientKeyExchange, got message type \(msgType)"))
+        guard let keys = handshake12.keys else {
+            throw TLSError.internalFailure(reason: "TLS 1.2 keys unavailable")
         }
-        let length = (Int(recordBody[recordBody.startIndex + 1]) << 16)
-                | (Int(recordBody[recordBody.startIndex + 2]) << 8)
-                | Int(recordBody[recordBody.startIndex + 3])
-        guard recordBody.count >= 4 + length else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ClientKeyExchange truncated"))
-        }
+        let plaintext = try TLS12RecordProtection(
+            cipherSuite: chosenCipherSuite, version: 0x0303,
+            key: keys.clientKey, iv: keys.clientIV, macKey: keys.clientMACKey
+        ).open(record.payload, contentType: record.contentType, sequence: handshake12.clientSequenceNumber)
+        handshake12.clientSequenceNumber += 1
+        return plaintext
+    }
 
-        let body = recordBody.subdata(in: (recordBody.startIndex + 4)..<(recordBody.startIndex + 4 + length))
+    private func handleClientKeyExchange12(_ message: TLSHandshakeMessage) throws {
+        guard message.type == TLSHandshakeType.clientKeyExchange else {
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "expected ClientKeyExchange, got message type \(message.type)")
+        }
+        let body = message.body
         guard body.count >= 1 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ClientKeyExchange is empty"))
+            throw TLSError.peerViolation(.decodeError, reason: "ClientKeyExchange is empty")
         }
         let pubLen = Int(body[body.startIndex])
         guard body.count >= 1 + pubLen else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "ClientKeyExchange public key truncated"))
+            throw TLSError.peerViolation(.decodeError, reason: "ClientKeyExchange public key truncated")
         }
         let clientPubData = body.subdata(in: (body.startIndex + 1)..<(body.startIndex + 1 + pubLen))
 
         guard let serverPriv = ephemeralKey12 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "server ephemeral key unavailable"))
+            throw TLSError.internalFailure(reason: "server ephemeral key unavailable")
         }
         let preMaster: Data
         do {
             preMaster = try serverPriv.sharedSecret(with: clientPubData)
         } catch {
-            throw AnywhereError.tls(.handshakeFailed(detail: "invalid client ECDHE key share"))
+            throw TLSError.peerViolation(.illegalParameter, reason: "invalid client ECDHE key share")
         }
 
-        let clientKeyExchange = recordBody.subdata(in: recordBody.startIndex..<(recordBody.startIndex + 4 + length))
-        handshake12.transcript.append(clientKeyExchange)
+        handshake12.transcript.append(message.raw)
 
         guard let clientRandom = handshake12.clientRandom,
               let serverRandom = handshake12.serverRandom else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "handshake randoms unavailable at ClientKeyExchange"))
+            throw TLSError.internalFailure(reason: "handshake randoms unavailable at ClientKeyExchange")
         }
 
         let useSHA384 = TLSCipherSuite.usesSHA384(chosenCipherSuite)
@@ -272,22 +276,17 @@ nonisolated extension TLSServer {
         )
     }
 
-    private func handleClientFinished12(_ encryptedRecord: Data) throws {
+    private func handleClientFinished12(_ message: TLSHandshakeMessage) throws {
         guard let keys = handshake12.keys, let ms = handshake12.masterSecret else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "TLS 1.2 keys unavailable"))
+            throw TLSError.internalFailure(reason: "TLS 1.2 keys unavailable")
         }
-
-        let plaintext = try decryptTLS12HandshakeRecord(
-            ciphertext: encryptedRecord,
-            contentType: TLSContentType.handshake,
-            seqNum: 0,
-            keys: keys
-        )
-
-        guard plaintext.count >= 16, plaintext[plaintext.startIndex] == TLSHandshakeType.finished else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "expected Finished"))
+        guard message.type == TLSHandshakeType.finished else {
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "expected Finished, got message type \(message.type)")
         }
-        let received = plaintext.subdata(in: (plaintext.startIndex + 4)..<(plaintext.startIndex + 16))
+        guard handshakeMessages.isEmpty else {
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "handshake data follows client Finished")
+        }
+        let received = message.body
 
         let useSHA384 = TLSCipherSuite.usesSHA384(chosenCipherSuite)
         let transcriptHash = TLS12KeyDerivation.transcriptHash(handshake12.transcript, useSHA384: useSHA384)
@@ -298,18 +297,17 @@ nonisolated extension TLSServer {
             useSHA384: useSHA384
         )
         guard expected.count == received.count else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "Finished length mismatch"))
+            throw TLSError.peerViolation(.decodeError, reason: "Finished length mismatch")
         }
         var diff: UInt8 = 0
         for i in 0..<expected.count {
             diff |= expected[expected.startIndex + i] ^ received[received.startIndex + i]
         }
         guard diff == 0 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "client Finished verification failed"))
+            throw TLSError.peerViolation(.decryptError, reason: "client Finished verification failed")
         }
 
-        let clientFinished = plaintext.subdata(in: plaintext.startIndex..<(plaintext.startIndex + 16))
-        handshake12.transcript.append(clientFinished)
+        handshake12.transcript.append(message.raw)
 
         let serverTranscriptHash = TLS12KeyDerivation.transcriptHash(handshake12.transcript, useSHA384: useSHA384)
         let serverVerify = TLS12KeyDerivation.finishedPayload(
@@ -319,16 +317,12 @@ nonisolated extension TLSServer {
             useSHA384: useSHA384
         )
         let finished = TLSServerHelloBuilder.buildFinished12(verifyData: serverVerify)
-        let encryptedFinished = try encryptTLS12HandshakeRecord(
-            plaintext: finished,
-            contentType: TLSContentType.handshake,
-            seqNum: 0,
-            keys: keys
-        )
-
         var output = Data()
         output.append(contentsOf: [TLSContentType.changeCipherSpec, 0x03, 0x03, 0x00, 0x01, 0x01])
-        output.append(encryptedFinished)
+        try TLS12RecordProtection(
+            cipherSuite: chosenCipherSuite, version: 0x0303,
+            key: keys.serverKey, iv: keys.serverIV, macKey: keys.serverMACKey
+        ).seal(finished, contentType: TLSContentType.handshake, sequence: 0, into: &output)
         delegate?.tlsServer(self, didProduceOutput: output)
 
         completeHandshake12(keys: keys)
@@ -344,14 +338,13 @@ nonisolated extension TLSServer {
             serverMACKey: keys.serverMACKey,
             cipherSuite: chosenCipherSuite,
             protocolVersion: 0x0303,
-            initialClientSeqNum: 1,
+            initialClientSeqNum: handshake12.clientSequenceNumber,
             initialServerSeqNum: 1,
             direction: .server
         )
         connection.publishNegotiatedALPN(negotiatedALPN)
 
-        let trailer = rxBuffer
-        rxBuffer = Data()
+        let trailer = records.takeRemainder()
 
         transition(to: .established)
         delegate?.tlsServer(
@@ -361,129 +354,5 @@ nonisolated extension TLSServer {
             alpn: negotiatedALPN,
             clientFinishedHandshakeTrailer: trailer
         )
-    }
-
-    // MARK: - TLS 1.2 Handshake-time Record Crypto
-
-    private func encryptTLS12HandshakeRecord(
-        plaintext: Data,
-        contentType: UInt8,
-        seqNum: UInt64,
-        keys: TLS12HandshakeKeys
-    ) throws -> Data {
-        let version: UInt16 = 0x0303
-        let isChaCha = TLSCipherSuite.isChaCha20(chosenCipherSuite)
-        let symKey = SymmetricKey(data: keys.serverKey)
-
-        let nonce: Data
-        let explicitNonce: Data
-        if isChaCha {
-            var n = keys.serverIV
-            n.withUnsafeMutableBytes { pointer in
-                let p = pointer.bindMemory(to: UInt8.self)
-                let base = p.count - 8
-                for i in 0..<8 { p[base + i] ^= UInt8((seqNum >> ((7 - i) * 8)) & 0xFF) }
-            }
-            nonce = n
-            explicitNonce = Data()
-        } else {
-            var seqBytes = Data(count: 8)
-            for i in 0..<8 { seqBytes[i] = UInt8((seqNum >> ((7 - i) * 8)) & 0xFF) }
-            var n = keys.serverIV
-            n.append(seqBytes)
-            nonce = n
-            explicitNonce = seqBytes
-        }
-
-        var aad = Data(capacity: 13)
-        for i in 0..<8 { aad.append(UInt8((seqNum >> ((7 - i) * 8)) & 0xFF)) }
-        aad.append(contentType)
-        aad.append(UInt8(version >> 8))
-        aad.append(UInt8(version & 0xFF))
-        aad.append(UInt8((plaintext.count >> 8) & 0xFF))
-        aad.append(UInt8(plaintext.count & 0xFF))
-
-        let ct: Data
-        let tag: Data
-        if isChaCha {
-            let nObj = try ChaChaPoly.Nonce(data: nonce)
-            let sealed = try ChaChaPoly.seal(plaintext, using: symKey, nonce: nObj, authenticating: aad)
-            ct = Data(sealed.ciphertext)
-            tag = Data(sealed.tag)
-        } else {
-            let nObj = try AES.GCM.Nonce(data: nonce)
-            let sealed = try AES.GCM.seal(plaintext, using: symKey, nonce: nObj, authenticating: aad)
-            ct = Data(sealed.ciphertext)
-            tag = Data(sealed.tag)
-        }
-
-        let recordPayloadLen = explicitNonce.count + ct.count + tag.count
-        var record = Data(capacity: 5 + recordPayloadLen)
-        record.append(contentType)
-        record.append(UInt8(version >> 8))
-        record.append(UInt8(version & 0xFF))
-        record.append(UInt8((recordPayloadLen >> 8) & 0xFF))
-        record.append(UInt8(recordPayloadLen & 0xFF))
-        record.append(explicitNonce)
-        record.append(ct)
-        record.append(tag)
-        return record
-    }
-
-
-    private func decryptTLS12HandshakeRecord(
-        ciphertext: Data,
-        contentType: UInt8,
-        seqNum: UInt64,
-        keys: TLS12HandshakeKeys
-    ) throws -> Data {
-        let version: UInt16 = 0x0303
-        let isChaCha = TLSCipherSuite.isChaCha20(chosenCipherSuite)
-        let explicitNonceLen = isChaCha ? 0 : 8
-
-        guard ciphertext.count >= explicitNonceLen + 16 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "handshake ciphertext too short"))
-        }
-
-        let explicitNonce = isChaCha ? Data() : Data(ciphertext.prefix(explicitNonceLen))
-        let payload = Data(ciphertext.suffix(from: ciphertext.startIndex + explicitNonceLen))
-
-        let nonce: Data
-        if isChaCha {
-            var n = keys.clientIV
-            n.withUnsafeMutableBytes { pointer in
-                let p = pointer.bindMemory(to: UInt8.self)
-                let base = p.count - 8
-                for i in 0..<8 { p[base + i] ^= UInt8((seqNum >> ((7 - i) * 8)) & 0xFF) }
-            }
-            nonce = n
-        } else {
-            var n = keys.clientIV
-            n.append(explicitNonce)
-            nonce = n
-        }
-
-        let plaintextLen = payload.count - 16
-        var aad = Data(capacity: 13)
-        for i in 0..<8 { aad.append(UInt8((seqNum >> ((7 - i) * 8)) & 0xFF)) }
-        aad.append(contentType)
-        aad.append(UInt8(version >> 8))
-        aad.append(UInt8(version & 0xFF))
-        aad.append(UInt8((plaintextLen >> 8) & 0xFF))
-        aad.append(UInt8(plaintextLen & 0xFF))
-
-        let ct = Data(payload.prefix(payload.count - 16))
-        let tag = Data(payload.suffix(16))
-        let symKey = SymmetricKey(data: keys.clientKey)
-
-        if isChaCha {
-            let nObj = try ChaChaPoly.Nonce(data: nonce)
-            let box = try ChaChaPoly.SealedBox(nonce: nObj, ciphertext: ct, tag: tag)
-            return Data(try ChaChaPoly.open(box, using: symKey, authenticating: aad))
-        } else {
-            let nObj = try AES.GCM.Nonce(data: nonce)
-            let box = try AES.GCM.SealedBox(nonce: nObj, ciphertext: ct, tag: tag)
-            return Data(try AES.GCM.open(box, using: symKey, authenticating: aad))
-        }
     }
 }

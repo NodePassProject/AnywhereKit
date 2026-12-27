@@ -199,6 +199,14 @@ package nonisolated struct TLS13KeyDerivation {
         return (next, key, iv)
     }
 
+    package func trafficKeys(secret: Data) -> (key: Data, iv: Data) {
+        let secretKey = SymmetricKey(data: secret)
+        return (
+            expandLabel(secret: secretKey, label: "key", context: Data(), length: keyLength),
+            expandLabel(secret: secretKey, label: "iv", context: Data(), length: 12)
+        )
+    }
+
     package func finishedPayload(trafficSecret: Data, transcript: Data) -> Data {
         let tsKey = SymmetricKey(data: trafficSecret)
         let finishedKey = expandLabel(secret: tsKey, label: "finished", context: Data(), length: hashLength)

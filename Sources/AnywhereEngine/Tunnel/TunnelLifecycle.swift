@@ -6,6 +6,7 @@
 //
 
 import Synchronization
+import AnywhereBase
 import AnywhereCore
 
 package nonisolated enum TunnelPhase: UInt8, AtomicRepresentable, CustomStringConvertible, PhaseTransitionable {

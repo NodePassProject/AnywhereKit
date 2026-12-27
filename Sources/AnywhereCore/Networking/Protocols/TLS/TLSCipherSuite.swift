@@ -24,10 +24,6 @@ package nonisolated enum TLSCipherSuite {
     package static let TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA: UInt16 = 0xC00A
     package static let TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA: UInt16 = 0xC013
     package static let TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA: UInt16 = 0xC014
-    package static let TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256: UInt16 = 0xC023
-    package static let TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384: UInt16 = 0xC024
-    package static let TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256: UInt16 = 0xC027
-    package static let TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384: UInt16 = 0xC028
 
     // TLS 1.2 RSA AEAD
     package static let TLS_RSA_WITH_AES_128_GCM_SHA256: UInt16 = 0x009C
@@ -36,8 +32,6 @@ package nonisolated enum TLSCipherSuite {
     // TLS 1.2 RSA CBC
     package static let TLS_RSA_WITH_AES_128_CBC_SHA: UInt16 = 0x002F
     package static let TLS_RSA_WITH_AES_256_CBC_SHA: UInt16 = 0x0035
-    package static let TLS_RSA_WITH_AES_128_CBC_SHA256: UInt16 = 0x003C
-    package static let TLS_RSA_WITH_AES_256_CBC_SHA256: UInt16 = 0x003D
 
     // MARK: - Cipher Suite Properties
 
@@ -45,8 +39,6 @@ package nonisolated enum TLSCipherSuite {
         switch suite {
         case TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA, TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
              TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
-             TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384,
-             TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256, TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,
              TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
              TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
              TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:
@@ -83,7 +75,6 @@ package nonisolated enum TLSCipherSuite {
         switch suite {
         case TLS_AES_256_GCM_SHA384,
              TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-             TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384, TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,
              TLS_RSA_WITH_AES_256_GCM_SHA384:
             return true
         default:
@@ -94,10 +85,9 @@ package nonisolated enum TLSCipherSuite {
     package static func keyLength(_ suite: UInt16) -> Int {
         switch suite {
         case TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA, TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
-             TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384, TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,
              TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
              TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-             TLS_RSA_WITH_AES_256_CBC_SHA, TLS_RSA_WITH_AES_256_CBC_SHA256,
+             TLS_RSA_WITH_AES_256_CBC_SHA,
              TLS_RSA_WITH_AES_256_GCM_SHA384,
              TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256:
             return 32
@@ -113,14 +103,6 @@ package nonisolated enum TLSCipherSuite {
     }
 
     package static func macLength(_ suite: UInt16) -> Int {
-        if isAEAD(suite) { return 0 }
-        if usesSHA384(suite) { return 48 }
-        switch suite {
-        case TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256, TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256,
-             TLS_RSA_WITH_AES_128_CBC_SHA256, TLS_RSA_WITH_AES_256_CBC_SHA256:
-            return 32
-        default:
-            return 20
-        }
+        isAEAD(suite) ? 0 : 20
     }
 }

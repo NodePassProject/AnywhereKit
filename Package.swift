@@ -30,6 +30,7 @@ let package = Package(
         .target(
             name: "AnywhereCore",
             dependencies: [
+                "AnywhereBase",
                 "AnywhereQUIC",
                 "BLAKE",
             ],
@@ -39,6 +40,7 @@ let package = Package(
         .target(
             name: "AnywhereEngine",
             dependencies: [
+                "AnywhereBase",
                 "AnywhereCore",
                 "AnywhereIP",
                 "AnywhereQUIC",
@@ -54,6 +56,10 @@ let package = Package(
             ],
             resources: [.process("Resources")],
             swiftSettings: sharedSettings + [.defaultIsolation(MainActor.self)]
+        ),
+        .target(
+            name: "AnywhereBase",
+            swiftSettings: sharedSettings + [.defaultIsolation(nil)]
         ),
         .target(name: "AnywhereIP"),
         .target(name: "AnywhereQUIC"),

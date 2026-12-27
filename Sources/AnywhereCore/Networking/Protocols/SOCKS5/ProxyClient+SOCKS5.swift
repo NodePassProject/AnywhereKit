@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 
 extension ProxyClient {
     package func connectWithSOCKS5(_ request: ProxyRequest) async throws -> ProxyConnection {

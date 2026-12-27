@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package actor HysteriaConnection {
     private let session: HysteriaSession

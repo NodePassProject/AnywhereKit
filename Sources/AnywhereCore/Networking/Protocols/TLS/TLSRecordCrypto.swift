@@ -10,11 +10,11 @@ import CryptoKit
 
 package nonisolated struct TLSRecordCrypto {
 
-    package static func encryptHandshakeRecord(plaintext: Data, key: SymmetricKey, iv: Data, sequenceNumber: UInt64, cipherSuite: UInt16 = TLSCipherSuite.TLS_AES_128_GCM_SHA256) throws -> Data {
+    package static func encryptHandshakeRecord(plaintext: Data, key: SymmetricKey, iv: Data, sequenceNumber: UInt64, cipherSuite: UInt16 = TLSCipherSuite.TLS_AES_128_GCM_SHA256, contentType: UInt8 = TLSContentType.handshake) throws -> Data {
         let nonce = buildNonce(iv: iv, seqNum: sequenceNumber)
 
         var innerPlaintext = plaintext
-        innerPlaintext.append(TLSContentType.handshake)
+        innerPlaintext.append(contentType)
 
         let length = UInt16(innerPlaintext.count + 16)
         let aad = Data([TLSContentType.applicationData, 0x03, 0x03, UInt8(length >> 8), UInt8(length & 0xFF)])
@@ -27,11 +27,11 @@ package nonisolated struct TLSRecordCrypto {
         return record
     }
 
-    package static func decryptRecord(ciphertext: Data, key: SymmetricKey, iv: Data, seqNum: UInt64, recordHeader: Data, cipherSuite: UInt16 = TLSCipherSuite.TLS_AES_128_GCM_SHA256) throws -> Data {
+    package static func decryptHandshakeRecord(ciphertext: Data, key: SymmetricKey, iv: Data, seqNum: UInt64, recordHeader: Data, cipherSuite: UInt16 = TLSCipherSuite.TLS_AES_128_GCM_SHA256) throws -> Data {
         let nonce = buildNonce(iv: iv, seqNum: seqNum)
 
         guard ciphertext.count >= 16 else {
-            throw AnywhereError.tls(.record(.ciphertextTooShort))
+            throw TLSError.record(.ciphertextTooShort)
         }
 
         let ct = ciphertext.prefix(ciphertext.count - 16)
@@ -40,7 +40,7 @@ package nonisolated struct TLSRecordCrypto {
         let decrypted = try openAEAD(ciphertext: Data(ct), tag: Data(tag), key: key, nonce: nonce, aad: recordHeader, cipherSuite: cipherSuite)
 
         guard !decrypted.isEmpty else {
-            throw AnywhereError.tls(.record(.emptyPlaintext))
+            throw TLSError.record(.emptyPlaintext)
         }
 
         var contentEnd = decrypted.count - 1
@@ -49,10 +49,19 @@ package nonisolated struct TLSRecordCrypto {
         }
 
         guard contentEnd >= 0 else {
-            throw AnywhereError.tls(.record(.missingContentType))
+            throw TLSError.record(.missingContentType)
         }
 
-        return Data(decrypted.prefix(contentEnd))
+        let contentType = decrypted[contentEnd]
+        let content = Data(decrypted.prefix(contentEnd))
+        switch contentType {
+        case TLSContentType.handshake:
+            return content
+        case TLSContentType.alert:
+            throw TLSError.receivedAlert(content)
+        default:
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "unexpected content type \(contentType) during the handshake")
+        }
     }
 
     package static func encryptAESGCM(plaintext: Data, key: SymmetricKey, nonce: Data, aad: Data) throws -> Data {
@@ -90,7 +99,7 @@ package nonisolated struct TLSRecordCrypto {
                 return Data(try AES.GCM.open(sealedBox, using: key, authenticating: aad))
             }
         } catch CryptoKitError.authenticationFailure {
-            throw AnywhereError.tls(.record(.authenticationFailed))
+            throw TLSError.record(.authenticationFailed)
         }
     }
 
@@ -102,38 +111,5 @@ package nonisolated struct TLSRecordCrypto {
             nonce[nonce.count - 8 + i] ^= UInt8((seqNum >> (56 - i * 8)) & 0xFF)
         }
         return nonce
-    }
-
-    package static func alertName(_ code: UInt8) -> String {
-        switch code {
-        case 0:   return "close_notify"
-        case 10:  return "unexpected_message"
-        case 20:  return "bad_record_mac"
-        case 22:  return "record_overflow"
-        case 40:  return "handshake_failure"
-        case 42:  return "bad_certificate"
-        case 43:  return "unsupported_certificate"
-        case 44:  return "certificate_revoked"
-        case 45:  return "certificate_expired"
-        case 46:  return "certificate_unknown"
-        case 47:  return "illegal_parameter"
-        case 48:  return "unknown_ca"
-        case 49:  return "access_denied"
-        case 50:  return "decode_error"
-        case 51:  return "decrypt_error"
-        case 70:  return "protocol_version"
-        case 71:  return "insufficient_security"
-        case 80:  return "internal_error"
-        case 86:  return "inappropriate_fallback"
-        case 90:  return "user_canceled"
-        case 109: return "missing_extension"
-        case 110: return "unsupported_extension"
-        case 112: return "unrecognized_name"
-        case 113: return "bad_certificate_status_response"
-        case 115: return "unknown_psk_identity"
-        case 116: return "certificate_required"
-        case 120: return "no_application_protocol"
-        default:  return "alert_\(code)"
-        }
     }
 }

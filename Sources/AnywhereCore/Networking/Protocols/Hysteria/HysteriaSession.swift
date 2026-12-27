@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated final class HysteriaSession: Sendable {
     private enum Phase: PhaseTransitionable {

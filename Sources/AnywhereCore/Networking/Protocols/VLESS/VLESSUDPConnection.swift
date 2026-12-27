@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated final class VLESSUDPConnection: ProxyConnection, UDPFramingCapable {
 
@@ -59,7 +60,7 @@ package nonisolated final class VLESSUDPConnection: ProxyConnection, UDPFramingC
 
     package func cancel() {
         udpState.withLock { clearUDPBuffer(&$0) }
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         inner.cancel()
     }
 }

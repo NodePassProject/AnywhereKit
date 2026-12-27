@@ -84,9 +84,7 @@ extension Proxy {
             if let alpn = tls.alpn, !alpn.isEmpty {
                 parameters.append("alpn=\(alpn.joined(separator: ",").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? alpn.joined(separator: ","))")
             }
-            if tls.fingerprint != .plain {
-                parameters.append("fp=\(tls.fingerprint.rawValue)")
-            }
+            parameters.append("fp=\(tls.fingerprint.rawValue)")
             if let ech = tls.echQueryValue {
                 parameters.append("ech=\(ech)")
             }
@@ -98,9 +96,7 @@ extension Proxy {
             if !reality.shortId.isEmpty {
                 parameters.append("sid=\(reality.shortId.hexEncodedString())")
             }
-            if reality.fingerprint != .plain {
-                parameters.append("fp=\(reality.fingerprint.rawValue)")
-            }
+            parameters.append("fp=\(reality.fingerprint.rawValue)")
         }
         
         appendTransportParams(to: &parameters)
@@ -224,9 +220,7 @@ extension Proxy {
             let joined = alpn.joined(separator: ",")
             parameters.append("alpn=\(joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? joined)")
         }
-        if tls.fingerprint != .plain {
-            parameters.append("fp=\(tls.fingerprint.rawValue)")
-        }
+        parameters.append("fp=\(tls.fingerprint.rawValue)")
         if let ech = tls.echQueryValue {
             parameters.append("ech=\(ech)")
         }
@@ -247,9 +241,7 @@ extension Proxy {
             let joined = alpn.joined(separator: ",")
             parameters.append("alpn=\(joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? joined)")
         }
-        if tls.fingerprint != .plain {
-            parameters.append("fp=\(tls.fingerprint.rawValue)")
-        }
+        parameters.append("fp=\(tls.fingerprint.rawValue)")
         if let ech = tls.echQueryValue {
             parameters.append("ech=\(ech)")
         }
@@ -318,9 +310,7 @@ extension Proxy {
                 let joined = alpn.joined(separator: ",")
                 parameters.append("alpn=\(encodedQueryValue(joined))")
             }
-            if tls.fingerprint != .plain {
-                parameters.append("fp=\(tls.fingerprint.rawValue)")
-            }
+            parameters.append("fp=\(tls.fingerprint.rawValue)")
             if let ech = tls.echQueryValue {
                 parameters.append("ech=\(ech)")
             }

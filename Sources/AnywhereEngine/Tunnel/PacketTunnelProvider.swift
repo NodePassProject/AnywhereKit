@@ -5,6 +5,7 @@
 //  Created by NodePassProject on 1/23/26.
 //
 
+import AnywhereBase
 import AnywhereCore
 import NetworkExtension
 import Network

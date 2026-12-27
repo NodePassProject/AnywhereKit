@@ -9,6 +9,7 @@ import CryptoKit
 import Foundation
 import Security
 import Synchronization
+import AnywhereBase
 
 package nonisolated enum NowhereMorph {
     package static let nonceSize = 12
@@ -169,7 +170,7 @@ package nonisolated enum NowhereMorph {
                     base.cancel()
                     client.cancel()
                 }, error: {
-                    AnywhereError.tls(.handshakeFailed(detail: "Morph bootstrap or handshake timed out"))
+                    AnywhereError.proxy(.nowhere, .handshakeFailed(detail: "Morph bootstrap or handshake timed out"))
                 }, discardingLateResult: { record in
                     record.cancel()
                 }, operation: {

@@ -7,6 +7,7 @@
 
 import Foundation
 import CryptoKit
+import AnywhereBase
 
 package nonisolated protocol TLSServerDelegate: AnyObject {
     func tlsServer(_ server: TLSServer, didProduceOutput data: Data)
@@ -19,7 +20,7 @@ package nonisolated protocol TLSServerDelegate: AnyObject {
         clientFinishedHandshakeTrailer: Data
     )
 
-    func tlsServer(_ server: TLSServer, didFail error: AnywhereError)
+    func tlsServer(_ server: TLSServer, didFail error: TLSError)
 }
 
 package nonisolated final class TLSServer {
@@ -70,11 +71,12 @@ package nonisolated final class TLSServer {
         Phase.transition(&phase, to: new)
     }
 
-    package var rxBuffer = Data()
+    private static let maxHandshakeMessageLength = 0xFFFF
+
+    package var records = TLSRecordFramer()
+    package var handshakeMessages = TLSHandshakeReassembler(maxMessageLength: TLSServer.maxHandshakeMessageLength)
 
     private var ccsBudget = 4
-
-    private var clientHandshakeMessages = Data()
 
     package var sni: String?
     private var ephemeralKey: Curve25519.KeyAgreement.PrivateKey?
@@ -116,13 +118,13 @@ package nonisolated final class TLSServer {
         guard phase != .failed, phase != .established else {
             return
         }
-        rxBuffer.append(data)
+        records.append(data)
         do {
             try runStateMachine()
-        } catch let error as AnywhereError {
+        } catch let error as TLSError {
             failHandshake(error)
         } catch {
-            failHandshake(.tls(.handshakeFailed(detail: error.localizedDescription)))
+            failHandshake(.internalFailure(reason: error.localizedDescription))
         }
     }
 
@@ -142,23 +144,19 @@ package nonisolated final class TLSServer {
     }
 
     private func processClientHello() throws {
-        if phase == .waitingClientHelloAfterHRR {
-            while rxBuffer.count >= 5, rxBuffer[rxBuffer.startIndex] == TLSContentType.changeCipherSpec {
-                guard let record = try peekTLSRecord() else { return }
-                rxBuffer.removeFirst(record.count)
-                ccsBudget -= 1
-                guard ccsBudget > 0 else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "too many ChangeCipherSpec records"))
-                }
-            }
+        guard let message = try nextClientHello() else { return }
+        guard message.type == TLSHandshakeType.clientHello else {
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "expected ClientHello, got handshake message type \(message.type)")
         }
-        guard let handshakeMessage = try peekReassembledClientHello() else { return }
+        guard handshakeMessages.isEmpty else {
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "handshake data follows ClientHello")
+        }
 
-        let parsed = try TLSClientHelloParser.parseHandshakeBody(handshakeMessage)
+        let parsed = try TLSClientHelloParser.parseHandshakeBody(message.raw)
 
         if !parsed.alpnProtocols.isEmpty {
             guard let alpn = acceptableALPNs.first(where: { parsed.alpnProtocols.contains($0) }) else {
-                sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.noApplicationProtocol, message: "no overlapping ALPN")
+                sendAlertAndFail(.noApplicationProtocol, reason: "no overlapping ALPN")
                 return
             }
             if negotiatedALPN.isEmpty {
@@ -176,11 +174,40 @@ package nonisolated final class TLSServer {
         if canDoTLS13 {
             try processClientHelloTLS13(parsed: parsed)
         } else if phase == .waitingClientHelloAfterHRR {
-            sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.illegalParameter, message: "second ClientHello dropped TLS 1.3")
+            sendAlertAndFail(.illegalParameter, reason: "second ClientHello dropped TLS 1.3")
         } else if canDoTLS12 {
             try processClientHelloTLS12(parsed: parsed)
         } else {
-            sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.protocolVersion, message: "no acceptable TLS version")
+            sendAlertAndFail(.protocolVersion, reason: "no acceptable TLS version")
+        }
+    }
+
+    private func nextClientHello() throws -> TLSHandshakeMessage? {
+        while true {
+            if let message = try handshakeMessages.next() {
+                return message
+            }
+            guard let record = try records.next() else { return nil }
+            switch record.contentType {
+            case TLSContentType.handshake:
+                try handshakeMessages.append(record.payload)
+            case TLSContentType.changeCipherSpec where phase == .waitingClientHelloAfterHRR && handshakeMessages.isEmpty:
+                try consumeChangeCipherSpec(record)
+            case TLSContentType.alert:
+                throw TLSError.receivedAlert(record.payload)
+            default:
+                throw TLSError.peerViolation(.unexpectedMessage, reason: "expected a handshake record, got content type \(record.contentType)")
+            }
+        }
+    }
+
+    package func consumeChangeCipherSpec(_ record: TLSRecord) throws {
+        guard record.payload == Data([0x01]) else {
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "malformed ChangeCipherSpec")
+        }
+        ccsBudget -= 1
+        guard ccsBudget > 0 else {
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "too many ChangeCipherSpec records")
         }
     }
 
@@ -189,25 +216,25 @@ package nonisolated final class TLSServer {
 
         // TLS 1.3 requires legacy_version == 0x0303 and legacy_compression_methods == {0}.
         guard parsed.legacyVersion == 0x0303, parsed.compressionMethods == [0] else {
-            sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.illegalParameter, message: "bad legacy version/compression")
+            sendAlertAndFail(.illegalParameter, reason: "bad legacy version/compression")
             return
         }
 
         guard parsed.signatureAlgorithms.contains(TLSSignatureScheme.ecdsa_secp256r1_sha256) else {
-            sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.handshakeFailure, message: "ecdsa_secp256r1_sha256 required")
+            sendAlertAndFail(.handshakeFailure, reason: "ecdsa_secp256r1_sha256 required")
             return
         }
 
         let suite: UInt16
         if phase == .waitingClientHelloAfterHRR, let locked = handshake.keyDerivation?.cipherSuite {
             guard parsed.cipherSuites.contains(locked) else {
-                sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.illegalParameter, message: "second ClientHello dropped the HRR cipher suite")
+                sendAlertAndFail(.illegalParameter, reason: "second ClientHello dropped the HRR cipher suite")
                 return
             }
             suite = locked
         } else {
             guard let selected = preferredCipherSuites.first(where: { parsed.cipherSuites.contains($0) }) else {
-                sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.handshakeFailure, message: "no shared cipher")
+                sendAlertAndFail(.handshakeFailure, reason: "no shared cipher")
                 return
             }
             suite = selected
@@ -215,7 +242,7 @@ package nonisolated final class TLSServer {
         chosenCipherSuite = suite
 
         guard parsed.supportedGroups.contains(TLSNamedGroup.x25519) else {
-            sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.handshakeFailure, message: "no shared group")
+            sendAlertAndFail(.handshakeFailure, reason: "no shared group")
             return
         }
 
@@ -227,7 +254,7 @@ package nonisolated final class TLSServer {
             )
         } else {
             if phase == .waitingClientHelloAfterHRR {
-                sendAlertAndFail(level: TLSAlertLevel.fatal, description: TLSAlertDescription.handshakeFailure, message: "client did not honor HRR")
+                sendAlertAndFail(.handshakeFailure, reason: "client did not honor HRR")
                 return
             }
             sendHelloRetryRequest(parsed: parsed, cipherSuite: suite)
@@ -289,7 +316,7 @@ package nonisolated final class TLSServer {
         emitChangeCipherSpec()
 
         guard let clientPub = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: clientKeyShare) else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "invalid client X25519 key share"))
+            throw TLSError.peerViolation(.illegalParameter, reason: "invalid client X25519 key share")
         }
         let shared = try serverPriv.sharedSecretFromKeyAgreement(with: clientPub)
         let sharedData = shared.withUnsafeBytes { Data($0) }
@@ -340,104 +367,76 @@ package nonisolated final class TLSServer {
     // MARK: - Client Finished
 
     private func processClientFinished() throws {
+        guard let keys = handshake.handshakeKeys, let kd = handshake.keyDerivation,
+              let hsSecret = handshake.handshakeSecret else {
+            throw TLSError.internalFailure(reason: "handshake keys unavailable")
+        }
         while phase == .sentServerHello {
-            guard let record = try peekTLSRecord() else { return }
-            rxBuffer.removeFirst(record.count)
-
-            let contentType = record[record.startIndex]
-            if contentType == TLSContentType.changeCipherSpec {
-                ccsBudget -= 1
-                guard ccsBudget > 0 else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "too many ChangeCipherSpec records"))
-                }
+            if let message = try handshakeMessages.next() {
+                try handleClientHandshakeMessage(message, keys: keys, kd: kd, hsSecret: hsSecret)
                 continue
             }
-            guard contentType == TLSContentType.applicationData else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "expected an encrypted handshake record, got content type \(contentType)"))
+            guard let record = try records.next() else { return }
+            switch record.contentType {
+            case TLSContentType.changeCipherSpec:
+                try consumeChangeCipherSpec(record)
+            case TLSContentType.applicationData:
+                let fragment = try TLSRecordCrypto.decryptHandshakeRecord(
+                    ciphertext: record.payload,
+                    key: SymmetricKey(data: keys.clientKey),
+                    iv: keys.clientIV,
+                    seqNum: handshake.clientHandshakeSeqNum,
+                    recordHeader: record.header,
+                    cipherSuite: chosenCipherSuite
+                )
+                handshake.clientHandshakeSeqNum &+= 1
+                try handshakeMessages.append(fragment)
+            case TLSContentType.alert:
+                throw TLSError.receivedAlert(record.payload)
+            default:
+                throw TLSError.peerViolation(.unexpectedMessage, reason: "expected an encrypted handshake record, got content type \(record.contentType)")
             }
-
-            guard let keys = handshake.handshakeKeys, let kd = handshake.keyDerivation,
-                  let hsSecret = handshake.handshakeSecret else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "handshake keys unavailable"))
-            }
-
-            let header = record.subdata(in: record.startIndex..<(record.startIndex + 5))
-            let ciphertext = record.subdata(in: (record.startIndex + 5)..<record.endIndex)
-
-            let seqNum = handshake.clientHandshakeSeqNum
-            handshake.clientHandshakeSeqNum &+= 1
-
-            let plaintext = try TLSRecordCrypto.decryptRecord(
-                ciphertext: ciphertext,
-                key: SymmetricKey(data: keys.clientKey),
-                iv: keys.clientIV,
-                seqNum: seqNum,
-                recordHeader: header,
-                cipherSuite: chosenCipherSuite
-            )
-
-            clientHandshakeMessages.append(plaintext)
-            try parseClientHandshakeMessages(keys: keys, kd: kd, hsSecret: hsSecret)
         }
     }
 
-    private func parseClientHandshakeMessages(
+    private func handleClientHandshakeMessage(
+        _ message: TLSHandshakeMessage,
         keys: TLS13HandshakeKeys,
         kd: TLS13KeyDerivation,
         hsSecret: Data
     ) throws {
-        let buffer = clientHandshakeMessages
-        var offset = buffer.startIndex
-        defer {
-            clientHandshakeMessages = Data(buffer[offset...])
+        guard message.type == TLSHandshakeType.finished else {
+            handshake.transcript.append(message.raw)
+            return
         }
-        while offset + 4 <= buffer.endIndex {
-            let msgType = buffer[offset]
-            let length = (Int(buffer[offset + 1]) << 16)
-                    | (Int(buffer[offset + 2]) << 8)
-                    | Int(buffer[offset + 3])
-            guard length <= 0xFFFF else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "handshake message too large"))
-            }
-            let total = 4 + length
-            guard offset + total <= buffer.endIndex else { return }
 
-            let message = buffer[offset..<(offset + total)]
-            switch msgType {
-            case TLSHandshakeType.finished:
-                let received = Data(message.suffix(length))
-
-                let expected = kd.clientFinishedPayload(
-                    clientTrafficSecret: keys.clientTrafficSecret,
-                    transcript: handshake.transcript
-                )
-                guard expected.count == received.count else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "Finished length mismatch"))
-                }
-                var diff: UInt8 = 0
-                for i in 0..<expected.count {
-                    diff |= expected[expected.startIndex + i] ^ received[received.startIndex + i]
-                }
-                guard diff == 0 else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "client Finished verification failed"))
-                }
-
-                let appKeys = kd.deriveApplicationKeys(
-                    handshakeSecret: hsSecret,
-                    fullTranscript: handshake.transcript
-                )
-                handshake.applicationKeys = appKeys
-                handshake.transcript.append(message)
-                offset += total
-
-                completeHandshake(applicationKeys: appKeys)
-                return
-
-            default:
-                handshake.transcript.append(message)
-                offset += total
-            }
+        let received = message.body
+        let expected = kd.clientFinishedPayload(
+            clientTrafficSecret: keys.clientTrafficSecret,
+            transcript: handshake.transcript
+        )
+        guard expected.count == received.count else {
+            throw TLSError.peerViolation(.decodeError, reason: "Finished length mismatch")
         }
+        var diff: UInt8 = 0
+        for i in 0..<expected.count {
+            diff |= expected[expected.startIndex + i] ^ received[received.startIndex + i]
+        }
+        guard diff == 0 else {
+            throw TLSError.peerViolation(.decryptError, reason: "client Finished verification failed")
+        }
+        guard handshakeMessages.isEmpty else {
+            throw TLSError.peerViolation(.unexpectedMessage, reason: "handshake data follows client Finished before the key change")
+        }
+
+        let appKeys = kd.deriveApplicationKeys(
+            handshakeSecret: hsSecret,
+            fullTranscript: handshake.transcript
+        )
+        handshake.applicationKeys = appKeys
+        handshake.transcript.append(message.raw)
+
+        completeHandshake(applicationKeys: appKeys)
     }
 
     private func completeHandshake(applicationKeys: TLS13ApplicationKeys) {
@@ -452,8 +451,7 @@ package nonisolated final class TLSServer {
             direction: .server
         )
         record.publishNegotiatedALPN(negotiatedALPN)
-        let trailer = rxBuffer
-        rxBuffer = Data()
+        let trailer = records.takeRemainder()
 
         transition(to: .established)
         delegate?.tlsServer(
@@ -539,81 +537,31 @@ package nonisolated final class TLSServer {
 
     // MARK: - Failure
 
-    private func failHandshake(_ error: AnywhereError) {
+    private func failHandshake(_ error: TLSError) {
+        let failedPhase = phase
         guard transition(to: .failed) else { return }
+        if let alert = error.alert, let record = alertRecord(alert, in: failedPhase) {
+            delegate?.tlsServer(self, didProduceOutput: record)
+        }
         delegate?.tlsServer(self, didFail: error)
     }
 
-    package func sendAlertAndFail(level: UInt8, description: UInt8, message: String) {
-        let alert = TLSServerHelloBuilder.alert(level: level, description: description)
-        var record = Data(capacity: 5 + alert.count)
+    package func sendAlertAndFail(_ alert: TLSAlert, reason: String) {
+        failHandshake(.peerViolation(alert, reason: reason))
+    }
+
+    private func alertRecord(_ alert: TLSAlert, in phase: Phase) -> Data? {
+        let payload = TLSServerHelloBuilder.alert(level: TLSAlertLevel.fatal, description: alert.rawValue)
+        if phase == .sentServerHello {
+            guard let keys = handshake.handshakeKeys, let kd = handshake.keyDerivation else { return nil }
+            return try? encryptHandshakeRecord(content: payload, contentType: TLSContentType.alert, keys: keys, kd: kd)
+        }
+        var record = Data(capacity: 5 + payload.count)
         record.append(TLSContentType.alert)
         record.append(0x03); record.append(0x03)
-        record.append(UInt8((alert.count >> 8) & 0xFF))
-        record.append(UInt8(alert.count & 0xFF))
-        record.append(alert)
-        delegate?.tlsServer(self, didProduceOutput: record)
-        failHandshake(.tls(.handshakeFailed(detail: message)))
-    }
-
-    // MARK: - Record Framing
-
-    package func peekTLSRecord() throws -> Data? {
-        guard rxBuffer.count >= 5 else { return nil }
-        let length = (Int(rxBuffer[rxBuffer.startIndex + 3]) << 8)
-                | Int(rxBuffer[rxBuffer.startIndex + 4])
-        guard length <= 16384 + 256 else {
-            throw AnywhereError.tls(.handshakeFailed(detail: "record length \(length) out of bounds"))
-        }
-        let total = 5 + length
-        guard rxBuffer.count >= total else { return nil }
-        return rxBuffer.subdata(in: rxBuffer.startIndex..<(rxBuffer.startIndex + total))
-    }
-
-    private static let maxClientHelloBytes = 64 * 1024
-
-    private func peekReassembledClientHello() throws -> Data? {
-        var payload = Data()
-        var offset = 0
-        var messageLength: Int?
-        let available = rxBuffer.count
-        let base = rxBuffer.startIndex
-        while true {
-            guard available - offset >= 5 else { return nil }
-            let h = rxBuffer.index(base, offsetBy: offset)
-            guard rxBuffer[h] == TLSContentType.handshake else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "expected a handshake record"))
-            }
-            let length = (Int(rxBuffer[rxBuffer.index(h, offsetBy: 3)]) << 8)
-                    | Int(rxBuffer[rxBuffer.index(h, offsetBy: 4)])
-            guard length > 0, length <= 16384 + 256 else {
-                throw AnywhereError.tls(.handshakeFailed(detail: "record length \(length) out of bounds"))
-            }
-            let recordTotal = 5 + length
-            guard available - offset >= recordTotal else { return nil }
-            let payloadStart = rxBuffer.index(h, offsetBy: 5)
-            let payloadEnd = rxBuffer.index(payloadStart, offsetBy: length)
-            payload.append(rxBuffer.subdata(in: payloadStart..<payloadEnd))
-            offset += recordTotal
-            if messageLength == nil, payload.count >= 4 {
-                let b = payload.startIndex
-                guard payload[b] == TLSHandshakeType.clientHello else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "expected ClientHello"))
-                }
-                let bodyLen = (Int(payload[payload.index(b, offsetBy: 1)]) << 16)
-                            | (Int(payload[payload.index(b, offsetBy: 2)]) << 8)
-                            | Int(payload[payload.index(b, offsetBy: 3)])
-                let total = 4 + bodyLen
-                guard total <= Self.maxClientHelloBytes else {
-                    throw AnywhereError.tls(.handshakeFailed(detail: "ClientHello too large (\(total) bytes)"))
-                }
-                messageLength = total
-            }
-            if let total = messageLength, payload.count >= total {
-                rxBuffer.removeFirst(offset)
-                let start = payload.startIndex
-                return payload.subdata(in: start..<payload.index(start, offsetBy: total))
-            }
-        }
+        record.append(UInt8((payload.count >> 8) & 0xFF))
+        record.append(UInt8(payload.count & 0xFF))
+        record.append(payload)
+        return record
     }
 }

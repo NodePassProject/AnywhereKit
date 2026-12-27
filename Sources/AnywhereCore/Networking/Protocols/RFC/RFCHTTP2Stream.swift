@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated final class RFCHTTP2Stream: ProxyConnection, MultiplexerStreamSink, Sendable {
     package let streamID: UInt32

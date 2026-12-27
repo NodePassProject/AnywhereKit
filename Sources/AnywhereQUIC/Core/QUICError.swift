@@ -91,7 +91,7 @@ extension QUICTransportErrorCode: Hashable, CustomStringConvertible {
     }
 }
 
-public struct QUICTLSAlert: Error, Sendable {
+public struct QUICTLSAlert: Sendable {
     public var alert: UInt8
 
     public init(alert: UInt8) {
@@ -144,6 +144,70 @@ public enum QUICConnectionCloseReason: Sendable {
         default:
             return false
         }
+    }
+}
+
+extension QUICError: CustomStringConvertible {
+    public var description: String {
+        switch self {
+        case .invalidState:
+            return "invalid connection state"
+        case .exporterUnavailable:
+            return "keying material exporter unavailable"
+        case .invalidArgument:
+            return "invalid argument"
+        case .streamNotFound:
+            return "stream not found"
+        case .streamSendClosed:
+            return "stream closed for sending"
+        case .streamIDBlocked:
+            return "stream limit reached"
+        case .connectionIDBlocked:
+            return "no unused connection ID"
+        case .sendBufferFull:
+            return "send buffer full"
+        case .datagramUnsupported:
+            return "datagrams not supported by the peer"
+        case .datagramTooLarge:
+            return "datagram too large"
+        case .migrationDisabled:
+            return "migration disabled"
+        case .pathUnchanged:
+            return "path unchanged"
+        }
+    }
+}
+
+extension QUICConnectionCloseReason: CustomStringConvertible {
+    public var description: String {
+        switch self {
+        case .peerTransportError(let code, let frameType, let reason):
+            let frame = frameType.map { " in frame 0x" + String($0, radix: 16) } ?? ""
+            return Self.describe("peer closed with \(code)" + frame, reason)
+        case .peerApplicationError(let code, let reason):
+            return Self.describe("peer closed with application error 0x" + String(code, radix: 16), reason)
+        case .localTransportError(let code, let reason):
+            return Self.describe("closed with \(code)", reason)
+        case .localApplicationError(let code, let reason):
+            return Self.describe("closed with application error 0x" + String(code, radix: 16), reason)
+        case .tlsError(let error):
+            return "handshake failed (" + error.localizedDescription + ")"
+        case .idleTimeout:
+            return "idle timeout"
+        case .handshakeTimeout:
+            return "handshake timed out"
+        case .statelessReset:
+            return "stateless reset"
+        case .versionNegotiation(let offeredVersions):
+            let versions = offeredVersions.map { "0x" + String($0, radix: 16) }.joined(separator: ", ")
+            return "no common version (peer offers " + versions + ")"
+        case .packetNumberExhausted:
+            return "packet numbers exhausted"
+        }
+    }
+
+    private static func describe(_ summary: String, _ reason: String) -> String {
+        reason.isEmpty ? summary : summary + ": " + reason
     }
 }
 

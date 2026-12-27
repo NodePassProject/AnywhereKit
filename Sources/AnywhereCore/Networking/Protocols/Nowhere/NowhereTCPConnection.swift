@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package actor NowhereTCPConnection: ProxyConnection {
     private enum Phase: PhaseTransitionable {
@@ -166,8 +167,9 @@ package actor NowhereTCPConnection: ProxyConnection {
 
             try Task.checkCancellation()
             guard record.negotiatedALPN == NowhereProtocol.applicationProtocol else {
-                throw AnywhereError.tls(.handshakeFailed(
-                    detail: "portal did not negotiate the Nowhere application protocol"
+                throw AnywhereError.tls(.peerViolation(
+                    .noApplicationProtocol,
+                    reason: "portal did not negotiate the Nowhere application protocol"
                 ))
             }
             let exporter = try record.exportKeyingMaterial(

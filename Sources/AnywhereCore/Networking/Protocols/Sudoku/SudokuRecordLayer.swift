@@ -8,6 +8,7 @@
 import Foundation
 import CryptoKit
 import Synchronization
+import AnywhereBase
 
 nonisolated private let sudokuObfsReadChunkSize = 128 * 1024
 
@@ -315,7 +316,7 @@ package nonisolated final class SudokuRecordStream: Sendable {
     }
 
     package func close() {
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         transport.close()
     }
 

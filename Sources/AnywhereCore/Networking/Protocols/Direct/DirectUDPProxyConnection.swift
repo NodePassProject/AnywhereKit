@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 
 /// A `ProxyConnection` over an async-native datagram transport; each `send`/`receive`
 /// preserves one datagram boundary. Pull-native — `receiveRaw()` is one

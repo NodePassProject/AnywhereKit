@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 
 package nonisolated struct TLS12ServerHandshakeState {
     package enum Flight: PhaseTransitionable {
@@ -25,7 +26,7 @@ package nonisolated struct TLS12ServerHandshakeState {
     }
     package var flight: Flight = .awaitingClientKeyExchange
 
-    package var ccsBudget = 4
+    package var clientSequenceNumber: UInt64 = 0
 
     package var transcript: Data = Data()
     package var masterSecret: Data?

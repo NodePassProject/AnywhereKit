@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated final class ConnectionMetrics: Sendable {
     package static let shared = ConnectionMetrics()

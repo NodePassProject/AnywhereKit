@@ -20,6 +20,7 @@ package nonisolated enum AnywhereError: Error {
     case subscription(Subscription)
     case transport(Transport)
     case tls(TLS)
+    case reality(Reality)
     case tunnel(Tunnel)
     
     // MARK: Certificate
@@ -211,60 +212,14 @@ package nonisolated enum AnywhereError: Error {
 
     // MARK: TLS
 
-    package enum TLS: Sendable, Equatable {
-        case handshakeFailed(detail: String)
-        case certificateValidationFailed(detail: String)
-        case unsupportedVersion
-        case alert(level: UInt8, code: UInt8)
-        case unexpectedAlert
-        case helloRetryRequest
-        case record(Record)
-        case clientHello(ClientHello)
-        case ech(ECH)
-        case reality(Reality)
+    package typealias TLS = TLSError
 
-        package enum Record: Sendable, Equatable {
-            case ciphertextTooShort
-            case emptyPlaintext
-            case missingContentType
-            case invalidPadding
-            case encryptionFailed
-            case ivGenerationFailed
-            case authenticationFailed
-            case macVerificationFailed
-            case malformed(detail: String)
-            case connectionUnavailable
-        }
+    // MARK: Reality
 
-        package enum ClientHello: Sendable, Equatable {
-            case truncated
-            case notHandshake
-            case notClientHello
-            case lengthMismatch
-            case malformed(detail: String)
-        }
-
-        package enum ECH: Sendable, Equatable {
-            case malformedConfigList
-            case malformedConfig
-            case malformedInnerHello
-            case noCompatibleConfig
-            case noCompatibleCipherSuite
-            case unsupportedKEM
-            case unsupportedKDF
-            case unsupportedAEAD
-            case invalidPublicKey
-            case hpkeSetupFailed
-            case sealFailed
-            case rejected(retryConfigList: Data?)
-            case tls12Negotiated
-        }
-
-        package enum Reality: Sendable, Equatable {
-            case invalidPublicKey
-            case authenticationFailed
-            case decryptionFailed
-        }
+    package enum Reality: Sendable, Equatable {
+        case invalidPublicKey
+        case authenticationFailed
+        case decryptionFailed
     }
 
     package enum BinaryPayload: Sendable, Equatable {
@@ -295,7 +250,8 @@ nonisolated extension AnywhereError: LocalizedError {
         switch self {
         case .dns(let f): f.failureDescription
         case .transport(let f): f.failureDescription
-        case .tls(let f): f.failureDescription
+        case .tls(let f): f.description
+        case .reality(let f): f.failureDescription
         case .quic(let f): f.failureDescription
         case .proxy(_, let f): f.failureDescription
         case .routing(let f): f.failureDescription
@@ -314,6 +270,7 @@ nonisolated extension AnywhereError: LocalizedError {
         case .dns: .dns
         case .transport: .transport
         case .tls: .tls
+        case .reality: .reality
         case .quic: .quic
         case .proxy(let wire, _): LogScope(rawValue: wire.rawValue)
         case .routing: .routing
@@ -375,75 +332,7 @@ nonisolated extension AnywhereError.Transport.Operation {
     }
 }
 
-nonisolated extension AnywhereError.TLS {
-    package var failureDescription: String {
-        switch self {
-        case .handshakeFailed(let detail): detail
-        case .certificateValidationFailed(let detail): detail
-        case .unsupportedVersion: "unsupported protocol version"
-        case .alert(let level, let code):
-            "peer sent \(level == 2 ? "fatal alert" : "alert") \(TLSRecordCrypto.alertName(code)) (\(code))"
-        case .unexpectedAlert: "peer sent an alert that could not be read"
-        case .helloRetryRequest: "server requested hello retry"
-        case .record(let f): f.failureDescription
-        case .clientHello(let f): f.failureDescription
-        case .ech(let f): f.failureDescription
-        case .reality(let f): f.failureDescription
-        }
-    }
-}
-
-nonisolated extension AnywhereError.TLS.Record {
-    package var failureDescription: String {
-        switch self {
-        case .ciphertextTooShort: "record ciphertext too short"
-        case .emptyPlaintext: "decrypted record is empty"
-        case .missingContentType: "no content type in record"
-        case .invalidPadding: "invalid record padding"
-        case .encryptionFailed: "record encryption failed"
-        case .ivGenerationFailed: "IV generation failed"
-        case .authenticationFailed: "record authentication failed"
-        case .macVerificationFailed: "record MAC verification failed"
-        case .malformed(let detail): detail
-        case .connectionUnavailable: "underlying connection is no longer available"
-        }
-    }
-}
-
-nonisolated extension AnywhereError.TLS.ClientHello {
-    package var failureDescription: String {
-        switch self {
-        case .truncated: "ClientHello truncated"
-        case .notHandshake: "not a handshake record"
-        case .notClientHello: "not a ClientHello"
-        case .lengthMismatch: "ClientHello length mismatch"
-        case .malformed(let detail): detail
-        }
-    }
-}
-
-nonisolated extension AnywhereError.TLS.ECH {
-    package var failureDescription: String {
-        switch self {
-        case .malformedConfigList: "ECH config list malformed"
-        case .malformedConfig: "ECH config malformed"
-        case .malformedInnerHello: "ECH inner hello malformed"
-        case .noCompatibleConfig: "no compatible ECH config"
-        case .noCompatibleCipherSuite: "no compatible ECH cipher suite"
-        case .unsupportedKEM: "unsupported HPKE KEM"
-        case .unsupportedKDF: "unsupported HPKE KDF"
-        case .unsupportedAEAD: "unsupported HPKE AEAD"
-        case .invalidPublicKey: "invalid ECH public key"
-        case .hpkeSetupFailed: "HPKE sender setup failed"
-        case .sealFailed: "HPKE seal failed"
-        case .rejected(let retry):
-            "ECH rejected by server" + (retry != nil ? " (retry configs provided)" : "")
-        case .tls12Negotiated: "server negotiated TLS 1.2, so ECH did not apply"
-        }
-    }
-}
-
-nonisolated extension AnywhereError.TLS.Reality {
+nonisolated extension AnywhereError.Reality {
     package var failureDescription: String {
         switch self {
         case .invalidPublicKey: "invalid REALITY public key"
@@ -699,7 +588,7 @@ nonisolated extension AnywhereError {
         case .transport(.posix(_, errno: EPIPE)),
              .transport(.terminated),
              .quic(.closed(graceful: true)),
-             .tls(.helloRetryRequest),
+             .tls(.cancelled),
              .mitm(.needsHTTP1Fallback),
              .routing(.dropped),
              .routing(.rejectedByRule):
@@ -713,13 +602,22 @@ nonisolated extension AnywhereError {
 // MARK: - Interop
 
 nonisolated extension AnywhereError {
+    package static func normalized(_ error: any Error) -> AnywhereError? {
+        switch error {
+        case let error as AnywhereError: error
+        case let error as TLSError: .tls(error)
+        default: nil
+        }
+    }
+
     package static func root(of error: any Error) -> AnywhereError? {
-        ((error as? TracedError)?.root ?? error) as? AnywhereError
+        normalized((error as? TracedError)?.root ?? error)
     }
 
     package static func describe(_ error: any Error) -> String {
         switch error {
         case let error as AnywhereError: error.conciseDescription
+        case let error as TLSError: error.description
         case let error as TracedError: error.chainDescription
         case is CancellationError: "cancelled"
         default: error.localizedDescription
@@ -728,6 +626,7 @@ nonisolated extension AnywhereError {
     package static func logDescription(_ error: any Error) -> String {
         switch error {
         case let error as AnywhereError: error.errorDescription ?? error.conciseDescription
+        case let error as TLSError: logDescription(AnywhereError.tls(error))
         default: describe(error)
         }
     }
@@ -735,6 +634,7 @@ nonisolated extension AnywhereError {
     package static func logLevel(of error: any Error) -> AnywhereLogger.Level? {
         switch error {
         case let error as AnywhereError: error.logLevel
+        case let error as TLSError: AnywhereError.tls(error).logLevel
         case let error as TracedError: logLevel(of: error.root) ?? .error
         case is CancellationError: nil
         case let error as URLError where error.code == .cancelled: nil
@@ -743,13 +643,15 @@ nonisolated extension AnywhereError {
     }
 
     package static func isPeerClose(_ error: any Error) -> Bool {
-        (error as? AnywhereError)?.isPeerClose ?? false
+        normalized(error)?.isPeerClose ?? false
     }
 
     package static func isTermination(_ error: any Error) -> Bool {
         if error is CancellationError { return true }
-        if case AnywhereError.transport(.terminated) = error { return true }
-        return false
+        switch normalized(error) {
+        case .transport(.terminated), .tls(.cancelled): return true
+        default: return false
+        }
     }
 
     package static func isSignal(_ error: any Error) -> Bool {
@@ -788,7 +690,7 @@ nonisolated extension AnywhereLogger {
 nonisolated extension AnywhereError {
     package static func cause(of error: any Error) -> (layer: LogScope?, text: String) {
         let root = (error as? TracedError)?.root ?? error
-        if let root = root as? AnywhereError {
+        if let root = normalized(root) {
             return (root.scope, root.conciseDescription)
         }
         return (nil, describe(root))

@@ -10,6 +10,7 @@ import Synchronization
 import CryptoKit
 import CommonCrypto
 import Security
+import AnywhereBase
 
 package actor ShadowsocksUDPSession {
 

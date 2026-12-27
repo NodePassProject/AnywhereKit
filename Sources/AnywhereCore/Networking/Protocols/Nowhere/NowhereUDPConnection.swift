@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package actor NowhereUDPConnection {
     private let session: NowhereSession

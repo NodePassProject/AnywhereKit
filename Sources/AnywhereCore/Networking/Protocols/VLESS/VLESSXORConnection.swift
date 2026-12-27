@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 package nonisolated final class VLESSXORConnection: ProxyConnection {
     private let inner: ProxyConnection
@@ -147,7 +148,7 @@ package nonisolated final class VLESSXORConnection: ProxyConnection {
     // MARK: - Cancel
 
     package func cancel() {
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         inner.cancel()
     }
 

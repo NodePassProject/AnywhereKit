@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 nonisolated private let logger = AnywhereLogger(category: "AnyTLSMultiplexer")
 
@@ -494,7 +495,7 @@ package nonisolated final class AnyTLSMultiplexer: Multiplexer, Sendable {
             stream.deliverClose(error: error)
         }
         readTask?.cancel()
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         inner.cancel()
         onClose?(self)
     }

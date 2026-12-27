@@ -114,37 +114,4 @@ package nonisolated struct TLS12KeyDerivation {
             return Data(SHA256.hash(data: messages))
         }
     }
-
-    // MARK: - TLS 1.0/1.1 MAC
-
-    package static func tls10MAC(
-        macKey: Data,
-        seqNum: UInt64,
-        contentType: UInt8,
-        protocolVersion: UInt16,
-        payload: Data,
-        useSHA384: Bool = false,
-        useSHA256: Bool = false
-    ) -> Data {
-        let key = SymmetricKey(data: macKey)
-
-        var input = Data(capacity: 13 + payload.count)
-        for i in (0..<8).reversed() {
-            input.append(UInt8((seqNum >> (i * 8)) & 0xFF))
-        }
-        input.append(contentType)
-        input.append(UInt8(protocolVersion >> 8))
-        input.append(UInt8(protocolVersion & 0xFF))
-        input.append(UInt8((payload.count >> 8) & 0xFF))
-        input.append(UInt8(payload.count & 0xFF))
-        input.append(payload)
-
-        if useSHA384 {
-            return Data(HMAC<SHA384>.authenticationCode(for: input, using: key))
-        } else if useSHA256 {
-            return Data(HMAC<SHA256>.authenticationCode(for: input, using: key))
-        } else {
-            return Data(HMAC<Insecure.SHA1>.authenticationCode(for: input, using: key))
-        }
-    }
 }

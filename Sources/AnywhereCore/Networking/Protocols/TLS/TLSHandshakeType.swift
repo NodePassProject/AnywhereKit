@@ -6,6 +6,7 @@
 //
 
 package nonisolated enum TLSHandshakeType {
+    package static let helloRequest: UInt8 = 0
     package static let clientHello: UInt8 = 1
     package static let serverHello: UInt8 = 2
     package static let newSessionTicket: UInt8 = 4
@@ -18,6 +19,7 @@ package nonisolated enum TLSHandshakeType {
     package static let certificateVerify: UInt8 = 15
     package static let clientKeyExchange: UInt8 = 16
     package static let finished: UInt8 = 20
+    package static let certificateStatus: UInt8 = 22
     package static let keyUpdate: UInt8 = 24
     package static let compressedCertificate: UInt8 = 25
     package static let messageHash: UInt8 = 254

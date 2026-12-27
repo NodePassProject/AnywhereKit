@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereBase
 
 // MARK: - ShadowsocksConnection
 
@@ -63,7 +64,7 @@ package nonisolated final class ShadowsocksConnection: ProxyConnection {
     }
 
     package func cancel() {
-        sendChain.cancel()
+        sendChain.cancel(throwing: AnywhereError.transport(.terminated))
         inner.cancel()
     }
 }

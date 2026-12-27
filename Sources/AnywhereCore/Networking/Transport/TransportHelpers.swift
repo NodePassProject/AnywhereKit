@@ -12,7 +12,7 @@ import Foundation
 extension AnywhereError {
     package nonisolated static func networkFailure(_ error: Error, operation: Transport.Operation) -> AnywhereError {
         if error is CancellationError { return .transport(.terminated) }
-        if let anywhereError = error as? AnywhereError { return anywhereError }
+        if let anywhereError = AnywhereError.normalized(error) { return anywhereError }
         return .transport(.connectionFailed(endpoint: nil, detail: error.localizedDescription))
     }
 

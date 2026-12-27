@@ -14,6 +14,7 @@ package nonisolated enum TLSExtensionType {
     package static let preSharedKey: UInt16 = 41
     package static let earlyData: UInt16 = 42
     package static let supportedVersions: UInt16 = 43
+    package static let cookie: UInt16 = 44
     package static let preSharedKeyKexModes: UInt16 = 45
     package static let keyShare: UInt16 = 51
     package static let quicTransportParameters: UInt16 = 57

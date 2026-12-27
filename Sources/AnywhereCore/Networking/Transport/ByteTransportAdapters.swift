@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AnywhereBase
 
 package nonisolated final class TLSByteTransport: ByteTransport, Sendable {
     private let tls: TLSRecordConnection

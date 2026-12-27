@@ -76,20 +76,20 @@ package nonisolated enum ECHConfigParser {
     /// for forward compatibility.
     package static func parseConfigList(_ data: Data) throws -> [ECHConfig] {
         let bytes = [UInt8](data)
-        guard bytes.count >= 2 else { throw AnywhereError.tls(.ech(.malformedConfigList)) }
+        guard bytes.count >= 2 else { throw TLSError.ech(.malformedConfigList) }
 
         let listLength = Int(bytes[0]) << 8 | Int(bytes[1])
-        guard listLength == bytes.count - 2 else { throw AnywhereError.tls(.ech(.malformedConfigList)) }
+        guard listLength == bytes.count - 2 else { throw TLSError.ech(.malformedConfigList) }
 
         var configs: [ECHConfig] = []
         var position = 2
         while position < bytes.count {
             // Record header: version(2) + length(2).
-            guard position + 4 <= bytes.count else { throw AnywhereError.tls(.ech(.malformedConfig)) }
+            guard position + 4 <= bytes.count else { throw TLSError.ech(.malformedConfig) }
             let version = UInt16(bytes[position]) << 8 | UInt16(bytes[position + 1])
             let bodyLength = Int(bytes[position + 2]) << 8 | Int(bytes[position + 3])
             let recordEnd = position + 4 + bodyLength
-            guard recordEnd <= bytes.count else { throw AnywhereError.tls(.ech(.malformedConfig)) }
+            guard recordEnd <= bytes.count else { throw TLSError.ech(.malformedConfig) }
 
             let raw = Data(bytes[position..<recordEnd])
             if version == echExtensionCodepoint {
@@ -104,19 +104,19 @@ package nonisolated enum ECHConfigParser {
     }
 
     private static func parseConfigBody(_ body: Data, version: UInt16, raw: Data) throws -> ECHConfig? {
-        var reader = ECHByteReader(body)
+        var reader = TLSByteReader(body)
 
         guard let configID = reader.readUInt8(),
               let kemID = reader.readUInt16(),
               let publicKey = reader.readUInt16LengthPrefixed(),
               let cipherSuiteBytes = reader.readUInt16LengthPrefixed()
-        else { throw AnywhereError.tls(.ech(.malformedConfig)) }
+        else { throw TLSError.ech(.malformedConfig) }
 
-        var csReader = ECHByteReader(cipherSuiteBytes)
+        var csReader = TLSByteReader(cipherSuiteBytes)
         var cipherSuites: [ECHCipherSuite] = []
         while !csReader.isEmpty {
             guard let kdfID = csReader.readUInt16(), let aeadID = csReader.readUInt16() else {
-                throw AnywhereError.tls(.ech(.malformedConfig))
+                throw TLSError.ech(.malformedConfig)
             }
             cipherSuites.append(ECHCipherSuite(kdfID: kdfID, aeadID: aeadID))
         }
@@ -124,19 +124,19 @@ package nonisolated enum ECHConfigParser {
         guard let maxNameLength = reader.readUInt8(),
               let publicNameRaw = reader.readUInt8LengthPrefixed(),
               let extensionBytes = reader.readUInt16LengthPrefixed()
-        else { throw AnywhereError.tls(.ech(.malformedConfig)) }
+        else { throw TLSError.ech(.malformedConfig) }
 
-        var extReader = ECHByteReader(extensionBytes)
+        var extReader = TLSByteReader(extensionBytes)
         var extensions: [ECHConfigExtension] = []
         while !extReader.isEmpty {
             guard let type = extReader.readUInt16(), let data = extReader.readUInt16LengthPrefixed() else {
-                throw AnywhereError.tls(.ech(.malformedConfig))
+                throw TLSError.ech(.malformedConfig)
             }
             extensions.append(ECHConfigExtension(type: type, data: data))
         }
 
         // Trailing bytes past the declared fields mean a malformed config.
-        guard reader.isEmpty else { throw AnywhereError.tls(.ech(.malformedConfig)) }
+        guard reader.isEmpty else { throw TLSError.ech(.malformedConfig) }
 
         return ECHConfig(
             raw: raw,
@@ -192,55 +192,6 @@ nonisolated extension ECHConfig {
                 if !isDigit && !isLower && !isUpper && c != "-" { return false }
             }
         }
-        return true
-    }
-}
-
-// MARK: - Byte Reader
-
-/// Self-contained so the ECH code carries no cross-target dependencies.
-package nonisolated struct ECHByteReader {
-    private let bytes: [UInt8]
-    private var offset: Int = 0
-
-    package init(_ data: Data) { self.bytes = [UInt8](data) }
-    package init(_ bytes: [UInt8]) { self.bytes = bytes }
-
-    package var isEmpty: Bool { offset >= bytes.count }
-    package var remaining: Int { bytes.count - offset }
-
-    package mutating func readUInt8() -> UInt8? {
-        guard offset + 1 <= bytes.count else { return nil }
-        defer { offset += 1 }
-        return bytes[offset]
-    }
-
-    package mutating func readUInt16() -> UInt16? {
-        guard offset + 2 <= bytes.count else { return nil }
-        defer { offset += 2 }
-        return UInt16(bytes[offset]) << 8 | UInt16(bytes[offset + 1])
-    }
-
-    package mutating func readBytes(_ count: Int) -> Data? {
-        guard count >= 0, offset + count <= bytes.count else { return nil }
-        defer { offset += count }
-        return Data(bytes[offset..<(offset + count)])
-    }
-
-    package mutating func readUInt8LengthPrefixed() -> Data? {
-        guard let length = readUInt8() else { return nil }
-        return readBytes(Int(length))
-    }
-
-    package mutating func readUInt16LengthPrefixed() -> Data? {
-        guard let length = readUInt16() else { return nil }
-        return readBytes(Int(length))
-    }
-
-    @discardableResult
-    package mutating func skip(_ count: Int) -> Bool {
-        guard count >= 0, offset + count <= bytes.count else { return false }
-        offset += count
         return true
     }
 }
