@@ -207,15 +207,12 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         case abort(streamID: UInt32)
     }
     private var pendingRequestEvents: [PendingRequestEvent] = []
-    private var pendingRequestBytes = 0
-    private static let maxPendingRequestBytes = 8 * 1024 * 1024
 
     private var pendingRequestStreamIDs: Set<UInt32> = []
 
     private func clearPendingRequests() {
         pendingRequestEvents.removeAll()
         pendingRequestStreamIDs.removeAll()
-        pendingRequestBytes = 0
     }
 
     private final class BridgeStream {
@@ -229,6 +226,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         let responseLog: MITMRequestLog
         var framing: MITMBridgeBodyFraming = .none
         var pendingToUpstream = Data()
+        var pendingBodyBytes = 0
         var unsentUpstreamBytes = 0
         var handshakeDone = false
         var dialTarget: UpstreamKey?
@@ -266,10 +264,8 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
     }
 
     private var bridgeStreams: [UInt32: BridgeStream] = [:]
-    private var sessionUnsentUpstreamBytes = 0
     private static let maxConcurrentBridgeStreams = 128
     private static let maxBridgeUpstreamBufferedBytes = 8 * 1024 * 1024
-    private static let maxSessionUpstreamBufferedBytes = 16 * 1024 * 1024
 
     private var sharedUpstreamRecord: TLSRecordConnection?
     private var sharedUpstreamConnection: ProxyConnection?
@@ -342,7 +338,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         case failInnerLegWith502(error: Error?)
         case failPendingBridgeRequests(reason: Error)
         case abortBridgeStream(streamID: UInt32, acceptResponseAborted: Bool)
-        case bridgeUpstreamDrained(streamID: UInt32, count: Int, sendError: Error?)
+        case bridgeUpstreamDrained(streamID: UInt32, count: Int, bodyCount: Int, sendError: Error?)
         case failBridgeStreamOnTimeout(streamID: UInt32)
     }
     private let deferredActions: AsyncStream<DeferredAction>
@@ -362,8 +358,8 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
             failPendingBridgeRequests(error: reason)
         case .abortBridgeStream(let streamID, let acceptResponseAborted):
             abortBridgeStream(streamID, acceptResponseAborted: acceptResponseAborted)
-        case .bridgeUpstreamDrained(let streamID, let count, let sendError):
-            noteBridgeUpstreamDrained(streamID: streamID, count: count, sendError: sendError)
+        case .bridgeUpstreamDrained(let streamID, let count, let bodyCount, let sendError):
+            noteBridgeUpstreamDrained(streamID: streamID, count: count, bodyCount: bodyCount, sendError: sendError)
         case .failBridgeStreamOnTimeout(let streamID):
             failBridgeStreamOnTimeout(streamID)
         }
@@ -546,7 +542,6 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
             bridgeStream.responseStream.assumeIsolated { $0.markTorn() }
         }
         bridgeStreams.removeAll()
-        sessionUnsentUpstreamBytes = 0
         sharedUpstreamRecord?.cancel()
         sharedUpstreamRecord = nil
         sharedUpstreamConnection?.cancel()
@@ -1247,13 +1242,6 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             appendH1RequestData(streamID: streamID, data, endStream: endStream)
         case .undetermined:
             guard pendingRequestStreamIDs.contains(streamID) else { return }
-            guard pendingRequestBytes + data.count <= Self.maxPendingRequestBytes else {
-                handleClientLegFatalError(
-                    "buffered \(pendingRequestBytes + data.count) B of request body before an upstream was bound"
-                )
-                return
-            }
-            pendingRequestBytes += data.count
             pendingRequestEvents.append(.data(streamID: streamID, data, endStream: endStream))
         }
     }
@@ -1452,7 +1440,7 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
         boundH2Target = target
         let leg = MITMHTTP2UpstreamLeg(host: dstHost, rewriter: h2Rewriter, flowController: h2FlowController, sessionContext: sessionContext)
         h2Upstream = leg
-        bridgeClient?.assumeIsolated { $0.isUploadDrainCoupled = true }
+        bridgeClient?.assumeIsolated { $0.bindUpstream(.h2) }
         let pending = pendingRequestEvents
         clearPendingRequests()
         var offBound: Set<UInt32> = []
@@ -1549,6 +1537,7 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
 
     private func bindH1Upstream() {
         upstreamProtocol = .h1
+        bridgeClient?.assumeIsolated { $0.bindUpstream(.h1) }
         let events = pendingRequestEvents
         clearPendingRequests()
         for event in events {
@@ -1593,7 +1582,6 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
         bridgeStream.framing = head.framing
         bridgeStream.pendingToUpstream = MITMHTTP1Serializer.requestHead(head, host: dstHost)
         bridgeStream.unsentUpstreamBytes = bridgeStream.pendingToUpstream.count
-        sessionUnsentUpstreamBytes += bridgeStream.unsentUpstreamBytes
         bridgeStreams[streamID] = bridgeStream
 
         if let record = sharedUpstreamRecord {
@@ -1608,7 +1596,7 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             bridgeStream.handshakeDone = true
             let pending = bridgeStream.pendingToUpstream
             bridgeStream.pendingToUpstream = Data()
-            flushToBridgeUpstream(pending, streamID: streamID, record: record)
+            flushToBridgeUpstream(pending, bodyCount: 0, streamID: streamID, record: record)
             spawn(.bridgeUpstreamPump(streamID: streamID))
             return
         }
@@ -1651,7 +1639,10 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
     }
 
     private func appendH1RequestData(streamID: UInt32, _ data: Data, endStream: Bool) {
-        guard let bridgeStream = bridgeStreams[streamID] else { return }
+        guard let bridgeStream = bridgeStreams[streamID] else {
+            bridgeClient?.assumeIsolated { $0.creditUploadDrained(streamID, data.count) }
+            return
+        }
         let out: Data
         switch bridgeStream.framing {
         case .chunked:
@@ -1665,49 +1656,41 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
         }
         guard !out.isEmpty else { return }
         bridgeStream.unsentUpstreamBytes += out.count
-        sessionUnsentUpstreamBytes += out.count
         if bridgeStream.unsentUpstreamBytes > Self.maxBridgeUpstreamBufferedBytes {
             logger.warning(.mitm, "Upstream buffer full", subject: dstHost)
             bridgeClient?.assumeIsolated { $0.acceptResponseAborted(streamID: streamID) }
             bridgeAbortStream(streamID)
             return
         }
-        if sessionUnsentUpstreamBytes > Self.maxSessionUpstreamBufferedBytes,
-           let victim = bridgeStreams.max(by: { $0.value.unsentUpstreamBytes < $1.value.unsentUpstreamBytes })?.key {
-            logger.warning(.mitm, "Upstream buffer full", subject: dstHost)
-            bridgeClient?.assumeIsolated { $0.acceptResponseAborted(streamID: victim) }
-            bridgeAbortStream(victim)
-            if victim == streamID { return }
-        }
         if bridgeStream.handshakeDone, let record = bridgeStream.upstreamRecord {
-            flushToBridgeUpstream(out, streamID: streamID, record: record)
+            flushToBridgeUpstream(out, bodyCount: data.count, streamID: streamID, record: record)
         } else {
             bridgeStream.pendingToUpstream.append(out)
+            bridgeStream.pendingBodyBytes += data.count
         }
     }
 
-    private func flushToBridgeUpstream(_ data: Data, streamID: UInt32, record: TLSRecordConnection) {
+    private func flushToBridgeUpstream(_ data: Data, bodyCount: Int, streamID: UInt32, record: TLSRecordConnection) {
         guard !data.isEmpty, phase != .torn else { return }
         let count = data.count
         writer(for: record, failingSession: false).assumeIsolated {
             $0.write(data) { [weak self] error in
-                self?.post(.bridgeUpstreamDrained(streamID: streamID, count: count, sendError: error))
+                self?.post(.bridgeUpstreamDrained(streamID: streamID, count: count, bodyCount: bodyCount, sendError: error))
             }
         }
     }
 
-    private func noteBridgeUpstreamDrained(streamID: UInt32, count: Int, sendError: Error?) {
+    private func noteBridgeUpstreamDrained(streamID: UInt32, count: Int, bodyCount: Int, sendError: Error?) {
         guard phase != .torn else { return }
         if let bridgeStream = bridgeStreams[streamID] {
             bridgeStream.unsentUpstreamBytes -= count
-            sessionUnsentUpstreamBytes -= count
+            bridgeClient?.assumeIsolated { $0.creditUploadDrained(streamID, bodyCount) }
         }
         if sendError != nil { bridgeClient?.assumeIsolated { $0.acceptResponseAborted(streamID: streamID) } }
     }
 
     private func bridgeAbortStream(_ streamID: UInt32) {
         guard let bridgeStream = bridgeStreams.removeValue(forKey: streamID) else { return }
-        sessionUnsentUpstreamBytes -= bridgeStream.unsentUpstreamBytes
         bridgeStream.tlsClient?.cancel()
         bridgeStream.connection?.cancel()
         bridgeStream.proxyClient?.cancel()
@@ -1716,6 +1699,7 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             record.cancel()
         }
         bridgeStream.responseStream.assumeIsolated { $0.markTorn() }
+        bridgeClient?.assumeIsolated { $0.releaseUpstream(streamID) }
     }
 
     private func abortBridgeStream(_ streamID: UInt32, acceptResponseAborted: Bool) {
@@ -1757,8 +1741,10 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             bridgeStream.upstreamRecord = record
             bridgeStream.handshakeDone = true
             let pending = bridgeStream.pendingToUpstream
+            let pendingBodyBytes = bridgeStream.pendingBodyBytes
             bridgeStream.pendingToUpstream = Data()
-            flushToBridgeUpstream(pending, streamID: streamID, record: record)
+            bridgeStream.pendingBodyBytes = 0
+            flushToBridgeUpstream(pending, bodyCount: pendingBodyBytes, streamID: streamID, record: record)
             spawn(.bridgeUpstreamPump(streamID: streamID))
         } catch {
             guard disarm() else {
@@ -1839,8 +1825,9 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
                 return
             case .transform(let responseStream, let data):
                 _ = await responseStream.transform(data)
-                guard phase != .torn else { return }
-                guard bridgeStreams[streamID] != nil else { return }
+                guard phase != .torn, bridgeStreams[streamID] != nil else { return }
+                await bridgeClient?.waitForResponseCapacity(streamID)
+                guard phase != .torn, bridgeStreams[streamID] != nil else { return }
             }
         }
     }

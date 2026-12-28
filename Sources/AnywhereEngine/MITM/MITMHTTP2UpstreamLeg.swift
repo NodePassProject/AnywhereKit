@@ -139,7 +139,7 @@ package actor MITMHTTP2UpstreamLeg {
             delegate?.upstreamLegWriteToOrigin(Codec.rstStream(streamID: upstreamStreamID, errorCode: Codec.ErrorCode.cancel))
         }
         responseStreams.removeValue(forKey: clientID)
-        drainCoupledStreams.remove(clientID)
+        heldCredits.removeValue(forKey: clientID)
         responseHalfClosed.remove(clientID)
         pendingRequestBodies.removeValue(forKey: clientID)
         openRequestStreams.remove(clientID)
@@ -153,7 +153,7 @@ package actor MITMHTTP2UpstreamLeg {
     private func finalizeResponseHalf(clientID: UInt32, originEnded: Bool) {
         if originEnded, openRequestStreams.contains(clientID) {
             responseStreams.removeValue(forKey: clientID)
-            drainCoupledStreams.remove(clientID)
+            heldCredits.removeValue(forKey: clientID)
             responseHalfClosed.insert(clientID)
             if let upstreamStreamID = upstreamStreamIDByClient[clientID] { unannouncedStreamCredit.removeValue(forKey: upstreamStreamID) }
         } else {
@@ -207,6 +207,7 @@ package actor MITMHTTP2UpstreamLeg {
         var headers: [(name: String, value: String)]
         let originatingRequest: MITMRequestLog.Record?
         let neverIndexed: Set<String>
+        var overflowCredit = 0
     }
     private struct StreamingResponse {
         let status: Int
@@ -222,7 +223,33 @@ package actor MITMHTTP2UpstreamLeg {
     }
     private var responseStreams: [UInt32: ResponseStream] = [:]
 
-    private var drainCoupledStreams: Set<UInt32> = []
+    private struct HeldCredit {
+        var owed = 0
+        var undrained = 0
+
+        mutating func hold(owed input: Int, undrained output: Int) -> Int {
+            owed += input
+            undrained += output
+            return undrained == 0 ? takeOwed() : 0
+        }
+
+        mutating func drain(_ byteCount: Int) -> Int {
+            guard byteCount < undrained else {
+                undrained = 0
+                return takeOwed()
+            }
+            let released = owed * byteCount / undrained
+            undrained -= byteCount
+            owed -= released
+            return released
+        }
+
+        private mutating func takeOwed() -> Int {
+            defer { owed = 0 }
+            return owed
+        }
+    }
+    private var heldCredits: [UInt32: HeldCredit] = [:]
 
     private var responseHalfClosed: Set<UInt32> = []
 
@@ -237,6 +264,8 @@ package actor MITMHTTP2UpstreamLeg {
     private static let receiveWindow = 4 * 1024 * 1024
 
     private static let creditAnnouncementThreshold = receiveWindow / 2
+
+    private static let bufferingOverflowCredit = max(0, MITMBodyCodec.maxBufferedBodyBytes - receiveWindow) + 1024 * 1024
 
     package init(
         host: String,
@@ -257,7 +286,7 @@ package actor MITMHTTP2UpstreamLeg {
         receiveBuffer = MITMByteBuffer()
         pendingRequestBodies.removeAll()
         responseStreams.removeAll()
-        drainCoupledStreams.removeAll()
+        heldCredits.removeAll()
         responseHalfClosed.removeAll()
         openRequestStreams.removeAll()
         queuedRequests.removeAll()
@@ -371,7 +400,11 @@ package actor MITMHTTP2UpstreamLeg {
             }
             return
         }
-        guard phase != .torn, openRequestStreams.contains(clientID) else { return }
+        guard phase != .torn else { return }
+        guard openRequestStreams.contains(clientID) else {
+            delegate?.upstreamLegRequestDrained(clientID: clientID, count: data.count)
+            return
+        }
         if pendingRequestBodies[clientID] == nil {
             pendingRequestBodies[clientID] = PendingRequestBody(streamWindow: flowController.serverInitialStreamWindow, endStream: false)
         }
@@ -825,18 +858,27 @@ package actor MITMHTTP2UpstreamLeg {
         }
 
         if rewriter.hasBufferedBodyRule(phase: .httpResponse, verdicts: verdicts) {
-            let codec = MITMBodyCodec.plan(for: HTTPHeader.firstValue(in: rewritten, named: "content-encoding"))
-            responseStreams[clientID] = .buffering(BufferedResponse(
-                data: Data(), codec: codec, status: status,
-                headers: rewritten, originatingRequest: head.originatingRequest, neverIndexed: head.neverIndexed
-            ))
-            return false
+            if Self.exceedsBufferLimit(rewritten) {
+                logger.warning(.mitm, "Body too large for rewrite", subject: host)
+            } else {
+                let codec = MITMBodyCodec.plan(for: HTTPHeader.firstValue(in: rewritten, named: "content-encoding"))
+                responseStreams[clientID] = .buffering(BufferedResponse(
+                    data: Data(), codec: codec, status: status,
+                    headers: rewritten, originatingRequest: head.originatingRequest, neverIndexed: head.neverIndexed
+                ))
+                return false
+            }
         }
 
         sink?.deliverResponseHead(streamID: clientID, status: status, headers: regular, endStream: false, neverIndexed: head.neverIndexed)
         responseStreams[clientID] = .passthrough
-        drainCoupledStreams.insert(clientID)
         return false
+    }
+
+    private static func exceedsBufferLimit(_ headers: [(name: String, value: String)]) -> Bool {
+        guard let raw = HTTPHeader.firstValue(in: headers, named: "content-length"),
+              let length = Int(raw.trimmingCharacters(in: .whitespaces)) else { return false }
+        return length > MITMBodyCodec.maxBufferedBodyBytes
     }
 
     private func parkForResponseGates(_ head: PendingResponseHead) -> Bool {
@@ -885,28 +927,25 @@ package actor MITMHTTP2UpstreamLeg {
             return false
         }
 
+        creditConnectionWindow(onWireLength)
         switch responseStreams[clientID] {
         case .passthrough:
-            creditConnectionWindow(onWireLength)
-            if drainCoupledStreams.contains(clientID) {
-                creditStreamWindow(upstreamStreamID, onWireLength - body.count)
-            } else {
-                creditStreamWindow(upstreamStreamID, onWireLength)
-            }
+            creditStreamWindow(upstreamStreamID, onWireLength - body.count)
+            holdStreamCredit(clientID: clientID, owed: body.count, undrained: body.count)
             sink?.deliverResponseData(streamID: clientID, body, endStream: endStream)
             if endStream { finalizeResponseHalf(clientID: clientID, originEnded: true) }
             return false
 
         case .buffering:
-            ackUpstream(upstreamStreamID: upstreamStreamID, length: onWireLength)
+            creditStreamWindow(upstreamStreamID, onWireLength - body.count)
             return appendBufferedResponse(clientID: clientID, body: body, endStream: endStream)
 
         case .streaming:
-            ackUpstream(upstreamStreamID: upstreamStreamID, length: onWireLength)
+            creditStreamWindow(upstreamStreamID, onWireLength - body.count)
             return handleStreamingData(streamID: clientID, body: body, endStream: endStream)
 
         case nil:
-            ackUpstream(upstreamStreamID: upstreamStreamID, length: onWireLength)
+            creditStreamWindow(upstreamStreamID, onWireLength)
             return false
         }
     }
@@ -922,8 +961,18 @@ package actor MITMHTTP2UpstreamLeg {
                 endStream: false,
                 neverIndexed: buffer.neverIndexed
             )
+            holdStreamCredit(
+                clientID: clientID,
+                owed: buffer.data.count - min(buffer.overflowCredit, buffer.data.count),
+                undrained: buffer.data.count
+            )
             sink?.deliverResponseData(streamID: clientID, buffer.data, endStream: false)
             return false
+        }
+        if !endStream, buffer.overflowCredit == 0, buffer.data.count >= Self.creditAnnouncementThreshold,
+           let upstreamStreamID = upstreamStreamIDByClient[clientID] {
+            buffer.overflowCredit = Self.bufferingOverflowCredit
+            delegate?.upstreamLegWriteToOrigin(Codec.windowUpdate(streamID: upstreamStreamID, increment: Self.bufferingOverflowCredit))
         }
         responseStreams[clientID] = .buffering(buffer)
         if endStream { return runResponseScripts(clientID) }
@@ -940,14 +989,16 @@ package actor MITMHTTP2UpstreamLeg {
         unannouncedStreamCredit[upstreamStreamID, default: 0] += byteCount
     }
 
-    private func ackUpstream(upstreamStreamID: UInt32, length: Int) {
-        creditStreamWindow(upstreamStreamID, length)
-        creditConnectionWindow(length)
+    private func holdStreamCredit(clientID: UInt32, owed: Int, undrained: Int) {
+        guard let upstreamStreamID = upstreamStreamIDByClient[clientID] else { return }
+        let released = heldCredits[clientID, default: HeldCredit()].hold(owed: owed, undrained: undrained)
+        creditStreamWindow(upstreamStreamID, released)
     }
 
     package func creditDrainedResponse(clientID: UInt32, _ byteCount: Int) {
-        guard phase != .torn, byteCount > 0, drainCoupledStreams.contains(clientID), let upstreamStreamID = upstreamStreamIDByClient[clientID] else { return }
-        creditStreamWindow(upstreamStreamID, byteCount)
+        guard phase != .torn, byteCount > 0, let upstreamStreamID = upstreamStreamIDByClient[clientID],
+              let released = heldCredits[clientID]?.drain(byteCount) else { return }
+        creditStreamWindow(upstreamStreamID, released)
         announceStreamCreditIfDue(upstreamStreamID)
     }
 
@@ -1096,6 +1147,7 @@ package actor MITMHTTP2UpstreamLeg {
         guard case .streaming(let streamingResponse)? = responseStreams[streamID] else { return false }
         if streamingResponse.cursor.mutable.withLock({ $0.isBypassed }) {
             advanceStreaming(streamID)
+            holdStreamCredit(clientID: streamID, owed: body.count, undrained: body.count)
             deliverStreamingFrame(streamID: streamID, body: body, endStream: endStream, trailers: trailers)
             return false
         }
@@ -1122,6 +1174,7 @@ package actor MITMHTTP2UpstreamLeg {
                 self.assumeIsolated { leg in
                     guard leg.phase != .torn else { return }
                     leg.advanceStreaming(streamID, growth: result.body.count - body.count)
+                    leg.holdStreamCredit(clientID: streamID, owed: body.count, undrained: result.body.count)
                     leg.deliverStreamingFrame(streamID: streamID, body: result.body, endStream: endStream, trailers: trailers)
                     leg.resumeAfterScript()
                 }

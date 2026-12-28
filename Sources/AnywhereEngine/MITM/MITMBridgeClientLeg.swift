@@ -48,6 +48,10 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
 
     private static let creditAnnouncementThreshold = receiveWindow / 2
 
+    private static let bufferingOverflowCredit = max(0, MITMBodyCodec.maxBufferedBodyBytes - receiveWindow) + 1024 * 1024
+
+    private static let responseBacklogLimit = 512 * 1024
+
     // MARK: Connection state
 
     package enum Phase: PhaseTransitionable {
@@ -104,6 +108,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         let isScripted: Bool
         let resolvedUpstream: (host: String, port: UInt16?)?
         let originalURL: String?
+        var overflowCredit = 0
     }
 
     private enum RequestStream {
@@ -130,9 +135,34 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     private var unannouncedConnCredit = 0
     private var unannouncedStreamCredit: [UInt32: Int] = [:]
 
-    package var isUploadDrainCoupled = false
+    private var responseCapacityWaiters: [UInt32: CheckedContinuation<Void, Never>] = [:]
 
-    private var streamDeferredUpload: Set<UInt32> = []
+    // MARK: Upload backpressure
+
+    package enum UpstreamBinding {
+        case undetermined
+        case h1
+        case h2
+
+        fileprivate var uploadBudget: Int {
+            switch self {
+            case .undetermined: 4 * 1024 * 1024
+            case .h1: 8 * 1024 * 1024
+            case .h2: .max
+            }
+        }
+    }
+
+    private struct Upload {
+        var undrained = 0
+        var prepaidCredit = 0
+        var hasEnded = false
+    }
+
+    private var upstreamBinding: UpstreamBinding = .undetermined
+    private var uploads: [UInt32: Upload] = [:]
+    private var undrainedUploadBytes = 0
+    private var withheldConnCredit = 0
 
     package init(
         host: String,
@@ -157,9 +187,25 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         pendingStreamCredit.removeAll()
         unannouncedConnCredit = 0
         unannouncedStreamCredit.removeAll()
-        streamDeferredUpload.removeAll()
+        uploads.removeAll()
+        undrainedUploadBytes = 0
+        withheldConnCredit = 0
         pending = nil
+        let waiters = responseCapacityWaiters
+        responseCapacityWaiters.removeAll()
         continuation?.resume()
+        for waiter in waiters.values { waiter.resume() }
+    }
+
+    package func bindUpstream(_ binding: UpstreamBinding) {
+        guard phase != .torn else { return }
+        upstreamBinding = binding
+        releaseWithheldConnCredit()
+    }
+
+    package func releaseUpstream(_ streamID: UInt32) {
+        discardUpload(streamID)
+        resumeResponseCapacityWaiter(streamID)
     }
 
     package func rejectStream(_ streamID: UInt32, errorCode: UInt32) {
@@ -270,16 +316,20 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     }
 
     private func announceDueCredits() {
-        if unannouncedConnCredit >= Self.creditAnnouncementThreshold {
-            delegate?.clientLegWriteToClient(Codec.windowUpdate(streamID: 0, increment: unannouncedConnCredit))
-            unannouncedConnCredit = 0
-        }
+        announceConnCreditIfDue()
         var announced: [UInt32] = []
         for (streamID, credit) in unannouncedStreamCredit where credit >= Self.creditAnnouncementThreshold {
             delegate?.clientLegWriteToClient(Codec.windowUpdate(streamID: streamID, increment: credit))
             announced.append(streamID)
         }
         for streamID in announced { unannouncedStreamCredit.removeValue(forKey: streamID) }
+    }
+
+    private func announceConnCreditIfDue() {
+        guard phase != .torn, unannouncedConnCredit >= Self.creditAnnouncementThreshold else { return }
+        let credit = unannouncedConnCredit
+        unannouncedConnCredit = 0
+        delegate?.clientLegWriteToClient(Codec.windowUpdate(streamID: 0, increment: credit))
     }
 
     private func announceStreamCreditIfDue(_ streamID: UInt32) {
@@ -382,7 +432,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         paceStates.removeValue(forKey: id)
         pendingStreamCredit.removeValue(forKey: id)
         unannouncedStreamCredit.removeValue(forKey: id)
-        streamDeferredUpload.remove(id)
+        releaseUpstream(id)
         if wasOpen { delegate?.clientLegAbortRequest(streamID: id) }
     }
 
@@ -632,7 +682,6 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         case .chunked: remaining = nil
         }
         requestStreams[streamID] = .streaming(remaining: remaining)
-        if isUploadDrainCoupled, !endStream { streamDeferredUpload.insert(streamID) }
         delegate?.clientLegSendRequestHead(head, url: gateURL, endStream: endStream)
         if endStream { requestStreams.removeValue(forKey: streamID) }
         return false
@@ -715,19 +764,18 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             fail("DATA with invalid padding")
             return false
         }
+        guard withheldConnCredit + unannouncedConnCredit + onWireLength <= Self.receiveWindow else {
+            fail("DATA beyond the connection window", code: Codec.ErrorCode.flowControlError)
+            return false
+        }
         let endStream = frame.flags & 0x1 != 0
         let id = frame.streamID
         defer { if endStream { unannouncedStreamCredit.removeValue(forKey: id) } }
 
         switch requestStreams[id] {
         case .streaming(let remaining):
-            if streamDeferredUpload.contains(id) {
-                unannouncedConnCredit += onWireLength
-                let padding = onWireLength - body.count
-                if padding > 0 { unannouncedStreamCredit[id, default: 0] += padding }
-            } else {
-                creditClientUpload(streamID: id, length: onWireLength)
-            }
+            creditClientUpload(streamID: id, length: onWireLength - body.count)
+            holdUpload(streamID: id, length: body.count)
             if let remaining {
                 guard body.count <= remaining else {
                     logger.warning(.mitm, "HTTP/2 client", cause: "body exceeds Content-Length", subject: host)
@@ -742,12 +790,15 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
                 }
                 if !endStream { requestStreams[id] = .streaming(remaining: left) }
             }
+            if endStream { markUploadEnded(id) }
             delegate?.clientLegSendRequestData(streamID: id, body, endStream: endStream)
             if endStream { finishRequestUpload(id) }
             return false
 
         case .buffering:
-            creditClientUpload(streamID: id, length: onWireLength)
+            creditClientUpload(streamID: id, length: onWireLength - body.count)
+            withheldConnCredit += body.count
+            releaseWithheldConnCredit()
             return appendBufferedRequest(streamID: id, body: body, endStream: endStream)
 
         case .answeredWithSynthesizedResponse:
@@ -770,6 +821,10 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         if !endStream, buffer.data.count > MITMBodyCodec.maxBufferedBodyBytes {
             return abandonBufferedToChunked(streamID: streamID, buffer: buffer)
         }
+        if !endStream, buffer.overflowCredit == 0, buffer.data.count >= Self.creditAnnouncementThreshold {
+            buffer.overflowCredit = Self.bufferingOverflowCredit
+            delegate?.clientLegWriteToClient(Codec.windowUpdate(streamID: streamID, increment: Self.bufferingOverflowCredit))
+        }
         requestStreams[streamID] = .buffering(buffer)
         if endStream { return finishBufferedRequest(streamID) }
         return false
@@ -784,6 +839,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
                 rstToClient(streamID, errorCode: Codec.ErrorCode.protocolError, abortUpstream: true)
                 return false
             }
+            markUploadEnded(streamID)
             if trailers.isEmpty {
                 delegate?.clientLegSendRequestData(streamID: streamID, Data(), endStream: true)
             } else {
@@ -813,6 +869,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         }
         let url = HTTPHeader.firstValue(in: buffer.rewrittenHeaders, named: ":path").map { "https://\(host)\($0)" }
         requestStreams[streamID] = .streaming(remaining: nil)
+        beginUpload(streamID, Upload(undrained: buffer.data.count, prepaidCredit: buffer.overflowCredit))
         delegate?.clientLegSendRequestHead(head, url: url, endStream: false)
         if !buffer.data.isEmpty { delegate?.clientLegSendRequestData(streamID: streamID, buffer.data, endStream: false) }
         return false
@@ -824,10 +881,56 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         unannouncedConnCredit += length
     }
 
+    private func holdUpload(streamID: UInt32, length: Int) {
+        guard length > 0 else { return }
+        uploads[streamID, default: Upload()].undrained += length
+        undrainedUploadBytes += length
+        withheldConnCredit += length
+        releaseWithheldConnCredit()
+    }
+
+    private func beginUpload(_ streamID: UInt32, _ upload: Upload) {
+        uploads[streamID] = upload
+        undrainedUploadBytes += upload.undrained
+    }
+
+    private func markUploadEnded(_ streamID: UInt32) {
+        guard let upload = uploads[streamID] else { return }
+        if upload.undrained > 0 {
+            uploads[streamID]?.hasEnded = true
+        } else {
+            uploads.removeValue(forKey: streamID)
+        }
+    }
+
+    private func discardUpload(_ streamID: UInt32) {
+        guard let upload = uploads.removeValue(forKey: streamID) else { return }
+        undrainedUploadBytes -= upload.undrained
+        releaseWithheldConnCredit()
+    }
+
+    private func releaseWithheldConnCredit() {
+        guard withheldConnCredit > 0, undrainedUploadBytes <= upstreamBinding.uploadBudget else { return }
+        unannouncedConnCredit += withheldConnCredit
+        withheldConnCredit = 0
+        announceConnCreditIfDue()
+    }
+
     package func creditUploadDrained(_ clientStreamID: UInt32, _ byteCount: Int) {
-        guard byteCount > 0, streamDeferredUpload.contains(clientStreamID) else { return }
-        unannouncedStreamCredit[clientStreamID, default: 0] += byteCount
-        announceStreamCreditIfDue(clientStreamID)
+        guard phase != .torn, byteCount > 0, var upload = uploads[clientStreamID] else { return }
+        let drained = min(byteCount, upload.undrained)
+        upload.undrained -= drained
+        undrainedUploadBytes -= drained
+        if upload.hasEnded {
+            uploads[clientStreamID] = upload.undrained > 0 ? upload : nil
+        } else {
+            let prepaid = min(drained, upload.prepaidCredit)
+            upload.prepaidCredit -= prepaid
+            uploads[clientStreamID] = upload
+            if drained > prepaid { unannouncedStreamCredit[clientStreamID, default: 0] += drained - prepaid }
+            announceStreamCreditIfDue(clientStreamID)
+        }
+        releaseWithheldConnCredit()
     }
 
     // MARK: Buffered request script application
@@ -940,6 +1043,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             return
         }
         let url = HTTPHeader.firstValue(in: headers, named: ":path").map { "https://\(host)\($0)" }
+        if !body.isEmpty { beginUpload(streamID, Upload(undrained: body.count, hasEnded: true)) }
         delegate?.clientLegSendRequestHead(head, url: url, endStream: body.isEmpty)
         if !body.isEmpty { delegate?.clientLegSendRequestData(streamID: streamID, body, endStream: true) }
     }
@@ -1048,7 +1152,11 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     }
 
     private func deliverResponseResetOnQueue(streamID: UInt32, errorCode: UInt32) {
-        guard phase != .torn, isLiveResponseStream(streamID) || requestStreams[streamID] != nil else { return }
+        guard phase != .torn else { return }
+        guard isLiveResponseStream(streamID) || requestStreams[streamID] != nil else {
+            releaseUpstream(streamID)
+            return
+        }
         rstToClient(streamID, errorCode: errorCode, abortUpstream: false)
     }
 
@@ -1114,8 +1222,19 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             finishClientStream(streamID, notifyUpstream: true)
         } else {
             paceStates[streamID] = paceState
+            if paceState.pending.count <= Self.responseBacklogLimit { resumeResponseCapacityWaiter(streamID) }
         }
         return progressed
+    }
+
+    package func waitForResponseCapacity(_ streamID: UInt32) async {
+        guard phase != .torn, responseCapacityWaiters[streamID] == nil,
+              let backlog = paceStates[streamID]?.pending.count, backlog > Self.responseBacklogLimit else { return }
+        await withCheckedContinuation { responseCapacityWaiters[streamID] = $0 }
+    }
+
+    private func resumeResponseCapacityWaiter(_ streamID: UInt32) {
+        responseCapacityWaiters.removeValue(forKey: streamID)?.resume()
     }
 
     private func distributeClientConnectionWindow() {
@@ -1133,12 +1252,13 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         streamMethods.removeValue(forKey: streamID)
         paceStates.removeValue(forKey: streamID)
         pendingStreamCredit.removeValue(forKey: streamID)
-        if isUploadDrainCoupled, isRequestUploading(streamID) {
+        resumeResponseCapacityWaiter(streamID)
+        if upstreamBinding == .h2, isRequestUploading(streamID) {
             return
         }
         requestStreams.removeValue(forKey: streamID)
         unannouncedStreamCredit.removeValue(forKey: streamID)
-        streamDeferredUpload.remove(streamID)
+        if upstreamBinding != .h2 { discardUpload(streamID) }
         if notifyUpstream { delegate?.clientLegResponseComplete(streamID: streamID) }
     }
 
@@ -1149,7 +1269,6 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
 
     private func finishRequestUpload(_ streamID: UInt32) {
         requestStreams.removeValue(forKey: streamID)
-        streamDeferredUpload.remove(streamID)
         if !isLiveResponseStream(streamID) {
             delegate?.clientLegResponseComplete(streamID: streamID)
         }
@@ -1162,7 +1281,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         pendingStreamCredit.removeValue(forKey: streamID)
         unannouncedStreamCredit.removeValue(forKey: streamID)
         requestStreams.removeValue(forKey: streamID)
-        streamDeferredUpload.remove(streamID)
+        releaseUpstream(streamID)
         if abortUpstream { delegate?.clientLegAbortRequest(streamID: streamID) }
     }
 }

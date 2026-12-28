@@ -171,13 +171,14 @@ package actor TunnelStack {
     package var rootTask: Task<Void, Never>?
 
     package enum NurseryJob {
-        case deferredRestart(proxy: Proxy, revalidateMode: Bool, delay: TimeInterval, generation: Int)
+        case deferredRestart(delay: TimeInterval, generation: Int)
     }
     package private(set) var nurseryJobs: AsyncStream<NurseryJob>
     package var nurseryJobContinuation: AsyncStream<NurseryJob>.Continuation
 
     package var packetFlow: NEPacketTunnelFlow?
     package var proxy: Proxy?
+    package var requestedProxy: Proxy?
 
     package struct OutputBufferState {
         package var generation: UInt64 = 0
@@ -282,6 +283,7 @@ package actor TunnelStack {
     package var lastRestartTime: TimeInterval = 0
     package var deferredRestartGeneration = 0
     package var deferredRestartScheduled = false
+    package var deferredRestartIsForced = false
     package var stopWaiters: [CheckedContinuation<Void, Never>] = []
 
     package var ipStackTick: Task<Void, Never>?

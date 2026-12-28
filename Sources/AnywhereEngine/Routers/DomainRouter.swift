@@ -382,6 +382,14 @@ package nonisolated final class DomainRouter: Sendable {
         routingState.withLock { $0.matcher.hasRules }
     }
 
+    package func hasIPRules(in scope: Scope?) -> Bool {
+        switch scope {
+        case .allRules: routingState.withLock { $0.matcher.hasIPRules }
+        case .adBlockOnly: routingState.withLock { $0.matcher.tiers[Tier.adBlock.rawValue].ipRuleCount > 0 }
+        case nil: false
+        }
+    }
+
     package func matchDomain(
         _ domain: String,
         scope: Scope?,

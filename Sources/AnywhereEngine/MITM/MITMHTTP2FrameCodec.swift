@@ -31,6 +31,7 @@ package nonisolated enum MITMHTTP2FrameCodec {
         package static let noError: UInt32        = 0x0
         package static let protocolError: UInt32  = 0x1
         package static let internalError: UInt32  = 0x2
+        package static let flowControlError: UInt32 = 0x3
         package static let frameSizeError: UInt32 = 0x6
         package static let refusedStream: UInt32  = 0x7
         package static let cancel: UInt32         = 0x8

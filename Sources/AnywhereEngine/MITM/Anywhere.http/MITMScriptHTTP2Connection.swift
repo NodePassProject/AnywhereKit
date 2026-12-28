@@ -123,6 +123,7 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
         self.readySignal = readySignal
         self.readyTask = Task { for try await _ in readyStream {} }
         (self.jobs, self.jobContinuation) = AsyncStream.makeStream(of: ConnectionJob.self)
+        (self.openings, self.openingContinuation) = AsyncStream.makeStream(of: Opening.self)
     }
 
     // MARK: - Task tree
@@ -131,6 +132,7 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
         case setup
         case setupDeadline
         case readLoop
+        case openStreams
         case streamSend(MITMScriptHTTP2Stream)
         case streamDeadline(MITMScriptHTTP2Stream)
         case streamIdle(MITMScriptHTTP2Stream)
@@ -138,6 +140,13 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
     }
     private let jobs: AsyncStream<ConnectionJob>
     private let jobContinuation: AsyncStream<ConnectionJob>.Continuation
+
+    private struct Opening: Sendable {
+        let stream: MITMScriptHTTP2Stream
+        let headerBlock: Data
+    }
+    private let openings: AsyncStream<Opening>
+    private let openingContinuation: AsyncStream<Opening>.Continuation
 
     private let setupDonePoke = AsyncInbox<Void>(capacity: 1)
 
@@ -159,6 +168,7 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
         case .setup: await runSetup()
         case .setupDeadline: await runSetupDeadline()
         case .readLoop: await runReadLoop()
+        case .openStreams: await runOpenStreams()
         case .streamSend(let stream): await stream.runSend()
         case .streamDeadline(let stream): await stream.runDeadline()
         case .streamIdle(let stream): await stream.runIdleLoop()
@@ -169,7 +179,24 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
     private func startStreamJobs(for stream: MITMScriptHTTP2Stream) {
         spawn(.streamDeadline(stream))
         spawn(.streamIdle(stream))
-        spawn(.streamSend(stream))
+    }
+
+    private func runOpenStreams() async {
+        for await opening in openings {
+            let stream = opening.stream
+            guard !stream.isFinished else { continue }
+            do {
+                try await sendHeaders(streamID: stream.streamID, headerBlock: opening.headerBlock, endStream: !stream.hasRequestBody)
+            } catch {
+                stream.failSend(error)
+                continue
+            }
+            if stream.noteHeadersSent() {
+                sendControlFrame(HTTP2Framer.rstStreamFrame(streamID: stream.streamID, errorCode: MITMHTTP2FrameCodec.ErrorCode.cancel))
+            } else if stream.hasRequestBody {
+                spawn(.streamSend(stream))
+            }
+        }
     }
 
     // MARK: - Multiplexer
@@ -202,8 +229,10 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
         maxBytes: Int,
         resourceTimeout: TimeInterval
     ) async throws -> MITMScriptHTTPClient.Response {
+        let headerBlock: Data
         do {
             try await ensureReady()
+            headerBlock = try MITMScriptHTTP2Stream.headerBlock(for: request, hostHeader: hostHeader)
         } catch {
             releaseReservation()
             throw error
@@ -226,13 +255,13 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
                 streamID: streamID,
                 connection: self,
                 request: request,
-                hostHeader: hostHeader,
                 maxBytes: maxBytes,
                 resourceTimeout: resourceTimeout,
                 responseSignal: responseSignal
             )
             state.streams[streamID] = stream
             state.sendWindows[streamID] = state.peerInitialWindowSize
+            openingContinuation.yield(Opening(stream: stream, headerBlock: headerBlock))
             return .go(stream)
         }
 
@@ -363,6 +392,7 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
         }
         let started = state.withLock { $0.transition(to: .prefaceSent) }
         guard started else { return }
+        spawn(.openStreams)
         spawn(.readLoop)
     }
 
@@ -660,10 +690,7 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
 
     // MARK: - Sending
 
-    package func sendHeaders(streamID: UInt32, headerBlock: Data, endStream: Bool) async throws {
-        guard headerBlock.count <= Int(Self.maxFrameSize) else {
-            throw AnywhereError.mitm(.requestHeadersTooLarge)
-        }
+    private func sendHeaders(streamID: UInt32, headerBlock: Data, endStream: Bool) async throws {
         let frame = HTTP2Framer.headersFrame(streamID: streamID, headerBlock: headerBlock, endStream: endStream)
         let transport = try currentTransport()
         try await transport.send(frame.serialized)
@@ -821,6 +848,7 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
         guard let (victims, rootTask) = teardownState else { return }
 
         jobContinuation.finish()
+        openingContinuation.finish()
         setupDonePoke.yield(())
         rootTask?.cancel()
         teardownTransport()

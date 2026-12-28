@@ -332,6 +332,10 @@ package nonisolated struct TieredRouteMatcher<Payload: Hashable> {
         return false
     }
 
+    package var hasIPRules: Bool {
+        tiers.contains { $0.ipRuleCount > 0 }
+    }
+
     package mutating func finalize(base: UnsafeBufferPointer<UInt8>) {
         for i in tiers.indices { tiers[i].finalize(base: base) }
     }

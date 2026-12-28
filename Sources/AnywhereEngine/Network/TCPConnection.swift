@@ -279,6 +279,7 @@ package actor TCPConnection: MITMSessionHost {
     private func applyIPRuleMatch() async {
         guard hostIsResolvedDomain, !ruleMatched, !routeIsPinned, phase != .closed,
               let stack, let policy, !policy.preventDNSLeak,
+              stack.domainRouter.hasIPRules(in: policy.ruleScope),
               let ip = await DNSResolver.requests.resolveHost(dstHost),
               phase != .closed,
               let match = stack.domainRouter.matchIP(ip, scope: policy.ruleScope, ignoringRejectIf: ignoresReject(for: mitmSNI ?? dstHost))
@@ -1234,7 +1235,8 @@ package actor TCPConnection: MITMSessionHost {
 
     private func ipRuleCandidate(forDialHost host: String) async -> String? {
         if let literal = Self.bareIPLiteral(host) { return literal }
-        guard let policy, !policy.preventDNSLeak else { return nil }
+        guard let policy, !policy.preventDNSLeak,
+              stack?.domainRouter.hasIPRules(in: policy.ruleScope) == true else { return nil }
         return await DNSResolver.requests.resolveHost(host)
     }
 

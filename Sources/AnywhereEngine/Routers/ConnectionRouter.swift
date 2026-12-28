@@ -89,7 +89,7 @@ package nonisolated final class ConnectionRouter: Sendable {
             )
         }
 
-        if !policy.preventDNSLeak, scope != nil {
+        if !policy.preventDNSLeak, domainRouter.hasIPRules(in: scope) {
             if let resolvedIP = DNSResolver.requests.cachedIPs(for: domain)?.first {
                 if let match = domainRouter.matchIP(resolvedIP, scope: scope, ignoringRejectIf: ignoresReject(for: domain, policy: policy)) {
                     return RouteDecision(

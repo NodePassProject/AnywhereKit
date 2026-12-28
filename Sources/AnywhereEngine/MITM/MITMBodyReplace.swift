@@ -63,13 +63,11 @@ package nonisolated enum MITMBodyReplace {
     private static let substitutionTimeLimitSeconds = 1
     private static let hardCapSeconds = 30
 
-    private static let substitutionInFlight = Atomic<Bool>(false)
+    private static let turns = SubstitutionTurns()
 
     private static func boundedReplace(_ text: String, operation: CompiledOperation) async -> Substitution {
-        guard substitutionInFlight.compareExchange(
-            expected: false, desired: true, ordering: .sequentiallyConsistent
-        ).exchanged else {
-            logger.warning(.mitm, "bodyReplace", cause: "concurrent substitution limit reached")
+        guard let turn = await turns.take() else {
+            logger.warning(.mitm, "bodyReplace", cause: "an earlier regex is still running past its time limit")
             return .failed
         }
 
@@ -82,7 +80,7 @@ package nonisolated enum MITMBodyReplace {
             hardCapMessage: {
                 "bodyReplace regex substitution did not return \(hardCapSeconds)s after blowing its soft budget over a \(byteCount) B body — a worker thread is permanently pinned by catastrophic backtracking and can't be reclaimed, leaving bodyReplace disabled process-wide. Crashing the Network Extension so the system relaunches it clean."
             },
-            onResolved: { substitutionInFlight.store(false, ordering: .sequentiallyConsistent) }
+            onResolved: { turns.finish() }
         )
 
         switch outcome {
@@ -91,8 +89,71 @@ package nonisolated enum MITMBodyReplace {
         case .completed(nil):
             return .unmatched
         case .timedOut:
+            turns.markOverrun(turn)
             logger.warning(.mitm, "bodyReplace", cause: "regex \(operation.search.pattern) timed out")
             return .failed
         }
+    }
+}
+
+private nonisolated final class SubstitutionTurns: Sendable {
+    private struct State {
+        var current: UInt64 = 0
+        var isBusy = false
+        var isOverrun = false
+        var waiters: [CheckedContinuation<UInt64?, Never>] = []
+
+        mutating func begin() -> UInt64 {
+            current += 1
+            isBusy = true
+            isOverrun = false
+            return current
+        }
+    }
+
+    private enum Admission {
+        case granted(UInt64)
+        case refused
+        case queued
+    }
+
+    private let state = Mutex(State())
+
+    func take() async -> UInt64? {
+        await withCheckedContinuation { continuation in
+            let admission: Admission = state.withLock { state in
+                guard state.isBusy else { return .granted(state.begin()) }
+                guard !state.isOverrun else { return .refused }
+                state.waiters.append(continuation)
+                return .queued
+            }
+            switch admission {
+            case .granted(let turn): continuation.resume(returning: turn)
+            case .refused: continuation.resume(returning: nil)
+            case .queued: break
+            }
+        }
+    }
+
+    func finish() {
+        let next = state.withLock { state -> (waiter: CheckedContinuation<UInt64?, Never>, turn: UInt64)? in
+            guard !state.waiters.isEmpty else {
+                state.isBusy = false
+                state.isOverrun = false
+                return nil
+            }
+            return (state.waiters.removeFirst(), state.begin())
+        }
+        next?.waiter.resume(returning: next?.turn)
+    }
+
+    func markOverrun(_ turn: UInt64) {
+        let refused = state.withLock { state -> [CheckedContinuation<UInt64?, Never>] in
+            guard state.isBusy, state.current == turn else { return [] }
+            state.isOverrun = true
+            defer { state.waiters = [] }
+            return state.waiters
+        }
+        for waiter in refused { waiter.resume(returning: nil) }
     }
 }

@@ -23,7 +23,6 @@ package nonisolated final class MITMScriptHTTP2Stream: Sendable {
     private let connectionBox: WeakConnection
     private var connection: MITMScriptHTTP2Connection? { connectionBox.value }
     private let request: URLRequest
-    private let hostHeader: String
     private let maxBytes: Int
     private let resourceTimeout: TimeInterval
 
@@ -72,7 +71,6 @@ package nonisolated final class MITMScriptHTTP2Stream: Sendable {
         streamID: UInt32,
         connection: MITMScriptHTTP2Connection,
         request: URLRequest,
-        hostHeader: String,
         maxBytes: Int,
         resourceTimeout: TimeInterval,
         responseSignal: AsyncThrowingStream<MITMScriptHTTPClient.Response, Error>.Continuation
@@ -80,7 +78,6 @@ package nonisolated final class MITMScriptHTTP2Stream: Sendable {
         self.streamID = streamID
         self.connectionBox = WeakConnection(value: connection)
         self.request = request
-        self.hostHeader = hostHeader
         self.maxBytes = maxBytes
         self.resourceTimeout = resourceTimeout
         self.responseSignal = responseSignal
@@ -89,8 +86,16 @@ package nonisolated final class MITMScriptHTTP2Stream: Sendable {
     // MARK: - Jobs
 
     package func runSend() async {
-        guard state.withLock({ $0.phase != .finished }) else { return }
-        await sendRequest()
+        guard !isFinished, let requestBody = request.httpBody else { return }
+        guard let connection else {
+            fail(AnywhereError.proxy(.http2, .notReady))
+            return
+        }
+        do {
+            try await connection.sendData(requestBody, on: self, endStream: true)
+        } catch {
+            fail(error)
+        }
     }
 
     package func runDeadline() async {
@@ -151,33 +156,32 @@ package nonisolated final class MITMScriptHTTP2Stream: Sendable {
 
     // MARK: - Request
 
-    private func sendRequest() async {
-        guard let connection else {
-            fail(AnywhereError.proxy(.http2, .notReady))
-            return
-        }
-        guard let headerBlock = buildHeaderBlock() else {
-            fail(AnywhereError.mitm(.invalidScriptRequest))
-            return
-        }
-        guard headerBlock.count <= Int(MITMScriptHTTP2Connection.maxFrameSize) else {
-            fail(AnywhereError.mitm(.requestHeadersTooLarge))
-            return
-        }
-        let requestBody = request.httpBody ?? Data()
-        let hasBody = !requestBody.isEmpty
-        state.withLock { $0.headersSent = true }
-        do {
-            try await connection.sendHeaders(streamID: streamID, headerBlock: headerBlock, endStream: !hasBody)
-            if hasBody {
-                try await connection.sendData(requestBody, on: self, endStream: true)
-            }
-        } catch {
-            fail(error)
+    package var isFinished: Bool { state.withLock { $0.phase == .finished } }
+
+    package var hasRequestBody: Bool { request.httpBody?.isEmpty == false }
+
+    package func noteHeadersSent() -> Bool {
+        state.withLock { state in
+            state.headersSent = true
+            return state.phase == .finished && !state.endStreamReceived
         }
     }
 
-    private func buildHeaderBlock() -> Data? {
+    package func failSend(_ error: Error) {
+        fail(error)
+    }
+
+    package static func headerBlock(for request: URLRequest, hostHeader: String) throws -> Data {
+        guard let block = encodeHeaderBlock(for: request, hostHeader: hostHeader) else {
+            throw AnywhereError.mitm(.invalidScriptRequest)
+        }
+        guard block.count <= Int(MITMScriptHTTP2Connection.maxFrameSize) else {
+            throw AnywhereError.mitm(.requestHeadersTooLarge)
+        }
+        return block
+    }
+
+    private static func encodeHeaderBlock(for request: URLRequest, hostHeader: String) -> Data? {
         guard let url = request.url,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         let method = (request.httpMethod ?? "GET").uppercased()

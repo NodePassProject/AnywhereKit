@@ -56,7 +56,7 @@ package nonisolated enum OutboundConnector {
 
         if isLoopbackOrPrivate(host) { return (.direct, nil) }
 
-        if !isLiteral, !context.preventDNSLeak,
+        if !isLiteral, !context.preventDNSLeak, router.hasIPRules(in: scope),
            let ip = await DNSResolver.requests.resolveHost(host),
            let ruleMatch = router.matchIP(ip, scope: scope, ignoringRejectIf: context.mitmPolicy.matches(host)) {
             return (ruleMatch.action, ruleMatch.ruleSetName)
@@ -84,9 +84,8 @@ package nonisolated enum OutboundConnector {
         case .default, .defaultProxy, .direct:
             return try await dialDirect(host: host, port: port)
         case .proxy(let id):
-            guard let context,
-                  let proxy = resolveProxy(for: id, context: context) else {
-                return try await dialDirect(host: host, port: port)
+            guard let context, let proxy = resolveProxy(for: id, context: context) ?? context.defaultProxy else {
+                throw AnywhereError.transport(.notConnected)
             }
             return try await dialProxy(proxy: proxy, host: host, port: port)
         }
