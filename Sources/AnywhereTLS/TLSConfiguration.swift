@@ -31,7 +31,7 @@ package nonisolated struct TLSConfiguration {
     package init(serverName: String, alpn: [String]? = nil,
          minVersion: TLSVersion? = nil, maxVersion: TLSVersion? = nil,
          echEnabled: Bool? = nil, echConfig: String? = nil,
-         fingerprint: TLSFingerprint = .default,
+         fingerprint: TLSFingerprint,
          insecureSkipVerify: Bool = false) {
         self.serverName = serverName
         self.alpn = alpn

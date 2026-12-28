@@ -101,7 +101,8 @@ package nonisolated struct NowhereConfiguration: Codable, Hashable, Sendable {
             serverName: host,
             alpn: [NowhereProtocol.applicationProtocol],
             minVersion: .tls13,
-            maxVersion: .tls13
+            maxVersion: .tls13,
+            fingerprint: .default
         )
     }
 }

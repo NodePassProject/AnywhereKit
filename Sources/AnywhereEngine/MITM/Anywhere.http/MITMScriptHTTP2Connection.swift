@@ -305,7 +305,7 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
             return
         }
 
-        let configuration = TLSConfiguration(serverName: host, alpn: ["h2", "http/1.1"], insecureSkipVerify: insecure)
+        let configuration = TLSConfiguration(serverName: host, alpn: ["h2", "http/1.1"], fingerprint: .plain, insecureSkipVerify: insecure)
         let client = TLSClient(configuration: configuration)
         state.withLock { $0.tlsClient = client }
         let tlsConnection: TLSRecordConnection

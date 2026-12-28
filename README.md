@@ -79,7 +79,7 @@ dialect's `unused`, which holds what the tests leave alone on purpose:
 
 | Suite | Checks |
 | --- | --- |
-| `TLSHandshakeTests` | every fingerprint on TLS 1.3 and 1.2, HelloRetryRequest, a server without hybrid key exchange that prefers AES-256-GCM-SHA384, an RSA certificate, and that a rejected certificate fails the handshake; the client and the server must report the same session |
+| `TLSHandshakeTests` | every fingerprint and the plain ClientHello on TLS 1.3 and 1.2, HelloRetryRequest, a server without hybrid key exchange that prefers AES-256-GCM-SHA384, an RSA certificate, and that a rejected certificate fails the handshake; the client and the server must report the same session |
 | `TLSStreamTests` | a megabyte in each direction against the testbed's pattern and digest, records and segments split at arbitrary points, and that a corrupted record is an error |
 | `TLSSessionTests` | a server below the minimum version, the server's alert on a refusal, a key update, and cancelling a handshake that gets no answer |
 

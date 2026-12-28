@@ -60,7 +60,8 @@ package nonisolated final class TLSStreamTransport: Sendable {
     package func connect() async throws {
         let configuration = TLSConfiguration(
             serverName: sni,
-            alpn: alpn
+            alpn: alpn,
+            fingerprint: .plain
         )
         let client = TLSClient(configuration: configuration)
         let claimed = phase.withLock { Phase.transition(&$0, to: .connecting(client)) }

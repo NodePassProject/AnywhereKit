@@ -409,6 +409,7 @@ package nonisolated struct TLSClientHelloBuilder {
         case .chrome133:  return buildChrome133(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn, mlkemEncapsulationKey: mlkemEncapsulationKey)
         case .firefox148: return buildFirefox148(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn, mlkemEncapsulationKey: mlkemEncapsulationKey, p256PublicKey: p256PublicKey)
         case .safari26:   return buildSafari26(random: random, serverName: serverName, publicKey: publicKey, alpn: alpn, mlkemEncapsulationKey: mlkemEncapsulationKey)
+        case .plain:      return buildPlain(serverName: serverName, publicKey: publicKey, alpn: alpn)
         }
     }
 
@@ -692,6 +693,45 @@ package nonisolated struct TLSClientHelloBuilder {
         for e in exts { extensionsData.append(e) }
 
         return (suites, extensionsData, true)
+    }
+
+    // MARK: - Plain
+
+    private static func buildPlain(
+        serverName: String, publicKey: Data, alpn: [String]?
+    ) -> (Data, Data, Bool) {
+        let suites = cipherSuitesData([
+            0x1301, 0x1302, 0x1303,
+            0xC02B, 0xC02F, 0xC02C, 0xC030,
+            0xCCA9, 0xCCA8,
+            0xC013, 0xC014,
+            0x009C, 0x009D,
+            0x002F, 0x0035
+        ])
+
+        let protocols = alpn ?? ["h2", "http/1.1"]
+
+        let exts: [Data] = [
+            buildSNIExtension(serverName: serverName),
+            extendedMasterSecretExt(),
+            renegotiationInfoExt(),
+            supportedGroupsExt([0x001D, 0x0017, 0x0018]),
+            ecPointFormatsExt(),
+            alpnExt(protocols),
+            signatureAlgorithmsExt([
+                0x0403, 0x0804, 0x0401,
+                0x0503, 0x0805, 0x0501,
+                0x0806, 0x0601
+            ]),
+            keyShareExt([(group: 0x001D, keyData: publicKey)]),
+            pskKeyExchangeModesExt(),
+            supportedVersionsExt([0x0304, 0x0303]),
+        ]
+
+        var extensionsData = Data()
+        for e in exts { extensionsData.append(e) }
+
+        return (suites, extensionsData, false)
     }
 
     // MARK: - Encrypted Client Hello (real ECH)

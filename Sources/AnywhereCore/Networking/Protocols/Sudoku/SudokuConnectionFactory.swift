@@ -436,7 +436,7 @@ package nonisolated final class SudokuConnectionFactory: Sendable {
         port: UInt16,
         overTunnel tunnel: ProxyConnection?
     ) async throws -> ProxyConnection {
-        let tls = TLSClient(configuration: TLSConfiguration(serverName: serverName, alpn: ["http/1.1"]))
+        let tls = TLSClient(configuration: TLSConfiguration(serverName: serverName, alpn: ["http/1.1"], fingerprint: .default))
         guard retainTLSClient(tls) else {
             tunnel?.cancel()
             throw AnywhereError.proxy(.sudoku, .connectionClosed(detail: nil))

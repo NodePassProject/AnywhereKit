@@ -355,11 +355,11 @@ package actor TLSClient {
         return TLS13ClientHandshake.Offer(
             clientHello: clientHello,
             sessionID: sessionId,
-            keyShares: TLS13ClientHandshake.KeyShares(x25519: privateKey, p256: p256PrivateKey, mlkem768: mlkemPrivateKey),
+            keyShares: TLS13ClientHandshake.KeyShares(x25519: privateKey, p256: p256PrivateKey, mlkem768: configuration.fingerprint.sendsHybridKeyShare ? mlkemPrivateKey : nil),
             applicationProtocols: protocols,
             requiresApplicationProtocol: false,
             signatureAlgorithms: customization?.signatureAlgorithms ?? TLSSignatureScheme.tls13HandshakeSignatureAlgorithms,
-            acceptsCompressedCertificate: true
+            acceptsCompressedCertificate: configuration.fingerprint.offersCertificateCompression
         )
     }
 

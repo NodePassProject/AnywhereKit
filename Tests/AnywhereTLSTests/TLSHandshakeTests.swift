@@ -34,18 +34,18 @@ struct TLSHandshakeTests {
 
     // MARK: - Fingerprints
 
-    @Test(arguments: TLSFingerprint.allCases, [TLSVersion.tls13, .tls12])
+    @Test(arguments: TLSFingerprint.allCases + [.plain], [TLSVersion.tls13, .tls12])
     func everyFingerprintCompletesTheHandshake(fingerprint: TLSFingerprint, version: TLSVersion) async throws {
         let connection = try await testbed.connect(to: version == .tls13 ? .tls13 : .tls12, fingerprint: fingerprint)
         let info = try await connection.info()
 
         #expect(info.tlsVersion == version)
-        #expect(info.group == (version == .tls13 ? TLSNamedGroup.x25519MLKEM768 : TLSNamedGroup.x25519))
+        #expect(info.group == (version == .tls13 && fingerprint != .plain ? TLSNamedGroup.x25519MLKEM768 : TLSNamedGroup.x25519))
         #expect(info.handshake == .full)
         try expectAgreement(between: connection, and: info)
     }
 
-    @Test(arguments: TLSFingerprint.allCases)
+    @Test(arguments: TLSFingerprint.allCases + [.plain])
     func helloRetryRequestIsAnswered(fingerprint: TLSFingerprint) async throws {
         let connection = try await testbed.connect(to: .retry, fingerprint: fingerprint)
         let info = try await connection.info()

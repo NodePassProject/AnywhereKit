@@ -680,7 +680,8 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
             serverName: host,
             alpn: [innerALPN],
             minVersion: .tls12,
-            maxVersion: .tls13
+            maxVersion: .tls13,
+            fingerprint: .plain
         )
         let client = TLSClient(configuration: configuration)
         tlsClient = client
@@ -1400,7 +1401,8 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             serverName: host,
             alpn: ["h2", "http/1.1"],
             minVersion: .tls12,
-            maxVersion: .tls13
+            maxVersion: .tls13,
+            fingerprint: .plain
         )
         let client = TLSClient(configuration: configuration)
         sharedUpstreamTLSClient = client
@@ -1732,7 +1734,8 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             serverName: host,
             alpn: ["http/1.1"],
             minVersion: .tls12,
-            maxVersion: .tls13
+            maxVersion: .tls13,
+            fingerprint: .plain
         )
         let client = TLSClient(configuration: configuration)
         bridgeStream.tlsClient = client

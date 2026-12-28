@@ -19,7 +19,7 @@ package nonisolated enum SampleData {
         RealityConfiguration(serverName: "example.com", publicKey: Data(repeating: 0, count: 32), shortId: Data())
     )
     private static let dummyTLS = XraySecurityLayer.tls(
-        TLSConfiguration(serverName: "example.com")
+        TLSConfiguration(serverName: "example.com", fingerprint: .default)
     )
 
     private static func sampleVLESS(

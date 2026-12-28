@@ -179,9 +179,7 @@ package nonisolated final class MITMScriptHTTPClient: Sendable {
         maxBytes: Int,
         resourceTimeout: TimeInterval
     ) async throws -> Response {
-        // ALPN pinned to http/1.1 (the exchange speaks only 1.1). `insecure` skips cert checks for
-        // this connection alone.
-        let tlsConfiguration = TLSConfiguration(serverName: host, alpn: ["http/1.1"], insecureSkipVerify: insecure)
+        let tlsConfiguration = TLSConfiguration(serverName: host, alpn: ["http/1.1"], fingerprint: .plain, insecureSkipVerify: insecure)
         let tlsClient = TLSClient(configuration: tlsConfiguration)
         let tlsConnection: TLSRecordConnection
         do {

@@ -15,6 +15,10 @@ package nonisolated enum TLSFingerprint: String, Codable, CaseIterable {
 
     case safari26 = "safari_26"
 
+    case plain = "plain"
+
+    package static let allCases: [TLSFingerprint] = [.chrome155, .chrome133, .firefox148, .safari26]
+
     package init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = TLSFingerprint(importValue: raw) ?? .default
@@ -26,12 +30,17 @@ package nonisolated enum TLSFingerprint: String, Codable, CaseIterable {
         case .chrome133:  return "Chrome 133"
         case .firefox148: return "Firefox 148"
         case .safari26:   return "Safari 26.3"
+        case .plain:      return "Plain"
         }
     }
 
     package static var `default`: TLSFingerprint { .chrome155 }
 
     package var sendsP256KeyShare: Bool { self == .firefox148 }
+
+    package var sendsHybridKeyShare: Bool { self != .plain }
+
+    package var offersCertificateCompression: Bool { self != .plain }
 
     package init(linkValue: String?) {
         guard let linkValue, !linkValue.isEmpty else {
@@ -42,7 +51,7 @@ package nonisolated enum TLSFingerprint: String, Codable, CaseIterable {
     }
 
     package init?(importValue: String) {
-        if let exact = TLSFingerprint(rawValue: importValue) {
+        if let exact = TLSFingerprint.allCases.first(where: { $0.rawValue == importValue }) {
             self = exact
             return
         }

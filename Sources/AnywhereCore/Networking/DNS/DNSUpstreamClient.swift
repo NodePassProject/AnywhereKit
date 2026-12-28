@@ -171,7 +171,6 @@ package nonisolated enum DNSUpstreamClient {
         request.httpBody = query
         request.setValue("application/dns-message", forHTTPHeaderField: "Content-Type")
         request.setValue("application/dns-message", forHTTPHeaderField: "Accept")
-        request.setValue(ProxyUserAgent.default, forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = TimeInterval(queryTimeout.components.seconds)
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
@@ -202,7 +201,6 @@ package nonisolated enum DNSUpstreamClient {
         request.httpBody = query
         request.setValue("application/dns-message", forHTTPHeaderField: "Content-Type")
         request.setValue("application/dns-message", forHTTPHeaderField: "Accept")
-        request.setValue(ProxyUserAgent.default, forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = TimeInterval(queryTimeout.components.seconds)
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
