@@ -34,6 +34,7 @@ package nonisolated enum CertificatePolicy {
             state.trustedFingerprints = AWCore.getTrustedCertificateFingerprints()
         }
         verifiedChains.withLock { $0.removeAll() }
+        NowhereEmber.shared.reset()
     }
 
     package static var allowInsecure: Bool {

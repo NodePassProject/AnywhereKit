@@ -110,6 +110,7 @@ package nonisolated struct NowhereConfiguration: Codable, Hashable, Sendable {
 package nonisolated struct NowhereRuntimeConfiguration: Hashable, Sendable {
     private struct DerivedKeys: Sendable {
         let auth: NowhereProtocol.AuthKey
+        let standbyLifetime: Duration
         let morph: NowhereMorph.Keys
     }
 
@@ -121,6 +122,7 @@ package nonisolated struct NowhereRuntimeConfiguration: Hashable, Sendable {
             if let keys = cache[sharedKey] { return keys }
             let keys = DerivedKeys(
                 auth: NowhereProtocol.deriveAuthKey(sharedKey: sharedKey),
+                standbyLifetime: NowhereProtocol.standbyLifetime(for: sharedKey),
                 morph: NowhereMorph.deriveKeys(sharedKey: sharedKey)
             )
             if cache.count >= keyCacheLimit { cache.removeAll(keepingCapacity: true) }
@@ -140,6 +142,7 @@ package nonisolated struct NowhereRuntimeConfiguration: Hashable, Sendable {
     package let morph: Bool
     package let morphPrelude: NowhereMorphPrelude
     package let authKey: NowhereProtocol.AuthKey
+    package let standbyLifetime: Duration
     package let morphKeys: NowhereMorph.Keys?
 
     package init(
@@ -164,6 +167,7 @@ package nonisolated struct NowhereRuntimeConfiguration: Hashable, Sendable {
         morphPrelude = configuration.morphPrelude
         let keys = Self.derivedKeys(for: configuration.key)
         authKey = keys.auth
+        standbyLifetime = keys.standbyLifetime
         morphKeys = configuration.morph ? keys.morph : nil
     }
 

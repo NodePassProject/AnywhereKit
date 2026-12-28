@@ -10,7 +10,7 @@ import Synchronization
 import AnywhereBase
 import AnywhereTLS
 
-package actor NowhereTCPConnection: ProxyConnection {
+package actor NowhereTCPConnection {
     private enum Phase: PhaseTransitionable {
         case idle
         case opening
@@ -44,6 +44,7 @@ package actor NowhereTCPConnection: ProxyConnection {
 
     private nonisolated let lifecycle = Mutex(Lifecycle())
 
+    private var standbyRead: Task<Data, Error>?
     private var pendingData = Data()
     private var receiveInProgress = false
 
@@ -71,23 +72,90 @@ package actor NowhereTCPConnection: ProxyConnection {
         lifecycle.withLock { $0.tlsVersion }
     }
 
-    package func openFresh(
+    nonisolated var isOpening: Bool {
+        lifecycle.withLock { $0.phase == .opening }
+    }
+
+    func prepareStandby(route: NowhereEmber.Route) async throws {
+        let (transport, auth) = try await prepare()
+        try await transport.send(auth)
+        standbyRead = Task.detached { [weak self, weak route] in
+            defer {
+                if let self, route?.discard(self) == true { self.cancel() }
+            }
+            return try await Self.receiveFlowResult(from: transport)
+        }
+    }
+
+    func openFlow(
         request: Data,
-        initialData: Data? = nil
+        initialData: Data?,
+        route: NowhereEmber.Route?,
+        cutoff: UInt64?
     ) async throws {
         try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            try await performOpen(request: request, initialData: initialData)
-            try Task.checkCancellation()
+            do {
+                try Task.checkCancellation()
+                let transport: any ByteTransport
+                if let cutoff {
+                    guard let existing = lifecycle.withLock({ $0.transport }), standbyRead != nil else {
+                        throw terminalError()
+                    }
+                    transport = existing
+                    try await submit(frame: request, transport: transport, route: route, cutoff: cutoff)
+                } else {
+                    let (fresh, auth) = try await prepare()
+                    transport = fresh
+                    var frame = auth
+                    frame.append(request)
+                    try await submit(frame: frame, transport: transport, route: route, cutoff: nil)
+                }
+                try Task.checkCancellation()
+                guard lifecycle.withLock({ $0.transition(to: .ready) }) else {
+                    throw terminalError()
+                }
+                if let initialData, !initialData.isEmpty {
+                    try await transport.send(initialData)
+                }
+                try Task.checkCancellation()
+            } catch {
+                let resolved = terminalError(fallback: error)
+                fail(resolved)
+                throw resolved
+            }
         } onCancel: {
             self.cancel()
         }
     }
 
-    private func performOpen(
-        request: Data,
-        initialData: Data? = nil
+    private func submit(
+        frame: Data,
+        transport: any ByteTransport,
+        route: NowhereEmber.Route?,
+        cutoff: UInt64?
     ) async throws {
+        do {
+            try await transport.send(frame)
+            route?.refill()
+            if let reader = standbyRead {
+                defer { standbyRead = nil }
+                pendingData = try await reader.value
+            } else {
+                pendingData = try await Self.receiveFlowResult(from: transport)
+            }
+        } catch {
+            switch error {
+            case AnywhereError.proxy(.nowhere, .flowRejected),
+                 AnywhereError.proxy(.nowhere, .protocolViolation):
+                break
+            default:
+                if let cutoff, !Task.isCancelled { route?.invalidate(through: cutoff) }
+            }
+            throw error
+        }
+    }
+
+    private func prepare() async throws -> (any ByteTransport, Data) {
         guard lifecycle.withLock({ $0.transition(to: .opening) }) else {
             throw AnywhereError.proxy(.nowhere, .notReady)
         }
@@ -103,105 +171,90 @@ package actor NowhereTCPConnection: ProxyConnection {
             throw terminalError()
         }
 
-        do {
-            let record: TLSRecordConnection
-            if configuration.morph {
-                let base: any ByteTransport
-                let directTCP: TCPTransport?
-                if let tunnel {
-                    base = TunneledTransport(tunnel: tunnel)
-                    directTCP = nil
-                } else {
-                    let tcp = TCPTransport(
-                        host: connectHost,
-                        port: configuration.proxyPort,
-                        resolution: configuration.resolution
-                    )
-                    base = tcp
-                    directTCP = tcp
-                }
-                guard let keys = configuration.morphKeys else {
-                    base.cancel()
-                    throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "missing Morph keys"))
-                }
-                let adoptedBase = lifecycle.withLock { state -> Bool in
-                    guard state.phase == .opening else { return false }
-                    state.transport = base
-                    return true
-                }
-                guard adoptedBase else {
-                    base.cancel()
-                    throw terminalError()
-                }
-                try Task.checkCancellation()
-                if let directTCP { try await directTCP.connect() }
-                record = try await NowhereMorph.connectTLS(
-                    client: client,
-                    base: base,
-                    keys: keys,
-                    cipher: configuration.cipher,
-                    grade: configuration.grade,
-                    prelude: configuration.morphPrelude
-                )
-            } else if let tunnel {
-                record = try await client.connect(overTunnel: tunnel)
+        let record: TLSRecordConnection
+        if configuration.morph {
+            let base: any ByteTransport
+            let directTCP: TCPTransport?
+            if let tunnel {
+                base = TunneledTransport(tunnel: tunnel)
+                directTCP = nil
             } else {
-                record = try await client.connect(
+                let tcp = TCPTransport(
                     host: connectHost,
                     port: configuration.proxyPort,
                     resolution: configuration.resolution
                 )
+                base = tcp
+                directTCP = tcp
             }
-
-            let transport = TLSByteTransport(record)
-            let adoptedTransport = lifecycle.withLock { state -> Bool in
+            guard let keys = configuration.morphKeys else {
+                base.cancel()
+                throw AnywhereError.proxy(.nowhere, .protocolViolation(detail: "missing Morph keys"))
+            }
+            let adoptedBase = lifecycle.withLock { state -> Bool in
                 guard state.phase == .opening else { return false }
-                state.tlsClient = nil
-                state.transport = transport
-                state.tlsVersion = TLSVersion(rawValue: record.tlsVersion)
+                state.transport = base
                 return true
             }
-            guard adoptedTransport else {
-                transport.cancel()
+            guard adoptedBase else {
+                base.cancel()
                 throw terminalError()
             }
-
             try Task.checkCancellation()
-            guard record.negotiatedALPN == NowhereProtocol.applicationProtocol else {
-                throw AnywhereError.tls(.peerViolation(
-                    .noApplicationProtocol,
-                    reason: "portal did not negotiate the Nowhere application protocol"
-                ))
-            }
-            let exporter = try record.exportKeyingMaterial(
-                label: NowhereProtocol.authExporterLabel,
-                context: Data(),
-                length: 32
+            if let directTCP { try await directTCP.connect() }
+            record = try await NowhereMorph.connectTLS(
+                client: client,
+                base: base,
+                keys: keys,
+                cipher: configuration.cipher,
+                grade: configuration.grade,
+                prelude: configuration.morphPrelude
             )
-            let auth = try NowhereProtocol.makeAuthFrame(
-                authKey: configuration.authKey,
-                transport: .tlsTCP,
-                exporter: exporter
+        } else if let tunnel {
+            record = try await client.connect(overTunnel: tunnel)
+        } else {
+            record = try await client.connect(
+                host: connectHost,
+                port: configuration.proxyPort,
+                resolution: configuration.resolution
             )
-
-            var bootstrap = auth
-            bootstrap.append(request)
-            try await transport.send(bootstrap)
-            pendingData = try await receiveFlowResult(from: transport)
-            guard lifecycle.withLock({ $0.transition(to: .ready) }) else {
-                throw terminalError()
-            }
-            if let initialData, !initialData.isEmpty {
-                try await transport.send(initialData)
-            }
-        } catch {
-            let resolved = terminalError(fallback: error)
-            fail(resolved)
-            throw resolved
         }
+
+        let transport = TLSByteTransport(record)
+        let adoptedTransport = lifecycle.withLock { state -> Bool in
+            guard state.phase == .opening else { return false }
+            state.tlsClient = nil
+            state.transport = transport
+            state.tlsVersion = TLSVersion(rawValue: record.tlsVersion)
+            return true
+        }
+        guard adoptedTransport else {
+            transport.cancel()
+            throw terminalError()
+        }
+
+        try Task.checkCancellation()
+        guard record.negotiatedALPN == NowhereProtocol.applicationProtocol else {
+            throw AnywhereError.tls(.peerViolation(
+                .noApplicationProtocol,
+                reason: "portal did not negotiate the Nowhere application protocol"
+            ))
+        }
+        let exporter = try record.exportKeyingMaterial(
+            label: NowhereProtocol.authExporterLabel,
+            context: Data(),
+            length: 32
+        )
+        let auth = try NowhereProtocol.makeAuthFrame(
+            authKey: configuration.authKey,
+            transport: .tlsTCP,
+            exporter: exporter
+        )
+
+        return (transport, auth)
     }
 
-    private func receiveFlowResult(
+    private static func receiveFlowResult(
         from transport: any ByteTransport
     ) async throws -> Data {
         var buffer = Data()
@@ -220,7 +273,7 @@ package actor NowhereTCPConnection: ProxyConnection {
         guard let result = NowhereProtocol.decodeFlowResult(buffer) else {
             throw AnywhereError.proxy(
                 .nowhere,
-                .connectionClosed(detail: "invalid flow result")
+                .protocolViolation(detail: "invalid flow result")
             )
         }
         switch result {
@@ -330,3 +383,5 @@ package actor NowhereTCPConnection: ProxyConnection {
         finish(error: AnywhereError.proxy(.nowhere, .streamClosed))
     }
 }
+
+extension NowhereTCPConnection: ProxyConnection {}

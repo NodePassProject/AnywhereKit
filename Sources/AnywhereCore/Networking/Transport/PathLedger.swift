@@ -46,6 +46,7 @@ package nonisolated final class PathLedger: Sendable {
 
     package func notePathChange() {
         pathEpoch.wrappingAdd(1, ordering: .relaxed)
+        NowhereEmber.shared.reset()
     }
 
     package func enroll(

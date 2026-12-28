@@ -76,7 +76,9 @@ package nonisolated enum LatencyTester {
 
         do {
             let ms = try await withTaskCancellationHandler {
-                let proxyConnection = try await Self.establishWarmedConnection(client: client)
+                let proxyConnection = try await NowhereEmber.$probing.withValue(true) {
+                    try await Self.establishWarmedConnection(client: client)
+                }
                 
                 let httpRequest = "HEAD / HTTP/1.1\r\nHost: \(Self.latencyHost)\r\nConnection: close\r\n\r\n".data(using: .utf8)!
                 try await proxyConnection.send(httpRequest)

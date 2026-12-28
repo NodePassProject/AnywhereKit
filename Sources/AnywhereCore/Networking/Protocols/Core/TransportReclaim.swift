@@ -11,7 +11,9 @@ package nonisolated enum TransportReclaim {
     package static func reclaimAll() {
         for proto in OutboundProtocol.allCases {
             switch proto {
-            case .nowhere:  NowhereClient.pool.reclaim()
+            case .nowhere:
+                NowhereEmber.shared.reset()
+                NowhereClient.pool.reclaim()
             case .vless:
                 VLESSEncryption0RTTCache.shared.clear()
                 XHTTPXMUXMultiplexerRegistry.shared.reclaim()
@@ -26,6 +28,7 @@ package nonisolated enum TransportReclaim {
     }
     
     package static func sealAll() {
+        NowhereEmber.shared.reset(sealed: true)
         NowhereClient.seal()
         AnyTLSMultiplexerRegistry.shared.seal()
         SudokuMultiplexerRegistry.shared.seal()
@@ -33,6 +36,7 @@ package nonisolated enum TransportReclaim {
     }
 
     package static func unsealAll() {
+        NowhereEmber.shared.reset(sealed: false)
         NowhereClient.unseal()
         AnyTLSMultiplexerRegistry.shared.unseal()
         SudokuMultiplexerRegistry.shared.unseal()

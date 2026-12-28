@@ -13,28 +13,35 @@ package nonisolated final class NowhereFlowOpenAttempt: Sendable {
     private struct State {
         var cancelled = false
         var connection: ProxyConnection?
+        var onTimeout: (@Sendable () -> Void)?
     }
     private let state = Mutex(State())
 
-    package func bind(_ connection: ProxyConnection) -> Bool {
+    package func bind(
+        _ connection: ProxyConnection,
+        onTimeout: (@Sendable () -> Void)? = nil
+    ) -> Bool {
         let accepted = state.withLock { state in
             guard !state.cancelled else { return false }
             state.connection = connection
+            state.onTimeout = onTimeout
             return true
         }
         if !accepted { connection.cancel() }
         return accepted
     }
 
-    package func cancel() {
-        let connection = state.withLock { state -> ProxyConnection? in
-            guard !state.cancelled else { return nil }
+    package func cancel(timedOut: Bool = false) {
+        let resources = state.withLock { state -> (ProxyConnection?, (@Sendable () -> Void)?) in
+            guard !state.cancelled else { return (nil, nil) }
             state.cancelled = true
-            let connection = state.connection
+            let resources = (state.connection, state.onTimeout)
             state.connection = nil
-            return connection
+            state.onTimeout = nil
+            return resources
         }
-        connection?.cancel()
+        if timedOut { resources.1?() }
+        resources.0?.cancel()
     }
 }
 
