@@ -114,7 +114,7 @@ extension Proxy {
                 params.append("host=\(ws.host)")
             }
             if ws.path != "/" {
-                params.append("path=\(ws.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ws.path)")
+                params.append("path=\(encodedQueryValue(ws.path))")
             }
             if ws.maxEarlyData > 0 {
                 params.append("ed=\(ws.maxEarlyData)")
@@ -124,16 +124,14 @@ extension Proxy {
                 params.append("host=\(hu.host)")
             }
             if hu.path != "/" {
-                params.append("path=\(hu.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? hu.path)")
+                params.append("path=\(encodedQueryValue(hu.path))")
             }
         case .grpc(let grpc):
             if !grpc.serviceName.isEmpty {
-                let encoded = grpc.serviceName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? grpc.serviceName
-                params.append("serviceName=\(encoded)")
+                params.append("serviceName=\(encodedQueryValue(grpc.serviceName))")
             }
             if !grpc.authority.isEmpty {
-                let encoded = grpc.authority.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? grpc.authority
-                params.append("authority=\(encoded)")
+                params.append("authority=\(encodedQueryValue(grpc.authority))")
             }
             if grpc.multiMode {
                 params.append("mode=multi")
@@ -143,7 +141,7 @@ extension Proxy {
                 params.append("host=\(xhttp.host)")
             }
             if xhttp.path != "/" {
-                params.append("path=\(xhttp.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? xhttp.path)")
+                params.append("path=\(encodedQueryValue(xhttp.path))")
             }
             if xhttp.mode != .auto {
                 params.append("mode=\(xhttp.mode.rawValue)")

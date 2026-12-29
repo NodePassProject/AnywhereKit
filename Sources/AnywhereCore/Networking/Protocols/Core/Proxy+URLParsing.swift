@@ -255,7 +255,7 @@ nonisolated extension Proxy {
     
     private static func parseSudoku(url: String) throws -> Proxy {
         let encoded = String(url.dropFirst("sudoku://".count))
-        guard let payload = Data(base64URLEncoded: encoded),
+        guard let payload = decodeBase64(encoded),
               let json = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
             throw AnywhereError.parse(.invalidURL("Invalid Sudoku short link payload"))
         }
@@ -383,7 +383,7 @@ nonisolated extension Proxy {
             (method, password) = try decodeShadowsocksUserInfo(userInfo)
             (host, port) = try parseHostPort(serverPart)
         } else {
-            guard let decoded = Data(base64URLEncoded: urlWithoutScheme),
+            guard let decoded = decodeBase64(urlWithoutScheme),
                   let decodedString = String(data: decoded, encoding: .utf8) else {
                 throw AnywhereError.parse(.invalidURL("Invalid SS URL encoding"))
             }
@@ -418,13 +418,15 @@ nonisolated extension Proxy {
             let rawPassword = String(userInfo[userInfo.index(after: colonIndex)...])
             return (method, rawPassword.removingPercentEncoding ?? rawPassword)
         }
-        guard let decoded = Data(base64URLEncoded: userInfo),
-              let decodedString = String(data: decoded, encoding: .utf8),
-              let colonIndex = decodedString.firstIndex(of: ":") else {
+        let unescaped = userInfo.removingPercentEncoding ?? userInfo
+        let credentials = unescaped.contains(":")
+            ? unescaped
+            : Data(base64URLEncoded: unescaped).flatMap { String(data: $0, encoding: .utf8) }
+        guard let credentials, let colonIndex = credentials.firstIndex(of: ":") else {
             throw AnywhereError.parse(.invalidURL("Invalid SS user info encoding"))
         }
-        let method = String(decodedString[..<colonIndex])
-        let password = String(decodedString[decodedString.index(after: colonIndex)...])
+        let method = String(credentials[..<colonIndex])
+        let password = String(credentials[credentials.index(after: colonIndex)...])
         return (method, password)
     }
 
@@ -653,11 +655,15 @@ nonisolated extension Proxy {
     private static func base64DecodedBody(_ string: String) -> String? {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
-              let data = Data(base64URLEncoded: trimmed),
+              let data = decodeBase64(trimmed),
               let decoded = String(data: data, encoding: .utf8) else {
             return nil
         }
         return decoded
+    }
+
+    private static func decodeBase64(_ string: String) -> Data? {
+        Data(base64URLEncoded: string.removingPercentEncoding ?? string)
     }
 
     // MARK: - Parsing Helpers
@@ -742,7 +748,7 @@ nonisolated extension Proxy {
     }
     
     package static func parseHostPort(_ string: String, defaultPort: UInt16? = nil) throws -> (String, UInt16) {
-        let host: String
+        var host: String
         let portString: String?
         if string.hasPrefix("[") {
             guard let closeBracket = string.firstIndex(of: "]") else {
@@ -760,6 +766,10 @@ nonisolated extension Proxy {
             }
         } else if let colonIndex = string.lastIndex(of: ":") {
             host = String(string[..<colonIndex])
+            host = host.removingPercentEncoding ?? host
+            if host.hasPrefix("["), host.hasSuffix("]") {
+                host = String(host.dropFirst().dropLast())
+            }
             portString = String(string[string.index(after: colonIndex)...])
         } else {
             host = string
