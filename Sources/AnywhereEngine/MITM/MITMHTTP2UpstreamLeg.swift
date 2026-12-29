@@ -279,6 +279,19 @@ package actor MITMHTTP2UpstreamLeg {
         self.sessionContext = sessionContext
     }
 
+    package func close() -> Set<UInt32> {
+        guard phase != .torn else { return [] }
+        transition(to: .goingAway)
+        refuseAllQueued()
+        let answered = responseHalfClosed
+        let unanswered = Set(upstreamStreamIDByClient.keys).subtracting(answered)
+        for clientID in answered.union(unanswered) { releaseStream(clientID: clientID) }
+        for clientID in answered {
+            sink?.deliverRequestAbandoned(streamID: clientID, errorCode: Codec.ErrorCode.noError)
+        }
+        return unanswered
+    }
+
     package func markTorn() {
         transition(to: .torn)
         let continuation = parkedContinuation
@@ -665,8 +678,14 @@ package actor MITMHTTP2UpstreamLeg {
     private func handleUpstreamRST(_ frame: Codec.RawFrame) {
         let upstreamStreamID = frame.streamID
         guard upstreamStreamID != 0, let clientID = clientStreamIDByUpstream[upstreamStreamID] else { return }
+        let errorCode = Self.rstErrorCode(frame.payload)
+        let isAnswered = responseHalfClosed.contains(clientID)
         releaseStream(clientID: clientID)
-        sink?.deliverResponseReset(streamID: clientID, errorCode: Self.rstErrorCode(frame.payload))
+        if isAnswered {
+            sink?.deliverRequestAbandoned(streamID: clientID, errorCode: errorCode)
+        } else {
+            sink?.deliverResponseReset(streamID: clientID, errorCode: errorCode)
+        }
     }
 
     private static func rstErrorCode(_ payload: Data) -> UInt32 {

@@ -115,6 +115,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         case streaming(remaining: Int?)
         case buffering(BufferedRequest)
         case answeredWithSynthesizedResponse
+        case abandoned(errorCode: UInt32)
     }
     private var requestStreams: [UInt32: RequestStream] = [:]
     private var streamMethods: [UInt32: String] = [:]
@@ -805,6 +806,11 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             creditClientUpload(streamID: id, length: onWireLength)
             return false
 
+        case .abandoned:
+            unannouncedConnCredit += onWireLength
+            if endStream { finishRequestUpload(id) }
+            return false
+
         case nil:
             if id > highestStreamID {
                 fail("DATA on idle stream \(id)")
@@ -849,6 +855,9 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             return false
         case .buffering:
             return finishBufferedRequest(streamID)
+        case .abandoned:
+            finishRequestUpload(streamID)
+            return false
         default:
             return false
         }
@@ -1160,11 +1169,43 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         rstToClient(streamID, errorCode: errorCode, abortUpstream: false)
     }
 
-    // MARK: - HTTP/1.1 upstream response failure
+    package nonisolated func deliverRequestAbandoned(streamID: UInt32, errorCode: UInt32) {
+        assumeIsolated { $0.abandonRequest(streamID: streamID, errorCode: errorCode) }
+    }
+
+    package func abandonRequest(streamID: UInt32, errorCode: UInt32) {
+        guard phase != .torn else { return }
+        releaseUpstream(streamID)
+        guard isRequestUploading(streamID) else { return }
+        if isLiveResponseStream(streamID) {
+            requestStreams[streamID] = .abandoned(errorCode: errorCode)
+        } else {
+            rstToClient(streamID, errorCode: errorCode, abortUpstream: false)
+        }
+    }
+
+    // MARK: - Upstream response failure
 
     package func acceptResponseAborted(streamID: UInt32) {
-        guard phase != .torn else { return }
+        guard phase != .torn, paceStates[streamID]?.sawEnd != true else { return }
         deliverResponseReset(streamID: streamID)
+    }
+
+    package func failUnfinishedResponse(streamID: UInt32) {
+        guard phase != .torn, isLiveResponseStream(streamID) else { return }
+        if paceStates[streamID] == nil {
+            logger.warning(.mitm, "Upstream closed without a response", subject: host)
+            failStream(streamID: streamID, status: 502, message: "Bad Gateway")
+        } else {
+            acceptResponseAborted(streamID: streamID)
+        }
+    }
+
+    package func hasOpenResponses(besides excluded: Set<UInt32> = []) -> Bool {
+        Set(streamMethods.keys).union(paceStates.keys).subtracting(excluded).contains { streamID in
+            if case .buffering = requestStreams[streamID] { return false }
+            return true
+        }
     }
 
     // MARK: Client-bound body pacing
@@ -1253,7 +1294,9 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         paceStates.removeValue(forKey: streamID)
         pendingStreamCredit.removeValue(forKey: streamID)
         resumeResponseCapacityWaiter(streamID)
-        if upstreamBinding == .h2, isRequestUploading(streamID) {
+        if case .abandoned(let errorCode) = requestStreams[streamID] {
+            rstToClient(streamID, errorCode: errorCode, abortUpstream: false)
+        } else if upstreamBinding == .h2, isRequestUploading(streamID) {
             return
         }
         requestStreams.removeValue(forKey: streamID)

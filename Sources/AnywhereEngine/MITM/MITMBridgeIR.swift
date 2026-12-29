@@ -47,6 +47,7 @@ package nonisolated protocol MITMResponseSink: AnyObject {
     func deliverResponseData(streamID: UInt32, _ data: Data, endStream: Bool)
     func deliverResponseTrailers(streamID: UInt32, _ trailers: [(name: String, value: String)])
     func deliverResponseReset(streamID: UInt32, errorCode: UInt32)
+    func deliverRequestAbandoned(streamID: UInt32, errorCode: UInt32)
 }
 
 extension MITMResponseSink {

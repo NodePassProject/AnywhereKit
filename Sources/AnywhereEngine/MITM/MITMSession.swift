@@ -278,6 +278,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
     private var sharedUpstreamConnection: ProxyConnection?
     private var sharedUpstreamProxyClient: ProxyClient?
     private var sharedUpstreamTLSClient: TLSClient?
+    private var isH2UpstreamClosed = false
 
     private var inbound: any MITMMessageRewriter { requestStream }
     private var outbound: any MITMMessageRewriter { responseStream }
@@ -342,6 +343,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
 
     private enum DeferredAction {
         case cancel(reason: Error?)
+        case legWriteFailed(leg: ObjectIdentifier, error: Error)
         case failInnerLegWith502(error: Error?)
         case failPendingBridgeRequests(reason: Error)
         case abortBridgeStream(streamID: UInt32, acceptResponseAborted: Bool)
@@ -359,6 +361,8 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         switch action {
         case .cancel(let reason):
             cancel(error: reason)
+        case .legWriteFailed(let leg, let error):
+            legWriteFailed(leg, error: error)
         case .failInnerLegWith502(let error):
             failInnerLegWith502(error)
         case .failPendingBridgeRequests(let reason):
@@ -766,7 +770,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         if let existing = legWriters[key] { return existing }
         var onFailure: (@Sendable (Error) -> Void)?
         if failingSession {
-            onFailure = { [weak self] error in self?.post(.cancel(reason: error)) }
+            onFailure = { [weak self] error in self?.post(.legWriteFailed(leg: key, error: error)) }
         }
         let writer = MITMLegWriter(leg: leg, sessionContext: sessionContext, onFailure: onFailure)
         legWriters[key] = writer
@@ -866,8 +870,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
                 do {
                     try await writeWithBackpressure(transformed, to: outer)
                 } catch {
-                    guard phase != .torn else { return }
-                    cancel(error: error)
+                    outerLegFailed(error)
                     return
                 }
                 continue
@@ -876,8 +879,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
             do {
                 try await drainWrites(to: outer)
             } catch {
-                guard phase != .torn else { return }
-                cancel(error: error)
+                outerLegFailed(error)
                 return
             }
             guard phase != .torn else { return }
@@ -899,6 +901,25 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
     private var awaitsResponse: Bool {
         guard requestStream.assumeIsolated({ $0.isBetweenMessages }) else { return false }
         return !requestLog.isHTTP1QueueEmpty || !responseStream.assumeIsolated { $0.isBetweenMessages }
+    }
+
+    private func legWriteFailed(_ leg: ObjectIdentifier, error: Error) {
+        if let record = sharedUpstreamRecord, ObjectIdentifier(record) == leg {
+            closeH2Upstream(error: error)
+        } else if let outer = outerRecord, ObjectIdentifier(outer) == leg {
+            outerLegFailed(error)
+        } else if let inner = innerRecord, ObjectIdentifier(inner) == leg {
+            cancel(error: error)
+        }
+    }
+
+    private func outerLegFailed(_ error: Error) {
+        guard phase == .live else { return }
+        guard requestLog.isHTTP1QueueEmpty, responseStream.assumeIsolated({ $0.isBetweenMessages }), let inner = innerRecord else {
+            cancel(error: error)
+            return
+        }
+        writeThenCancel(Data(), to: inner)
     }
 
     private func bufferUpstreamAndDial(_ transformed: Data, inner: any MITMByteLeg) {
@@ -1111,7 +1132,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
                 return
             }
             if let error {
-                cancel(error: error)
+                outerLegFailed(error)
                 return
             }
             guard let data, !data.isEmpty else {
@@ -1250,6 +1271,7 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             if failStreamIfOffBoundH2Upstream(head) { return }
             h2Rewriter.requestLog.recordHTTP2(streamID: head.clientStreamID, method: head.method, url: url, originalURL: head.originalURL)
             h2Upstream?.assumeIsolated { $0.sendRequestHead(head, endStream: endStream) }
+            closeBridgeIfDelivered()
         case .h1:
             openH1Stream(head, url: url)
         case .undetermined:
@@ -1299,7 +1321,9 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
     private func abortRequestUpstream(streamID: UInt32) {
         guard phase != .torn else { return }
         switch upstreamProtocol {
-        case .h2: h2Upstream?.assumeIsolated { $0.abortRequest(streamID: streamID) }
+        case .h2:
+            h2Upstream?.assumeIsolated { $0.abortRequest(streamID: streamID) }
+            closeBridgeIfDelivered()
         case .h1: bridgeAbortStream(streamID)
         case .undetermined:
             guard pendingRequestStreamIDs.contains(streamID) else { return }
@@ -1311,7 +1335,7 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
         assumeIsolated { $0.responseCompleteUpstream(streamID: streamID) }
     }
     private func responseCompleteUpstream(streamID: UInt32) {
-        if upstreamProtocol == .h1 { bridgeAbortStream(streamID) }
+        if upstreamProtocol == .h1 { bridgeAbortStream(streamID) } else { closeBridgeIfDelivered() }
     }
 
     // MARK: Pinned upstream failures
@@ -1526,17 +1550,45 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
                 data = nil
                 error = caught
             }
-            guard phase != .torn, let leg = h2Upstream else { return }
-            if let error {
-                cancel(error: error)
-                return
-            }
-            guard let data, !data.isEmpty else {
-                cancel(error: nil)
+            guard phase != .torn, !isH2UpstreamClosed, let leg = h2Upstream else { return }
+            guard error == nil, let data, !data.isEmpty else {
+                closeH2Upstream(error: error)
                 return
             }
             await leg.feed(data)
         }
+    }
+
+    private func closeH2Upstream(error: Error?) {
+        guard phase == .live, !isH2UpstreamClosed,
+              let leg = h2Upstream, let client = bridgeClient, let inner = innerRecord else { return }
+        isH2UpstreamClosed = true
+        if let error, !AnywhereError.isPeerClose(error) {
+            logger.report(.mitm, "Upstream read failed", subject: dstHost, error: error, request: requestID)
+        }
+        if let record = sharedUpstreamRecord {
+            sharedUpstreamRecord = nil
+            retireLeg(record)
+            record.cancel()
+        }
+        let unanswered = leg.assumeIsolated { $0.close() }
+        guard client.assumeIsolated({ $0.hasOpenResponses(besides: unanswered) }) else {
+            writeThenCancel(Data(), to: inner)
+            return
+        }
+        client.assumeIsolated { client in
+            client.sendGoAwayToClient(code: MITMHTTP2FrameCodec.ErrorCode.noError)
+            for streamID in unanswered {
+                client.abandonRequest(streamID: streamID, errorCode: MITMHTTP2FrameCodec.ErrorCode.noError)
+                client.failUnfinishedResponse(streamID: streamID)
+            }
+        }
+    }
+
+    private func closeBridgeIfDelivered() {
+        guard isH2UpstreamClosed, phase == .live, let client = bridgeClient, let inner = innerRecord,
+              !client.assumeIsolated({ $0.hasOpenResponses() }) else { return }
+        writeThenCancel(Data(), to: inner)
     }
 
     package nonisolated func upstreamLegWriteToOrigin(_ data: Data) {
@@ -1737,6 +1789,12 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
         if acceptResponseAborted { bridgeClient?.assumeIsolated { $0.acceptResponseAborted(streamID: streamID) } }
     }
 
+    private func failBridgeStream(_ streamID: UInt32) {
+        guard phase != .torn, bridgeStreams[streamID] != nil else { return }
+        bridgeAbortStream(streamID)
+        bridgeClient?.assumeIsolated { $0.failUnfinishedResponse(streamID: streamID) }
+    }
+
     private func startBridgeUpstreamHandshake(streamID: UInt32, host: String) {
         guard bridgeStreams[streamID]?.connection != nil else { return }
         spawn(.bridgeStreamHandshake(streamID: streamID, host: host))
@@ -1825,18 +1883,16 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
                 data = nil
                 error = caught
             }
-            enum Step { case stop, eof(MITMHTTP1Stream), transform(MITMHTTP1Stream, Data) }
+            enum Step { case stop, failed, eof(MITMHTTP1Stream), transform(MITMHTTP1Stream, Data) }
             let step: Step
             if phase == .torn {
                 step = .stop
-            } else if let bridgeStream = bridgeStreams[streamID], let client = bridgeClient {
+            } else if let bridgeStream = bridgeStreams[streamID] {
                 if let error {
                     if !AnywhereError.isPeerClose(error) {
                         logger.report(.mitm, "Upstream read failed", subject: dstHost, error: error, request: requestID)
                     }
-                    await client.acceptResponseAborted(streamID: streamID)
-                    bridgeAbortStream(streamID)
-                    step = .stop
+                    step = .failed
                 } else if let data, !data.isEmpty {
                     step = .transform(bridgeStream.responseStream, data)
                 } else {
@@ -1848,10 +1904,12 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             switch step {
             case .stop:
                 return
+            case .failed:
+                failBridgeStream(streamID)
+                return
             case .eof(let responseStream):
                 _ = await responseStream.finish()
-                guard phase != .torn else { return }
-                if bridgeStreams[streamID] != nil { bridgeAbortStream(streamID) }
+                failBridgeStream(streamID)
                 return
             case .transform(let responseStream, let data):
                 _ = await responseStream.transform(data)

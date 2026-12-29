@@ -354,11 +354,6 @@ package actor MITMHTTP1Stream {
                 mode = .draining
                 continuation.resume(returning: Data())
                 return
-            case .forwardingLength, .forwardingChunked, .rewritingLength, .rewritingChunked:
-                responseIRSink?.http1ResponseReset()
-                mode = .draining
-                continuation.resume(returning: Data())
-                return
             case .rewritingUntilClose:
                 break
             default:
