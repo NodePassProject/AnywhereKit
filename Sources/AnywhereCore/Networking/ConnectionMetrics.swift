@@ -179,6 +179,8 @@ package nonisolated final class MeteredProxyConnection: ProxyConnection {
     }
     package func receiveDirectRaw() async throws -> Data? { note(try await inner.receiveDirectRaw()) }
     
+    package var canFinishSending: Bool { inner.canFinishSending }
+    package func finishSending() { inner.finishSending() }
     package func cancel() { inner.cancel() }
     package func abort() { inner.abort() }
     

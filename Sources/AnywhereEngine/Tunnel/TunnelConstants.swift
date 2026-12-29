@@ -13,10 +13,13 @@ package nonisolated enum TunnelConstants {
     // MARK: - Connection Timeouts
     
     package static let connectionIdleTimeout: TimeInterval = 7440
+    package static let halfClosedIdleTimeout: TimeInterval = 60
+    package static let proxyHalfClosedIdleTimeout: TimeInterval = 1
     package static let drainBeforeCloseTimeout: TimeInterval = 5
     package static let handshakeTimeout: TimeInterval = 10
     package static let sniffDeadline: TimeInterval = 0.5
     package static let pressureIdleTimeout: TimeInterval = 10
+    package static let pressureHalfClosedIdleTimeout: TimeInterval = 1
 
     // MARK: - Host Wi-Fi
 

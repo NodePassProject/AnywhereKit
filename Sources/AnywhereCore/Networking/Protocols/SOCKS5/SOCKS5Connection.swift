@@ -81,6 +81,12 @@ package nonisolated final class SOCKS5ReplayTransport: ByteTransport, Sendable {
         return try await inner.receive()
     }
 
+    package var canFinishSending: Bool { inner.canFinishSending }
+
+    package func finishSending() {
+        inner.finishSending()
+    }
+
     package func cancel() {
         inner.cancel()
     }

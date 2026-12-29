@@ -176,6 +176,12 @@ package nonisolated final class TCPTransport: VectoredByteTransport, Sendable {
         }
     }
 
+    package var canFinishSending: Bool { true }
+
+    package func finishSending() {
+        state.withLock { $0.engine }?.finishSending()
+    }
+
     package func cancel() {
         let (engine, slot): (TCPTransportEngine?, FlowSlot?) = state.withLock { state in
             if state.failure == nil { state.failure = .transport(.terminated) }
@@ -271,6 +277,7 @@ package nonisolated final class TCPTransportEngine: Sendable {
         var staggerTimer: BridgeDeadlineTimer?
         var lastFailure = EHOSTUNREACH
         var pendingWrites: [PendingWrite] = []
+        var sendingFinished = false
         var pendingRead: PendingRead?
         var coalescing = ReceiveCoalescing()
     }
@@ -360,6 +367,14 @@ package nonisolated final class TCPTransportEngine: Sendable {
             }
         } onCancel: {
             cancel()
+        }
+    }
+
+    package func finishSending() {
+        state.withLock { state in
+            state.sendingFinished = true
+            guard state.pendingWrites.isEmpty, case .connected(let socket) = state.phase else { return }
+            shutdown(socket.descriptor, SHUT_WR)
         }
     }
 
@@ -745,6 +760,7 @@ package nonisolated final class TCPTransportEngine: Sendable {
             break
         }
         socket.setWriteInterest(!state.pendingWrites.isEmpty)
+        if state.sendingFinished, state.pendingWrites.isEmpty { shutdown(socket.descriptor, SHUT_WR) }
         if state.pendingRead != nil, !state.coalescing.armed { socket.setReadInterest(true) }
         return resumptions
     }

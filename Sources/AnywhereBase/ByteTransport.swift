@@ -18,6 +18,8 @@ package nonisolated protocol ByteTransport: AnyObject, Sendable {
     nonisolated func send(_ data: consuming Data) async throws
     nonisolated func send(_ regions: ByteRegions) async throws
     nonisolated func receive() async throws -> TransportChunk
+    nonisolated var canFinishSending: Bool { get }
+    nonisolated func finishSending()
     nonisolated func cancel()
 }
 
@@ -25,6 +27,10 @@ nonisolated extension ByteTransport {
     package func send(_ regions: ByteRegions) async throws {
         try await send(regions.joined())
     }
+
+    package var canFinishSending: Bool { false }
+
+    package func finishSending() {}
 }
 
 package nonisolated struct ByteRegions: @unchecked Sendable {

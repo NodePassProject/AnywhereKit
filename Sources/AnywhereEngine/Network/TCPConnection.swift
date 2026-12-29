@@ -62,14 +62,16 @@ package actor TCPConnection: MITMSessionHost {
     }
     private let bufferLedger: TCPBufferLedger
 
-    private enum Phase: PhaseTransitionable {
+    private enum Phase: UInt8, AtomicRepresentable, PhaseTransitionable {
         case establishing
         case relaying
+        case halfClosed
         case closed
 
         static func canTransition(from old: Phase, to new: Phase) -> Bool {
             switch (old, new) {
-            case (.establishing, .relaying):
+            case (.establishing, .relaying),
+                 (.relaying, .halfClosed):
                 return true
             case (_, .closed):
                 return old != .closed
@@ -81,6 +83,14 @@ package actor TCPConnection: MITMSessionHost {
 
     private var phase: Phase = .establishing
 
+    private enum ClientInput {
+        case none
+        case received
+        case finished
+    }
+
+    private var clientInput: ClientInput = .none
+
     @discardableResult
     private func transition(to new: Phase) -> Bool {
         let old = phase
@@ -90,7 +100,7 @@ package actor TCPConnection: MITMSessionHost {
             }
             return false
         }
-        pressurePhase.store(new == .closed ? 2 : (new == .relaying ? 1 : 0), ordering: .relaxed)
+        pressurePhase.store(new, ordering: .relaxed)
         if new == .relaying { requestRecord.establish() }
         if new == .closed { requestRecord.close() }
         return true
@@ -118,7 +128,7 @@ package actor TCPConnection: MITMSessionHost {
 
     private var stream: AnywhereIP.Stream?
     private nonisolated let uploadInbox = AsyncInbox<ReceivedChunk>()
-    private nonisolated let pressurePhase = Atomic<UInt8>(0)
+    private nonisolated let pressurePhase = Atomic<Phase>(.establishing)
 
     // MARK: - Idle timer
 
@@ -354,7 +364,11 @@ package actor TCPConnection: MITMSessionHost {
         while true {
             feedSniffState()
             if phase == .closed || !isSniffing { return }
-            if (try? await establishInbox.next()) == nil { return }
+            if (try? await establishInbox.next()) == nil {
+                sniffer = nil
+                httpSniffer = nil
+                return
+            }
         }
     }
 
@@ -524,6 +538,7 @@ package actor TCPConnection: MITMSessionHost {
 
     private func installStream(seed: Data) -> AnywhereIP.Stream {
         if !seed.isEmpty { uploadInbox.yield(ReceivedChunk(seed)) }
+        if clientInput == .finished { uploadInbox.finish() }
         stream = connection
         transition(to: .relaying)
         startIdleTimer()
@@ -627,10 +642,18 @@ package actor TCPConnection: MITMSessionHost {
 
     @concurrent
     private nonisolated func runRelay(_ connection: ProxyConnection, stream: AnywhereIP.Stream, context: RelayContext) async {
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await self.runUploadRelay(connection, stream, context: context) }
-            group.addTask { await self.runDownloadRelay(connection, stream, context: context) }
-            await group.next()
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await self.runUploadRelay(connection, stream, context: context)
+                return true
+            }
+            group.addTask {
+                await self.runDownloadRelay(connection, stream, context: context)
+                return false
+            }
+            if await group.next() == true, await self.uploadFinished(connection) {
+                _ = await group.next()
+            }
             await self.relayFinished()
         }
     }
@@ -753,12 +776,38 @@ package actor TCPConnection: MITMSessionHost {
         setIdleTimeout(TunnelConstants.drainBeforeCloseTimeout)
     }
 
+    private func uploadFinished(_ connection: ProxyConnection) -> Bool {
+        guard phase == .relaying else { return false }
+        connection.finishSending()
+        beginHalfClose()
+        boundHalfClose(over: connection)
+        return true
+    }
+
+    private func beginHalfClose() {
+        guard transition(to: .halfClosed) else { return }
+        markActivity()
+        setIdleTimeout(TunnelConstants.halfClosedIdleTimeout)
+    }
+
+    private func boundHalfClose(over connection: ProxyConnection) {
+        guard phase == .halfClosed, !connection.canFinishSending else { return }
+        markActivity()
+        setIdleTimeout(TunnelConstants.proxyHalfClosedIdleTimeout)
+    }
+
     private func relayFailed(_ operation: String, error: Error) {
-        guard phase != .closed else { return }
+        guard phase != .closed, !endedByClientReset(error) else { return }
         if !AnywhereError.isPeerClose(error) {
             reportFailure(operation, error: error)
         }
         abort()
+    }
+
+    private func endedByClientReset(_ error: Error) -> Bool {
+        guard case .reset? = error as? AnywhereIP.ConnectionError else { return false }
+        handleError(.reset)
+        return true
     }
 
     private func relayFinished() {
@@ -787,7 +836,7 @@ package actor TCPConnection: MITMSessionHost {
                     return
                 }
             }
-            if phase != .closed { handleRemoteClose() }
+            clientFinishedSending()
         } catch {
             inputFailed(error)
         }
@@ -824,6 +873,7 @@ package actor TCPConnection: MITMSessionHost {
         } else if stream != nil {
             uploadInbox.yield(ReceivedChunk(data))
         } else {
+            clientInput = .received
             pendingData.append(data)
             establishInbox.yield(())
         }
@@ -846,6 +896,7 @@ package actor TCPConnection: MITMSessionHost {
     }
 
     package enum PressureVictimTier {
+        case halfClosed(idleFor: TimeInterval)
         case establishing(idleFor: TimeInterval)
         case established(idleFor: TimeInterval)
     }
@@ -854,11 +905,13 @@ package actor TCPConnection: MITMSessionHost {
         guard connection.isAttached else { return nil }
         let idleFor = now - lastActivityTick.load(ordering: .relaxed)
         switch pressurePhase.load(ordering: .relaxed) {
-        case 0:
+        case .halfClosed:
+            return idleFor >= TunnelConstants.pressureHalfClosedIdleTimeout ? .halfClosed(idleFor: idleFor) : nil
+        case .establishing:
             return .establishing(idleFor: idleFor)
-        case 1:
+        case .relaying:
             return idleFor >= TunnelConstants.pressureIdleTimeout ? .established(idleFor: idleFor) : nil
-        default:
+        case .closed:
             return nil
         }
     }
@@ -876,9 +929,21 @@ package actor TCPConnection: MITMSessionHost {
         abort()
     }
 
-    package func handleRemoteClose() {
-        guard phase != .closed else { return }
-        close()
+    private func clientFinishedSending() {
+        switch phase {
+        case .establishing where clientInput == .received:
+            clientInput = .finished
+            establishInbox.finish()
+        case .relaying:
+            if let mitmSession {
+                guard mitmSession.assumeIsolated({ $0.finishClientInput() }) else { close(); return }
+                beginHalfClose()
+            } else {
+                uploadInbox.finish()
+            }
+        case .establishing, .halfClosed, .closed:
+            close()
+        }
     }
 
     package func handleError(_ error: AnywhereIP.ConnectionError) {
@@ -932,7 +997,7 @@ package actor TCPConnection: MITMSessionHost {
     }
 
     private func setIdleTimeout(_ timeout: TimeInterval) {
-        guard idleTimeout.load(ordering: .relaxed) > 0 else { return }
+        guard idleTimeout.load(ordering: .relaxed) > timeout else { return }
         let elapsed = MonotonicClock.now - lastActivityTick.load(ordering: .relaxed)
         if timeout <= 0 || elapsed >= timeout {
             idleTimeout.store(0, ordering: .relaxed)
@@ -1011,6 +1076,7 @@ package actor TCPConnection: MITMSessionHost {
         }
 
         session.assumeIsolated { $0.start(sni: sni) }
+        if clientInput == .finished { clientFinishedSending() }
         return .mitm
     }
 
@@ -1162,7 +1228,14 @@ package actor TCPConnection: MITMSessionHost {
         }
         assumeIsolated { me in
             guard me.phase != .closed else { return }
+            me.markActivity()
             me.acknowledgeReceivedBytes(count)
+        }
+    }
+
+    package nonisolated func mitmSessionDidFinishSending(over connection: ProxyConnection) {
+        sessionContext.enqueue {
+            self.assumeIsolated { $0.boundHalfClose(over: connection) }
         }
     }
 
@@ -1171,6 +1244,7 @@ package actor TCPConnection: MITMSessionHost {
             self.assumeIsolated { me in
                 guard me.phase != .closed else { return }
                 if let error {
+                    guard !me.endedByClientReset(error) else { return }
                     me.reportFailure("MITM", error: error)
                     me.abort()
                 } else {

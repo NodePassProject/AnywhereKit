@@ -102,18 +102,21 @@ extension TunnelStack {
     }
 
     nonisolated private func findPressureVictim(now: TimeInterval) -> TCPConnection? {
+        var halfClosed: (connection: TCPConnection, idleFor: TimeInterval)?
         var establishing: (connection: TCPConnection, idleFor: TimeInterval)?
         var established: (connection: TCPConnection, idleFor: TimeInterval)?
         for delegate in tcpConnections.withLock({ Array($0.connections.values) }) {
             guard let tier = delegate.connectionPressureCandidate(now: now) else { continue }
             switch tier {
+            case .halfClosed(let idleFor):
+                if idleFor > (halfClosed?.idleFor ?? -1) { halfClosed = (delegate, idleFor) }
             case .establishing(let idleFor):
                 if idleFor > (establishing?.idleFor ?? -1) { establishing = (delegate, idleFor) }
             case .established(let idleFor):
                 if idleFor > (established?.idleFor ?? -1) { established = (delegate, idleFor) }
             }
         }
-        return (establishing ?? established)?.connection
+        return (halfClosed ?? establishing ?? established)?.connection
     }
 
     private func accept(

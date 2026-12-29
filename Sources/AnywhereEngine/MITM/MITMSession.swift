@@ -23,6 +23,7 @@ package nonisolated protocol MITMSessionHost: AnyObject, Sendable {
     func mitmDialUpstream(host: String, port: UInt16) async throws -> MITMDialResult
     func mitmSessionSendToClient(_ data: Data)
     func mitmSessionWriteToClient(_ data: Data) async throws
+    func mitmSessionDidFinishSending(over connection: ProxyConnection)
     func mitmSessionDidTearDown(error: Error?)
     func mitmSessionDidConsumeClientBytes(_ count: Int)
 }
@@ -103,6 +104,10 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
 
         // MARK: External Inputs
 
+        package func finishFromClient() {
+            inbox.finish()
+        }
+
         package func feedFromClient(_ data: Data) {
             let accepted = state.withLock { state -> Bool in
                 guard state.phase != .closed else { return false }
@@ -145,6 +150,8 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
     private var isDialing = false
 
     private var isInboundReadPaused = false
+
+    private var isClientInputFinished = false
 
     private var dialedHost: String?
     private var dialedPort: UInt16?
@@ -524,6 +531,12 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         }
     }
 
+    package func finishClientInput() -> Bool {
+        guard phase != .torn, innerRecord != nil, bridgeClient == nil else { return false }
+        innerTransport.finishFromClient()
+        return true
+    }
+
     package func cancel(error: Error? = nil) {
         guard phase != .torn else { return }
         bridgeClient?.assumeIsolated { $0.sendGoAwayToClient(code: MITMHTTP2FrameCodec.ErrorCode.internalError) }
@@ -737,6 +750,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         if !buffered.isEmpty {
             write(buffered, to: outer)
         }
+        reportFinishedSending()
         spawn(.outboundPump(inner: inner, outer: outer))
         if isInboundReadPaused {
             isInboundReadPaused = false
@@ -826,8 +840,9 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
             }
             guard let data else {
                 if let outer = outerRecord { try? await drainWrites(to: outer) }
-                guard phase != .torn else { return }
-                cancel(error: nil)
+                guard phase == .live else { return }
+                isClientInputFinished = true
+                if awaitsResponse { reportFinishedSending() } else { cancel(error: nil) }
                 return
             }
             guard !data.isEmpty else { continue }
@@ -874,6 +889,16 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
             }
             return
         }
+    }
+
+    private func reportFinishedSending() {
+        guard isClientInputFinished, outerRecord != nil, let outerConnection else { return }
+        host?.mitmSessionDidFinishSending(over: outerConnection)
+    }
+
+    private var awaitsResponse: Bool {
+        guard requestStream.assumeIsolated({ $0.isBetweenMessages }) else { return false }
+        return !requestLog.isHTTP1QueueEmpty || !responseStream.assumeIsolated { $0.isBetweenMessages }
     }
 
     private func bufferUpstreamAndDial(_ transformed: Data, inner: any MITMByteLeg) {
@@ -1096,12 +1121,17 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
                 return
             }
             let transformed = await outbound.feed(data)
-            if transformed.isEmpty { continue }
-            do {
-                try await writeWithBackpressure(transformed, to: inner)
-            } catch {
-                guard phase != .torn else { return }
-                cancel(error: error)
+            if !transformed.isEmpty {
+                do {
+                    try await writeWithBackpressure(transformed, to: inner)
+                } catch {
+                    guard phase != .torn else { return }
+                    cancel(error: error)
+                    return
+                }
+            }
+            if isClientInputFinished, phase == .live, !awaitsResponse {
+                writeThenCancel(Data(), to: inner)
                 return
             }
         }

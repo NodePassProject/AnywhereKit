@@ -69,6 +69,12 @@ package nonisolated final class RFCReplayConnection: ProxyConnection {
         return try await inner.receiveRaw()
     }
 
+    package var canFinishSending: Bool { inner.canFinishSending }
+
+    package func finishSending() {
+        inner.finishSending()
+    }
+
     package func cancel() {
         inner.cancel()
     }

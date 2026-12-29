@@ -35,6 +35,12 @@ package nonisolated final class DirectProxyConnection: ProxyConnection, Sendable
         }
     }
 
+    package var canFinishSending: Bool { transport.canFinishSending }
+
+    package func finishSending() {
+        transport.finishSending()
+    }
+
     package func cancel() {
         transport.cancel()
     }
