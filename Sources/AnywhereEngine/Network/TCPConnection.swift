@@ -824,6 +824,14 @@ package actor TCPConnection: MITMSessionHost {
         connection.didConsume(byteCount)
     }
 
+    private func recordSentBytes(_ byteCount: Int) {
+        markActivity()
+        if let policy {
+            stack?.addBytesIn(Int64(byteCount), target: routeTarget, policy: policy)
+        }
+        requestRecord.addBytesIn(byteCount)
+    }
+
     // MARK: - TCP stream intake
 
     private func runInput() async {
@@ -1207,8 +1215,7 @@ package actor TCPConnection: MITMSessionHost {
     }
 
     package nonisolated func mitmSessionSendToClient(_ data: Data) {
-        markActivity()
-        requestRecord.addBytesIn(data.count)
+        assumeIsolated { $0.recordSentBytes(data.count) }
         if !connection.enqueue(data) {
             Task { await self.relayFailed("MITM downlink", error: AnywhereIP.ConnectionError.bufferLimit) }
         }
@@ -1216,8 +1223,7 @@ package actor TCPConnection: MITMSessionHost {
 
     package nonisolated func mitmSessionWriteToClient(_ data: Data) async throws {
         try await connection.send(data)
-        markActivity()
-        requestRecord.addBytesIn(data.count)
+        await recordSentBytes(data.count)
     }
 
     package nonisolated func mitmSessionDidConsumeClientBytes(_ count: Int) {

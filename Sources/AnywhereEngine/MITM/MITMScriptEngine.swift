@@ -1602,7 +1602,7 @@ package actor MITMScriptEngine {
         }
         guard !urlValue.isUndefined, !urlValue.isNull,
               let urlString = urlValue.toString(),
-              let url = URL(string: urlString),
+              let url = MITMScriptHTTPClient.url(from: urlString),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty
         else {

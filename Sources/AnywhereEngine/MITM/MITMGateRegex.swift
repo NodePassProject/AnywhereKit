@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import AnywhereRuntime
 import AnywhereCore
 
 nonisolated private let logger = AnywhereLogger(category: "MITMGateRegex")
@@ -41,15 +42,39 @@ package nonisolated final class MITMGateRegex: Sendable {
 
     package static let matchDeadlineMillis = 100
     package static let hardCapSeconds = 30
-    package static let strikeLimit = 3
 
     private static let maxCacheEntries = 64
+
+    package struct Strikes {
+        package static let limit = 3
+        package static let shortestPause: TimeInterval = 60
+        package static let longestPause: TimeInterval = 3600
+        package static let memory: TimeInterval = 600
+
+        private var count = 0
+        private var pausedUntil: TimeInterval = 0
+        private var forgottenAt: TimeInterval = 0
+
+        package init() {}
+
+        package func isPaused(at now: TimeInterval) -> Bool { now < pausedUntil }
+
+        package mutating func add(at now: TimeInterval) -> TimeInterval {
+            if now >= forgottenAt { count = 0 }
+            count += 1
+            let pause = count < Self.limit
+                ? 0
+                : min(Self.shortestPause * pow(2, Double(count - Self.limit)), Self.longestPause)
+            pausedUntil = now + pause
+            forgottenAt = pausedUntil + max(Self.memory, pause)
+            return pause
+        }
+    }
 
     private struct State {
         var cache: [String: Verdict] = [:]
         var cacheOrder: [String] = []
-        var timeoutStrikes = 0
-        var isQuarantined = false
+        var strikes = Strikes()
     }
 
     private let state = Mutex(State())
@@ -188,15 +213,13 @@ package nonisolated final class MITMGateRegex: Sendable {
             if missesLiteral { return .noMatch }
         }
         return state.withLock { state in
-            if state.isQuarantined { return .noMatch }
             switch state.cache[normalizedURL] {
             case .noMatch:
                 return .noMatch
-            case .match(let captures):
-                guard wantsCaptures, captures == nil else { return .match(captures) }
-                return nil
-            case nil:
-                return nil
+            case .match(let captures) where !wantsCaptures || captures != nil:
+                return .match(captures)
+            case .match, nil:
+                return state.strikes.isPaused(at: MonotonicClock.now) ? .noMatch : nil
             }
         }
     }
@@ -257,7 +280,6 @@ package nonisolated final class MITMGateRegex: Sendable {
 
     private func store(_ url: String, _ verdict: Verdict) {
         state.withLock { state in
-            guard !state.isQuarantined else { return }
             switch (state.cache[url], verdict) {
             case (nil, _):
                 state.cache[url] = verdict
@@ -275,17 +297,14 @@ package nonisolated final class MITMGateRegex: Sendable {
     }
 
     private func recordStrike() {
-        let struck = state.withLock { state in
-            guard !state.isQuarantined else { return false }
-            state.timeoutStrikes += 1
-            if state.timeoutStrikes >= Self.strikeLimit {
-                state.isQuarantined = true
-                state.cache.removeAll(keepingCapacity: false)
-                state.cacheOrder.removeAll(keepingCapacity: false)
-            }
-            return true
+        let now = MonotonicClock.now
+        let pause = state.withLock { state in
+            state.strikes.isPaused(at: now) ? nil : state.strikes.add(at: now)
         }
-        if struck {
+        guard let pause else { return }
+        if pause > 0 {
+            logger.warning(.mitm, "URL pattern \(pattern) paused for \(Int(pause)) s after repeated timeouts")
+        } else {
             logger.warning(.mitm, "URL pattern \(pattern) match timed out")
         }
     }
