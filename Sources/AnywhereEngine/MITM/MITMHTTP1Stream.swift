@@ -104,15 +104,8 @@ package actor MITMHTTP1Stream {
         let originatingRequest: MITMRequestLog.Record?
         let startLine: String
         var frameIndex: Int = 0
-        var pendingChunk: Data? = nil
         var lineScanCursor: Int = 0
         let cursor: MITMScriptTransform.FrameCursor
-    }
-
-    private enum StreamingPostFrame {
-        case hold(nextPending: Data?, inner: StreamingChunkedInner)
-        case finalThenTrailer
-        case bypassRemainder(left: Int)
     }
 
     private enum StreamingChunkedInner {
@@ -516,6 +509,7 @@ package actor MITMHTTP1Stream {
         case .synthesize(let response):
             return synthesizeRequestResponse(
                 response,
+                requestLine: parsed.startLine,
                 requestHeaders: parsed.headers,
                 into: &output
             )
@@ -633,7 +627,6 @@ package actor MITMHTTP1Stream {
                     body: Data(),
                     originatingRequest: originatingRequest
                 )
-                let fallback = rewrittenStartLine
                 let originatingMethod = originatingRequest?.method
                 mode = .awaitingScript
                 let rules = self.rules
@@ -644,7 +637,7 @@ package actor MITMHTTP1Stream {
                         self.assumeIsolated {
                             $0.resumeHeadNoBody(
                                 outcome: outcome,
-                                fallbackStartLine: fallback,
+                                startLine: rewrittenStartLine,
                                 originatingMethod: originatingMethod
                             )
                         }
@@ -1099,15 +1092,7 @@ package actor MITMHTTP1Stream {
                     return true
                 }
                 if size == 0 {
-                    let finalChunk = streaming.pendingChunk ?? Data()
-                    streaming.pendingChunk = nil
-                    if emitOrParkStreamingFrame(
-                        streaming: &streaming,
-                        chunk: finalChunk,
-                        isLast: true,
-                        postFrame: .finalThenTrailer,
-                        into: &output
-                    ) {
+                    if emitOrParkStreamingFrame(streaming: &streaming, chunk: Data(), isLast: true, into: &output) {
                         return false
                     }
                     output.append(contentsOf: "0\r\n".utf8)
@@ -1127,37 +1112,15 @@ package actor MITMHTTP1Stream {
                 let left = remaining - take
                 if left != 0, chunkAccumulator.count > MITMBodyCodec.maxBufferedBodyBytes {
                     logger.warning(.mitm, "Chunk too large for rewrite", subject: host)
-                    if let held = streaming.pendingChunk {
-                        streaming.pendingChunk = nil
-                        if emitOrParkStreamingFrame(
-                            streaming: &streaming,
-                            chunk: held,
-                            isLast: false,
-                            postFrame: .bypassRemainder(left: left),
-                            into: &output
-                        ) {
-                            return false
-                        }
-                    }
                     streaming.cursor.mutable.withLock { $0.isBypassed = true }
                     appendChunk(takeChunkAccumulator(), into: &output)
                     mode = .streamingChunked(streaming: streaming, inner: .chunkData(remaining: left))
                     return false
                 }
                 if left == 0 {
-                    let completed = takeChunkAccumulator()
-                    if let held = streaming.pendingChunk {
-                        if emitOrParkStreamingFrame(
-                            streaming: &streaming,
-                            chunk: held,
-                            isLast: false,
-                            postFrame: .hold(nextPending: completed, inner: .dataCRLF),
-                            into: &output
-                        ) {
-                            return false
-                        }
+                    if emitOrParkStreamingFrame(streaming: &streaming, chunk: takeChunkAccumulator(), isLast: false, into: &output) {
+                        return false
                     }
-                    streaming.pendingChunk = completed
                     currentInner = .dataCRLF
                 } else {
                     mode = .streamingChunked(streaming: streaming, inner: .chunkData(remaining: left))
@@ -1208,7 +1171,6 @@ package actor MITMHTTP1Stream {
         streaming: inout StreamingState,
         chunk: Data,
         isLast: Bool,
-        postFrame: StreamingPostFrame,
         into output: inout Data
     ) -> Bool {
         if streaming.cursor.mutable.withLock({ $0.isBypassed }) {
@@ -1240,7 +1202,7 @@ package actor MITMHTTP1Stream {
             )
             guard let self else { return }
             self.sessionContext.enqueue {
-                self.assumeIsolated { $0.resumeStreamingFrame(result: result, streaming: captured, postFrame: postFrame) }
+                self.assumeIsolated { $0.resumeStreamingFrame(result: result, streaming: captured, isLast: isLast) }
             }
         }
         return true
@@ -1249,7 +1211,7 @@ package actor MITMHTTP1Stream {
     private func resumeStreamingFrame(
         result: MITMScriptTransform.StreamFrameResult,
         streaming: StreamingState,
-        postFrame: StreamingPostFrame
+        isLast: Bool
     ) {
         guard phase != .torn else { return }
         if resumeIntoForcedPassthroughIfNeeded() { return }
@@ -1260,18 +1222,8 @@ package actor MITMHTTP1Stream {
         if !result.body.isEmpty {
             appendChunk(result.body, into: &resumed)
         }
-        switch postFrame {
-        case .hold(let nextPending, let inner):
-            streaming.pendingChunk = nextPending
-            mode = .streamingChunked(streaming: streaming, inner: inner)
-        case .finalThenTrailer:
-            resumed.append(contentsOf: "0\r\n".utf8)
-            mode = .streamingChunked(streaming: streaming, inner: .trailerOrEnd)
-        case .bypassRemainder(let left):
-            streaming.cursor.mutable.withLock { $0.isBypassed = true }
-            appendChunk(takeChunkAccumulator(), into: &resumed)
-            mode = .streamingChunked(streaming: streaming, inner: .chunkData(remaining: left))
-        }
+        if isLast { resumed.append(contentsOf: "0\r\n".utf8) }
+        mode = .streamingChunked(streaming: streaming, inner: isLast ? .trailerOrEnd : .dataCRLF)
         while drive(into: &resumed) { }
         finishDrivePass(resumed)
     }
@@ -1429,7 +1381,6 @@ package actor MITMHTTP1Stream {
         pendingPreParkOutput = Data()
         switch outcome {
         case .message(let result):
-            let finalStartLine = rebuildStartLine(from: result, fallback: pending.startLine)
             let keptRaw = encodedOriginal.flatMap { original -> Data? in
                 let unchanged = result.body == original.decoded
                     && combinedHeaderValue(result.headers, name: "content-encoding")
@@ -1443,13 +1394,13 @@ package actor MITMHTTP1Stream {
             )
             finalHeaders.append((name: "Content-Length", value: String(body.count)))
             if direction == .httpRequest {
-                logRequest(startLine: finalStartLine)
+                logRequest(startLine: pending.startLine)
             }
             if responseIRSink != nil {
-                emitResponseHead(startLine: finalStartLine, headers: finalHeaders, bodyFollows: !body.isEmpty, into: &resumed)
+                emitResponseHead(startLine: pending.startLine, headers: finalHeaders, bodyFollows: !body.isEmpty, into: &resumed)
                 if !body.isEmpty { _ = emitBridgeBody(body, endStream: true) }
             } else {
-                resumed.append(serializeHead(startLine: finalStartLine, headers: finalHeaders))
+                resumed.append(serializeHead(startLine: pending.startLine, headers: finalHeaders))
                 if !body.isEmpty {
                     resumed.append(body)
                 }
@@ -1460,7 +1411,7 @@ package actor MITMHTTP1Stream {
                 finishDrivePass(resumed)
                 return
             }
-            queueSynthesizedResponse(response)
+            queueSynthesizedResponse(response, to: pending.startLine)
         }
         flushSynthesizedAfterResponse(into: &resumed)
         mode = resumeMode.mode
@@ -1470,7 +1421,7 @@ package actor MITMHTTP1Stream {
 
     private func resumeHeadNoBody(
         outcome: MITMScriptTransform.Outcome,
-        fallbackStartLine: String,
+        startLine: String,
         originatingMethod: String?
     ) {
         guard phase != .torn else { return }
@@ -1479,20 +1430,14 @@ package actor MITMHTTP1Stream {
         pendingPreParkOutput = Data()
         switch outcome {
         case .message(let result):
-            emitScriptedHead(
-                fallbackStartLine: fallbackStartLine,
-                result: result,
-                codecRequiresDecompression: false,
-                originatingMethod: originatingMethod,
-                into: &resumed
-            )
+            emitScriptedHead(startLine: startLine, result: result, originatingMethod: originatingMethod, into: &resumed)
         case .synthesizedResponse(let response):
             if responseIRSink != nil {
                 _ = bridgeResetIfNeeded()
                 finishDrivePass(resumed)
                 return
             }
-            queueSynthesizedResponse(response)
+            queueSynthesizedResponse(response, to: startLine)
         }
         flushSynthesizedAfterResponse(into: &resumed)
         mode = .awaitingHead
@@ -1501,43 +1446,25 @@ package actor MITMHTTP1Stream {
     }
 
     private func emitScriptedHead(
-        fallbackStartLine: String,
+        startLine: String,
         result: HTTPMessage,
-        codecRequiresDecompression: Bool,
         originatingMethod: String?,
         into output: inout Data
     ) {
-        let finalStartLine = rebuildStartLine(from: result, fallback: fallbackStartLine)
-        let isHeadResponse = direction == .httpResponse
-            && originatingMethod?.uppercased() == "HEAD"
-
-        let finalHeaders: [Header]
-        if isHeadResponse {
-            finalHeaders = codecRequiresDecompression
-                ? result.headers.filter { !ASCII.equalsIgnoringCase($0.name, "content-encoding") }
-                : result.headers
-        } else {
-            var stripped = strippedFramingHeaders(result.headers, dropContentEncoding: codecRequiresDecompression)
-            let preserveNoBody = result.body.isEmpty
-                && isNoBodyStatus(responseStatusCode(from: finalStartLine))
-            if !preserveNoBody {
-                stripped.append((name: "Content-Length", value: String(result.body.count)))
-            }
-            finalHeaders = stripped
+        let allowsBody = direction == .httpRequest
+            || (originatingMethod?.uppercased() != "HEAD" && !isNoBodyStatus(responseStatusCode(from: startLine)))
+        let hasBody = allowsBody && !result.body.isEmpty
+        var headers = result.headers
+        if hasBody {
+            headers = strippedFramingHeaders(headers, dropContentEncoding: false)
+            headers.append((name: "Content-Length", value: String(result.body.count)))
         }
-
         if direction == .httpRequest {
-            logRequest(startLine: finalStartLine)
+            logRequest(startLine: startLine)
         }
-        let hasBody = !result.body.isEmpty && !isHeadResponse
-        if responseIRSink != nil {
-            emitResponseHead(startLine: finalStartLine, headers: finalHeaders, bodyFollows: hasBody, into: &output)
-            if hasBody { _ = emitBridgeBody(result.body, endStream: true) }
-        } else {
-            output.append(serializeHead(startLine: finalStartLine, headers: finalHeaders))
-            if hasBody {
-                output.append(result.body)
-            }
+        emitResponseHead(startLine: startLine, headers: headers, bodyFollows: hasBody, into: &output)
+        if hasBody, !emitBridgeBody(result.body, endStream: true) {
+            output.append(result.body)
         }
     }
 
@@ -1895,7 +1822,7 @@ package actor MITMHTTP1Stream {
         return out
     }
 
-    private func queueSynthesizedResponse(_ response: MITMScriptEngine.SynthesizedResponse) {
+    private func queueSynthesizedResponse(_ response: MITMScriptEngine.SynthesizedResponse, to requestLine: String) {
         let reason = canonicalReasonPhrase(for: response.status)
         let startLine = "HTTP/1.1 \(response.status) \(reason)"
         var headers = response.sanitizedHeaders(lowercaseNames: false) { name in
@@ -1905,9 +1832,12 @@ package actor MITMHTTP1Stream {
             logger.warning(.script, "Anywhere.respond", cause: "body too large")
         }
         headers = response.withDateStamp(headers, lowercaseName: false)
-        headers.append((name: "Content-Length", value: String(body.count)))
+        let allowsBody = !isNoBodyStatus(response.status)
+        if allowsBody {
+            headers.append((name: "Content-Length", value: String(body.count)))
+        }
         var bytes = serializeHead(startLine: startLine, headers: headers)
-        if !body.isEmpty {
+        if allowsBody, requestLine.prefix(5).uppercased() != "HEAD " {
             bytes.append(body)
         }
         if requestLog.isHTTP1QueueEmpty {
@@ -2049,10 +1979,11 @@ package actor MITMHTTP1Stream {
 
     private func synthesizeRequestResponse(
         _ response: MITMScriptEngine.SynthesizedResponse,
+        requestLine: String,
         requestHeaders: [Header],
         into output: inout Data
     ) -> Bool {
-        queueSynthesizedResponse(response)
+        queueSynthesizedResponse(response, to: requestLine)
         switch bodyFraming(startLine: "", headers: requestHeaders, originatingMethod: nil) {
         case .contentLength(let length) where length > 0:
             mode = .discardingLength(remaining: length)
@@ -2139,48 +2070,6 @@ package actor MITMHTTP1Stream {
             body: body,
             ruleSetID: ruleSetID
         )
-    }
-
-    private func rebuildStartLine(
-        from message: HTTPMessage,
-        fallback: String
-    ) -> String {
-        let parts = fallback.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
-        switch message.phase {
-        case .httpRequest:
-            guard let method = message.method, let url = message.url else {
-                return fallback
-            }
-            guard Self.isValidMethodToken(method) else {
-                logger.warning(.script, "Invalid method \(method)")
-                return fallback
-            }
-            let originalTarget = parts.count >= 2 ? String(parts[1]) : "/"
-            let candidateTarget = pathAndQuery(fromURL: url) ?? originalTarget
-            guard Self.isValidRequestTarget(candidateTarget) else {
-                logger.warning(.script, "Invalid request target")
-                return fallback
-            }
-            let version = parts.count >= 3 ? String(parts[2]) : "HTTP/1.1"
-            return "\(method) \(candidateTarget) \(version)"
-        case .httpResponse:
-            guard let status = message.status else { return fallback }
-            let version = parts.count >= 1 ? String(parts[0]) : "HTTP/1.1"
-            let reason = canonicalReasonPhrase(for: status)
-            return "\(version) \(status) \(reason)"
-        }
-    }
-
-    private func pathAndQuery(fromURL url: String) -> String? {
-        guard let components = URLComponents(string: url) else { return nil }
-        if components.scheme == nil && components.host == nil {
-            return nil
-        }
-        var target = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
-        if let query = components.percentEncodedQuery {
-            target += "?\(query)"
-        }
-        return target
     }
 
     private func canonicalReasonPhrase(for status: Int) -> String {

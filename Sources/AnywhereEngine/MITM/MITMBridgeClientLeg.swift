@@ -221,8 +221,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             (name: "content-type", value: "text/plain; charset=utf-8"),
             (name: "content-length", value: String(body.count)),
         ]
-        deliverResponseHead(streamID: streamID, status: status, headers: headers, endStream: body.isEmpty)
-        if !body.isEmpty { deliverResponseData(streamID: streamID, body, endStream: true) }
+        deliverLocalResponse(streamID: streamID, status: status, headers: headers, body: body)
     }
 
     // MARK: - Client → MITM
@@ -641,14 +640,12 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             return false
         }
 
-        let isBodylessMethod = ["GET", "HEAD", "DELETE", "OPTIONS", "TRACE"].contains(method.uppercased())
         let framing: MITMBridgeBodyFraming
         if endStream {
-            framing = .none
-        } else if let raw = HTTPHeader.firstValue(in: rewritten, named: "content-length"),
-                  let length = Int(raw.trimmingCharacters(in: .whitespaces)), length >= 0 {
-            framing = length == 0 ? .none : .contentLength(length)
-        } else if isBodylessMethod {
+            framing = Self.declaredLength(rewritten) == 0 ? .contentLength(0) : .none
+        } else if let length = Self.declaredLength(rewritten) {
+            framing = .contentLength(length)
+        } else if Self.bodylessMethods.contains(method) {
             let codec = MITMBodyCodec.plan(for: HTTPHeader.firstValue(in: rewritten, named: "content-encoding"))
             requestStreams[streamID] = .buffering(
                 BufferedRequest(
@@ -741,6 +738,20 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             resolvedUpstream: resolvedUpstream,
             originalURL: originalURL
         )
+    }
+
+    private static let bodylessMethods: Set<String> = ["GET", "HEAD", "DELETE", "OPTIONS", "TRACE"]
+
+    private static func declaredLength(_ headers: [(name: String, value: String)]) -> Int? {
+        guard let raw = HTTPHeader.firstValue(in: headers, named: "content-length"),
+              let length = Int(raw.trimmingCharacters(in: .whitespaces)), length >= 0 else { return nil }
+        return length
+    }
+
+    private static func framing(ofBuffered body: Data, headers: [(name: String, value: String)]) -> MITMBridgeBodyFraming {
+        let method = HTTPHeader.firstValue(in: headers, named: ":method")?.uppercased() ?? ""
+        let omitsLength = body.isEmpty && bodylessMethods.contains(method) && declaredLength(headers) == nil
+        return omitsLength ? .none : .contentLength(body.count)
     }
 
     private func shouldBuffer(headers: [(name: String, value: String)]) -> Bool {
@@ -1043,7 +1054,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         guard let head = makeRequestHead(
             streamID: streamID,
             rewritten: headers,
-            framing: .contentLength(body.count),
+            framing: Self.framing(ofBuffered: body, headers: headers),
             indexing: indexing,
             resolvedUpstream: resolvedUpstream,
             originalURL: originalURL
@@ -1068,8 +1079,13 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         let body = response.truncatedBody(cap: MITMBodyCodec.maxBufferedBodyBytes) {
             logger.warning(.script, "Anywhere.respond", cause: "body too large")
         }
-        deliverResponseHead(streamID: streamID, status: response.status, headers: headers, endStream: body.isEmpty)
-        if !body.isEmpty { deliverResponseData(streamID: streamID, body, endStream: true) }
+        deliverLocalResponse(streamID: streamID, status: response.status, headers: headers, body: body)
+    }
+
+    private func deliverLocalResponse(streamID: UInt32, status: Int, headers: [(name: String, value: String)], body: Data) {
+        let hasBody = !body.isEmpty && streamMethods[streamID] != "HEAD" && status != 204 && status != 304
+        deliverResponseHead(streamID: streamID, status: status, headers: headers, endStream: !hasBody)
+        if hasBody { deliverResponseData(streamID: streamID, body, endStream: true) }
     }
 
     // MARK: Expect: 100-continue

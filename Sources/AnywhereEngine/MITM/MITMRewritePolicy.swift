@@ -449,12 +449,27 @@ package nonisolated final class MITMRewritePolicy: Sendable {
         } else {
             port = nil
         }
-        var target = components.percentEncodedPath
-        if target.isEmpty { target = "/" }
-        if let query = components.percentEncodedQuery, !query.isEmpty {
-            target += "?\(query)"
+        return ReplacementURL(host: host, port: port, requestTarget: requestTarget(of: trimmed))
+    }
+
+    private static func requestTarget(of url: String) -> String {
+        guard let authority = url.range(of: "//") else { return "/" }
+        let slash = UInt8(ascii: "/"), question = UInt8(ascii: "?")
+        var bytes = url.utf8[authority.upperBound...]
+            .prefix { $0 != UInt8(ascii: "#") }
+            .drop { $0 != slash && $0 != question }
+        if let query = bytes.firstIndex(of: question), bytes.index(after: query) == bytes.endIndex {
+            bytes.removeLast()
         }
-        return ReplacementURL(host: host, port: port, requestTarget: target)
+        var target = bytes.first == slash ? "" : "/"
+        for byte in bytes {
+            if (0x21...0x7E).contains(byte) {
+                target.unicodeScalars.append(Unicode.Scalar(byte))
+            } else {
+                target += String(format: "%%%02X", byte)
+            }
+        }
+        return target
     }
 
     // MARK: - Per-request template resolution
