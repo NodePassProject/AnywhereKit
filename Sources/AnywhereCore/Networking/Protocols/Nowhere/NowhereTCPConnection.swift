@@ -10,7 +10,7 @@ import Synchronization
 import AnywhereBase
 import AnywhereTLS
 
-package actor NowhereTCPConnection {
+package actor NowhereTCPConnection: ProxyConnection {
     private enum Phase: PhaseTransitionable {
         case idle
         case opening
@@ -72,10 +72,6 @@ package actor NowhereTCPConnection {
         lifecycle.withLock { $0.tlsVersion }
     }
 
-    nonisolated var isOpening: Bool {
-        lifecycle.withLock { $0.phase == .opening }
-    }
-
     func prepareStandby(route: NowhereEmber.Route) async throws {
         let (transport, auth) = try await prepare()
         try await transport.send(auth)
@@ -91,25 +87,12 @@ package actor NowhereTCPConnection {
         request: Data,
         initialData: Data?,
         route: NowhereEmber.Route?,
-        cutoff: UInt64?
+        cutoff: UInt64? = nil
     ) async throws {
         try await withTaskCancellationHandler {
             do {
                 try Task.checkCancellation()
-                let transport: any ByteTransport
-                if let cutoff {
-                    guard let existing = lifecycle.withLock({ $0.transport }), standbyRead != nil else {
-                        throw terminalError()
-                    }
-                    transport = existing
-                    try await submit(frame: request, transport: transport, route: route, cutoff: cutoff)
-                } else {
-                    let (fresh, auth) = try await prepare()
-                    transport = fresh
-                    var frame = auth
-                    frame.append(request)
-                    try await submit(frame: frame, transport: transport, route: route, cutoff: nil)
-                }
+                let transport = try await submit(request, route: route, cutoff: cutoff)
                 try Task.checkCancellation()
                 guard lifecycle.withLock({ $0.transition(to: .ready) }) else {
                     throw terminalError()
@@ -129,27 +112,38 @@ package actor NowhereTCPConnection {
     }
 
     private func submit(
-        frame: Data,
-        transport: any ByteTransport,
+        _ request: Data,
         route: NowhereEmber.Route?,
         cutoff: UInt64?
-    ) async throws {
-        do {
+    ) async throws -> any ByteTransport {
+        guard let cutoff, let route else {
+            let (transport, auth) = try await prepare()
+            var frame = auth
+            frame.append(request)
             try await transport.send(frame)
             route?.refill()
-            if let reader = standbyRead {
-                defer { standbyRead = nil }
-                pendingData = try await reader.value
-            } else {
-                pendingData = try await Self.receiveFlowResult(from: transport)
-            }
+            pendingData = try await Self.receiveFlowResult(from: transport)
+            return transport
+        }
+
+        guard let transport = lifecycle.withLock({ $0.transport }), let reader = standbyRead else {
+            throw terminalError()
+        }
+        defer { standbyRead = nil }
+        do {
+            try await transport.send(request)
+            route.refill()
+            pendingData = try await reader.value
+            return transport
         } catch {
-            switch error {
-            case AnywhereError.proxy(.nowhere, .flowRejected),
-                 AnywhereError.proxy(.nowhere, .protocolViolation):
+            guard !Task.isCancelled, lifecycle.withLock({ $0.phase == .opening }) else { throw error }
+            switch AnywhereError.root(of: error) {
+            case .transport(.timedOut), .tls(.timedOut), .tls(.cancelled):
                 break
+            case .transport, .tls, .proxy(.nowhere, .connectionClosed):
+                route.invalidate(through: cutoff)
             default:
-                if let cutoff, !Task.isCancelled { route?.invalidate(through: cutoff) }
+                break
             }
             throw error
         }
@@ -383,5 +377,3 @@ package actor NowhereTCPConnection {
         finish(error: AnywhereError.proxy(.nowhere, .streamClosed))
     }
 }
-
-extension NowhereTCPConnection: ProxyConnection {}

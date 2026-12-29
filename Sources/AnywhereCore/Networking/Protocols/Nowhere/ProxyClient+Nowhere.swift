@@ -32,7 +32,7 @@ nonisolated extension ProxyClient {
         do {
             return try await withDialDeadline(
                 .seconds(30),
-                onExpiry: { attempt.cancel(timedOut: !Task.isCancelled) },
+                onExpiry: { attempt.cancel() },
                 error: { AnywhereError.proxy(.nowhere, .openTimeout) },
                 discardingLateResult: { $0.cancel() }
             ) { [self] in
@@ -46,7 +46,7 @@ nonisolated extension ProxyClient {
                     guard direct || tunnel != nil else {
                         throw AnywhereError.transport(.terminated)
                     }
-                    let route = direct && !NowhereEmber.probing ? NowhereEmber.shared.route(for: runtime) : nil
+                    let route = direct && !Self.isLatencyProbe ? NowhereEmber.shared.route(for: runtime) : nil
                     let request = tcpTarget.map(NowhereProtocol.encodeTCPRequest) ?? NowhereProtocol.encodeUDPRequest()
                     let carrier = try await traced(LogScope(.nowhere), "carrier open", subject: "\(runtime.proxyHost):\(runtime.proxyPort)") {
                         try await NowhereEmber.open(

@@ -11,6 +11,8 @@ import AnywhereBase
 import AnywhereTLS
 
 package nonisolated final class ProxyClient: Sendable {
+    @TaskLocal static var isLatencyProbe = false
+
     package let proxy: Proxy
     package let useResolvedAddressForDirectDial: Bool
 

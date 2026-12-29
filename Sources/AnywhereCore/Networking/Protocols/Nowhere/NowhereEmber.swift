@@ -7,11 +7,11 @@
 
 import Foundation
 import Synchronization
+import AnywhereRuntime
 
 nonisolated final class NowhereEmber: Sendable {
     static let shared = NowhereEmber()
 
-    @TaskLocal static var probing = false
     private static let limit = 8
     private static let routeLimit = 128
 
@@ -27,12 +27,7 @@ nonisolated final class NowhereEmber: Sendable {
     ) async throws -> NowhereTCPConnection {
         var demand = route
         if let route, let (standby, cutoff) = route.claim() {
-            let onTimeout: @Sendable () -> Void = {
-                if standby.isOpening { route.invalidate(through: cutoff) }
-            }
-            guard attempt.bind(standby, onTimeout: onTimeout) else {
-                throw CancellationError()
-            }
+            guard attempt.bind(standby) else { throw CancellationError() }
             do {
                 try await standby.openFlow(
                     request: request, initialData: initialData, route: route, cutoff: cutoff
@@ -50,7 +45,7 @@ nonisolated final class NowhereEmber: Sendable {
             tunnel: tunnel
         )
         guard attempt.bind(fresh) else { throw CancellationError() }
-        try await fresh.openFlow(request: request, initialData: initialData, route: demand, cutoff: nil)
+        try await fresh.openFlow(request: request, initialData: initialData, route: demand)
         return fresh
     }
 
@@ -102,7 +97,7 @@ nonisolated final class NowhereEmber: Sendable {
     private final class Slot: Sendable {
         let carrier: NowhereTCPConnection
         let generation: UInt64
-        let deadline = ContinuousClock.now + .seconds(20)
+        let deadline = MonotonicClock.instant.advanced(by: .seconds(20))
 
         init(_ configuration: NowhereRuntimeConfiguration, generation: UInt64) {
             self.generation = generation
@@ -115,22 +110,22 @@ nonisolated final class NowhereEmber: Sendable {
     private struct Ready {
         let slot: Slot
         let publication: UInt64
-        let expires: ContinuousClock.Instant
-        let expiry: Task<Void, Never>
+        let deadline: Deadline
+        let expiry: DeadlineToken
     }
 
     private struct Inventory {
         var retired = false
         var credit = 0.0
-        var last: ContinuousClock.Instant?
-        var cooldown: ContinuousClock.Instant?
+        var last: MonotonicClock.Instant?
+        var cooldown: MonotonicClock.Instant?
         var backoff = 0
         var generation: UInt64 = 0
         var publication: UInt64 = 0
         var connecting: [ObjectIdentifier: Slot] = [:]
         var ready: [Ready] = []
 
-        mutating func demand(at now: ContinuousClock.Instant) -> Int {
+        mutating func demand(at now: MonotonicClock.Instant) -> Int {
             if let last {
                 let gap = last.duration(to: now).components
                 credit *= exp(-Double(gap.seconds) - Double(gap.attoseconds) / 1e18)
@@ -143,10 +138,10 @@ nonisolated final class NowhereEmber: Sendable {
 
         mutating func failed(_ slot: Slot) {
             guard generation == slot.generation, !retired else { return }
-            let now = ContinuousClock.now
+            let now = MonotonicClock.instant
             if let cooldown, now < cooldown { return }
             backoff = min(30, max(3, backoff * 2))
-            cooldown = now + .seconds(backoff)
+            cooldown = now.advanced(by: .seconds(backoff))
             generation &+= 1
         }
 
@@ -160,10 +155,12 @@ nonisolated final class NowhereEmber: Sendable {
 
     final class Route: Sendable {
         fileprivate let configuration: NowhereRuntimeConfiguration
+        private let lifetime: Duration
         private let inventory = Mutex(Inventory())
 
         fileprivate init(_ configuration: NowhereRuntimeConfiguration) {
             self.configuration = configuration
+            lifetime = NowhereProtocol.standbyLifetime(for: configuration.key)
         }
 
         fileprivate func retireIfIdle() -> Bool {
@@ -180,7 +177,7 @@ nonisolated final class NowhereEmber: Sendable {
                 return (state.ready.removeFirst(), state.publication)
             }) {
                 entry.expiry.cancel()
-                if ContinuousClock.now < entry.expires {
+                if !entry.deadline.isDue() {
                     return (entry.slot.carrier, cutoff)
                 }
                 entry.slot.carrier.cancel()
@@ -190,13 +187,13 @@ nonisolated final class NowhereEmber: Sendable {
 
         func refill() {
             let demand = inventory.withLock { state in
-                state.retired ? 0 : state.demand(at: .now)
+                state.retired ? 0 : state.demand(at: MonotonicClock.instant)
             }
             guard demand > 0 else { return }
             let reserved = NowhereEmber.shared.reserve(upTo: demand)
             for _ in 0..<reserved {
                 let slot = inventory.withLock { state -> Slot? in
-                    guard !state.retired, state.cooldown.map({ $0 <= .now }) ?? true,
+                    guard !state.retired, state.cooldown.map({ $0 <= MonotonicClock.instant }) ?? true,
                           state.connecting.count + state.ready.count < Int(state.credit) else { return nil }
                     let slot = Slot(configuration, generation: state.generation)
                     state.connecting[ObjectIdentifier(slot.carrier)] = slot
@@ -215,7 +212,7 @@ nonisolated final class NowhereEmber: Sendable {
             let id = ObjectIdentifier(carrier)
             do {
                 try await withDialDeadline(
-                    ContinuousClock.now.duration(to: slot.deadline),
+                    MonotonicClock.instant.duration(to: slot.deadline),
                     onExpiry: { carrier.cancel() },
                     error: { AnywhereError.proxy(.nowhere, .openTimeout) }
                 ) {
@@ -228,19 +225,14 @@ nonisolated final class NowhereEmber: Sendable {
                 carrier.cancel()
                 return
             }
-            let expires = ContinuousClock.now + configuration.standbyLifetime
+            let deadline = Deadline(in: lifetime, precision: .prompt)
             let published = inventory.withLock { state in
                 guard state.connecting.removeValue(forKey: id) != nil, !state.retired else { return false }
                 state.published()
-                let expiry = Task.detached { [weak self, weak carrier] in
-                    do {
-                        try await Task.sleep(until: expires, clock: .continuous)
-                    } catch {
-                        return
-                    }
+                let expiry = TickScheduler.shared.schedule(deadline) { [weak self, weak carrier] in
                     if let carrier, self?.discard(carrier) == true { carrier.cancel() }
                 }
-                state.ready.append(Ready(slot: slot, publication: state.publication, expires: expires, expiry: expiry))
+                state.ready.append(Ready(slot: slot, publication: state.publication, deadline: deadline, expiry: expiry))
                 return true
             }
             if !published { carrier.cancel() }
