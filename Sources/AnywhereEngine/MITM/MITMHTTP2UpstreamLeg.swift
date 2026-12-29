@@ -513,13 +513,10 @@ package actor MITMHTTP2UpstreamLeg {
     }
 
     private func distributeServerConnectionWindow() {
-        let readyStreamIDs = pendingRequestBodies.keys.filter { !(pendingRequestBodies[$0]?.remaining.isEmpty ?? true) }.sorted()
-        var remaining = readyStreamIDs.count
-        for id in readyStreamIDs {
-            guard flowController.serverConnectionWindow > 0 else { break }
-            let share = max(Codec.maxFramePayloadSize, flowController.serverConnectionWindow / max(1, remaining))
-            flushRequestBody(id, cap: share)
-            remaining -= 1
+        var waiting = pendingRequestBodies.keys.filter { pendingRequestBodies[$0]?.remaining.isEmpty == false }.sorted()
+        while !waiting.isEmpty, flowController.serverConnectionWindow > 0 {
+            let share = max(Codec.maxFramePayloadSize, flowController.serverConnectionWindow / waiting.count)
+            waiting = waiting.filter { flushRequestBody($0, cap: share) && pendingRequestBodies[$0]?.remaining.isEmpty == false }
         }
     }
 

@@ -114,7 +114,6 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     private enum RequestStream {
         case streaming(remaining: Int?)
         case buffering(BufferedRequest)
-        case answeredWithSynthesizedResponse
         case abandoned(errorCode: UInt32)
     }
     private var requestStreams: [UInt32: RequestStream] = [:]
@@ -597,6 +596,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         let indexing = head.indexing
 
         if let synthesized = rewriter.requestSynthesizedResponse(gates: gates) {
+            if !endStream { requestStreams[streamID] = .abandoned(errorCode: Codec.ErrorCode.noError) }
             answerWithSynthesizedResponse(streamID: streamID, response: synthesized)
             return false
         }
@@ -679,9 +679,8 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         case .contentLength(let length): remaining = length
         case .chunked: remaining = nil
         }
-        requestStreams[streamID] = .streaming(remaining: remaining)
+        if !endStream { requestStreams[streamID] = .streaming(remaining: remaining) }
         delegate?.clientLegSendRequestHead(head, url: gateURL, endStream: endStream)
-        if endStream { requestStreams.removeValue(forKey: streamID) }
         return false
     }
 
@@ -812,10 +811,6 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             withheldConnCredit += body.count
             releaseWithheldConnCredit()
             return appendBufferedRequest(streamID: id, body: body, endStream: endStream)
-
-        case .answeredWithSynthesizedResponse:
-            creditClientUpload(streamID: id, length: onWireLength)
-            return false
 
         case .abandoned:
             unannouncedConnCredit += onWireLength
@@ -1071,7 +1066,6 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     // MARK: Local (synth) responses
 
     private func answerWithSynthesizedResponse(streamID: UInt32, response: MITMScriptEngine.SynthesizedResponse) {
-        requestStreams[streamID] = .answeredWithSynthesizedResponse
         let sanitized = response.sanitizedHeaders(lowercaseNames: true) { name in
             logger.warning(.script, "Anywhere.respond", cause: "invalid header \(name)")
         }
@@ -1083,6 +1077,10 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     }
 
     private func deliverLocalResponse(streamID: UInt32, status: Int, headers: [(name: String, value: String)], body: Data) {
+        if requestStreams[streamID] != nil {
+            requestStreams[streamID] = .abandoned(errorCode: Codec.ErrorCode.noError)
+            releaseUpstream(streamID)
+        }
         let hasBody = !body.isEmpty && streamMethods[streamID] != "HEAD" && status != 204 && status != 304
         deliverResponseHead(streamID: streamID, status: status, headers: headers, endStream: !hasBody)
         if hasBody { deliverResponseData(streamID: streamID, body, endStream: true) }
@@ -1295,13 +1293,10 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     }
 
     private func distributeClientConnectionWindow() {
-        let readyStreamIDs = paceStates.keys.filter { (paceStates[$0]?.pending.count ?? 0) > 0 }.sorted()
-        var remaining = readyStreamIDs.count
-        for id in readyStreamIDs {
-            guard flowController.connectionWindow > 0 else { break }
-            let share = max(Codec.maxFramePayloadSize, flowController.connectionWindow / max(1, remaining))
-            flushResponse(id, cap: share)
-            remaining -= 1
+        var waiting = paceStates.keys.filter { paceStates[$0]?.pending.isEmpty == false }.sorted()
+        while !waiting.isEmpty, flowController.connectionWindow > 0 {
+            let share = max(Codec.maxFramePayloadSize, flowController.connectionWindow / waiting.count)
+            waiting = waiting.filter { flushResponse($0, cap: share) && paceStates[$0]?.pending.isEmpty == false }
         }
     }
 
@@ -1310,14 +1305,17 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         paceStates.removeValue(forKey: streamID)
         pendingStreamCredit.removeValue(forKey: streamID)
         resumeResponseCapacityWaiter(streamID)
-        if case .abandoned(let errorCode) = requestStreams[streamID] {
+        switch requestStreams[streamID] {
+        case .abandoned(let errorCode):
             rstToClient(streamID, errorCode: errorCode, abortUpstream: false)
-        } else if upstreamBinding == .h2, isRequestUploading(streamID) {
+        case .streaming where upstreamBinding == .h2:
             return
+        case .streaming, .buffering:
+            rstToClient(streamID, errorCode: Codec.ErrorCode.noError, abortUpstream: false)
+        case nil:
+            unannouncedStreamCredit.removeValue(forKey: streamID)
+            if upstreamBinding != .h2 { discardUpload(streamID) }
         }
-        requestStreams.removeValue(forKey: streamID)
-        unannouncedStreamCredit.removeValue(forKey: streamID)
-        if upstreamBinding != .h2 { discardUpload(streamID) }
         if notifyUpstream { delegate?.clientLegResponseComplete(streamID: streamID) }
     }
 

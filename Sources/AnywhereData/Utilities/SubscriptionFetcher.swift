@@ -23,7 +23,7 @@ package nonisolated struct SubscriptionFetcher {
     }
 
     package static func fetch(url urlString: String) async throws -> Result {
-        guard let url = URL(string: urlString) else {
+        guard let url = URL(preservingEscapes: urlString) else {
             throw AnywhereError.subscription(.invalidURL)
         }
 

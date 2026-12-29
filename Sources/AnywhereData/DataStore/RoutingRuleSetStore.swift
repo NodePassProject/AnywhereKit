@@ -69,7 +69,7 @@ package nonisolated struct CustomRoutingRuleSet: Codable, Identifiable, Equatabl
 
     package static func validSubscriptionURL(from rawValue: String) -> URL? {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
+        guard let url = URL(preservingEscapes: trimmed),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
               url.path.lowercased().hasSuffix(".arrs") else { return nil }

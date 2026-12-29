@@ -207,38 +207,6 @@ package nonisolated final class MITMScriptHTTPClient: Sendable {
         return port == defaultPort ? hostPart : "\(hostPart):\(port)"
     }
 
-    // MARK: - URLs
-
-    package static func url(from string: String, relativeTo base: URL? = nil) -> URL? {
-        URL(string: escapingInvalidCharacters(in: string), relativeTo: base)?.absoluteURL
-    }
-
-    private static let validURLBytes = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/?".utf8)
-
-    private static func escapingInvalidCharacters(in string: String) -> String {
-        let delimiters = Set("/?#".utf8)
-        var pathStart = string.startIndex
-        if let slashes = string.range(of: "//"), !string.utf8[..<slashes.lowerBound].contains(where: delimiters.contains) {
-            pathStart = string.utf8[slashes.upperBound...].firstIndex(where: delimiters.contains) ?? string.endIndex
-        }
-        let bytes = Array(string.utf8[pathStart...])
-        var escaped = String(string[..<pathStart])
-        var isInFragment = false
-        for (index, byte) in bytes.enumerated() {
-            let isEscape = byte == UInt8(ascii: "%")
-                && index + 2 < bytes.count
-                && bytes[(index + 1)...(index + 2)].allSatisfy { Character(Unicode.Scalar($0)).isHexDigit }
-            let startsFragment = byte == UInt8(ascii: "#") && !isInFragment
-            if startsFragment { isInFragment = true }
-            if isEscape || startsFragment || validURLBytes.contains(byte) {
-                escaped.unicodeScalars.append(Unicode.Scalar(byte))
-            } else {
-                escaped += String(format: "%%%02X", byte)
-            }
-        }
-        return escaped
-    }
-
     // MARK: - Redirects
 
     private static let maxRedirects = 10
@@ -257,7 +225,7 @@ package nonisolated final class MITMScriptHTTPClient: Sendable {
     /// stripped on a cross-origin hop; Host / Content-Length are recomputed by the exchange.
     private static func makeRedirectRequest(from request: URLRequest, location: String, status: Int) -> URLRequest? {
         guard let base = request.url,
-              let target = url(from: location, relativeTo: base),
+              let target = URL(preservingEscapes: location, relativeTo: base),
               let scheme = target.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = target.host, !host.isEmpty else {
             return nil
