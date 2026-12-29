@@ -9,7 +9,7 @@ import Foundation
 import AnywhereBase
 import AnywhereTLS
 
-package nonisolated protocol ProxyConnection: AnyObject, Sendable {
+package protocol ProxyConnection: AnyObject, Sendable {
     nonisolated var outerTLSVersion: TLSVersion? { get }
     nonisolated var deliversDatagrams: Bool { get }
     nonisolated var isConnected: Bool { get }
