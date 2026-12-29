@@ -173,6 +173,14 @@ package nonisolated enum NowhereProtocol {
 
     // MARK: - Authentication
 
+    package static func standbyLifetime(for key: String) -> Duration {
+        let hash = hmacSHA256(key: Data(key.utf8), message: Data("nowhere/handshake-timeout".utf8))
+        let prefix = hash.prefix(8).reduce(UInt64.zero) { ($0 << 8) | UInt64($1) }
+        let milliseconds = 3000 + 100 * Int(prefix % 271)
+        let margin = max(500, milliseconds / 10)
+        return .milliseconds(min(27000, milliseconds - margin))
+    }
+
     package static func deriveAuthKey(sharedKey: String) -> AuthKey {
         let salt = Data(SHA256.hash(data: Data("nowhere/nw3/auth-root".utf8)))
         let root = hmacSHA256(key: salt, message: Data(sharedKey.utf8))

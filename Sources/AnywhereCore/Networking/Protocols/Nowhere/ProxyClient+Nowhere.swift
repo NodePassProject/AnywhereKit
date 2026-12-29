@@ -41,18 +41,17 @@ nonisolated extension ProxyClient {
                 let connection: ProxyConnection
                 switch runtime.network {
                 case .tcp:
-                    let carrier = NowhereTCPConnection(
-                        configuration: runtime,
-                        connectHost: directDialHost,
-                        tunnel: takeChainTunnel()
-                    )
-                    guard attempt.bind(carrier) else {
-                        throw AnywhereError.proxy(.nowhere, .streamClosed)
+                    let tunnel = takeChainTunnel()
+                    let direct = tunnel == nil && parentChain.isEmpty && (proxy.chain?.isEmpty ?? true)
+                    guard direct || tunnel != nil else {
+                        throw AnywhereError.transport(.terminated)
                     }
-                    try await traced(LogScope(.nowhere), "carrier open", subject: "\(runtime.proxyHost):\(runtime.proxyPort)") {
-                        try await carrier.openFresh(
-                            request: tcpTarget.map(NowhereProtocol.encodeTCPRequest) ?? NowhereProtocol.encodeUDPRequest(),
-                            initialData: initialData
+                    let route = direct && !Self.isLatencyProbe ? NowhereEmber.shared.route(for: runtime) : nil
+                    let request = tcpTarget.map(NowhereProtocol.encodeTCPRequest) ?? NowhereProtocol.encodeUDPRequest()
+                    let carrier = try await traced(LogScope(.nowhere), "carrier open", subject: "\(runtime.proxyHost):\(runtime.proxyPort)") {
+                        try await NowhereEmber.open(
+                            configuration: runtime, tunnel: tunnel, route: route,
+                            request: request, initialData: initialData, attempt: attempt
                         )
                     }
                     connection = tcpTarget != nil ? carrier : NowhereTCPUDPConnection(inner: carrier)

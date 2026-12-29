@@ -25,7 +25,9 @@ package nonisolated enum LatencyTester {
             let latencyMilliseconds = try await withThrowingTaskGroup(of: Int.self) { group in
                 group.addTask {
                     let testProxy = await Self.resolvedProxy(proxy)
-                    return try await Self.performTest(testProxy)
+                    return try await ProxyClient.$isLatencyProbe.withValue(true) {
+                        try await Self.performTest(testProxy)
+                    }
                 }
                 group.addTask {
                     try await Task.sleep(for: Self.timeout, precision: .relaxed)
