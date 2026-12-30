@@ -14,6 +14,8 @@ import AnywhereCore
 package nonisolated protocol MITMByteLeg: AnyObject, Sendable {
     var negotiatedALPN: String { get }
 
+    var isCleanlyEnded: Bool { get }
+
     func prependToReceiveBuffer(_ data: Data)
 
     func receive() async throws -> Data?
@@ -23,12 +25,18 @@ package nonisolated protocol MITMByteLeg: AnyObject, Sendable {
     func send(contentsOf parts: [Data]) async throws
 
     func cancel()
+
+    func close() async
 }
 
-extension TLSRecordConnection: MITMByteLeg {}
+extension TLSRecordConnection: MITMByteLeg {
+    package var isCleanlyEnded: Bool { receivedCloseNotify }
+}
 
 package nonisolated final class PlaintextLeg: MITMByteLeg, Sendable {
     package let negotiatedALPN: String = ""
+
+    package let isCleanlyEnded = true
 
     private let transport: any ByteTransport
 
@@ -111,5 +119,9 @@ package nonisolated final class PlaintextLeg: MITMByteLeg, Sendable {
         }
         guard claimed else { return }
         transport.cancel()
+    }
+
+    package func close() async {
+        cancel()
     }
 }

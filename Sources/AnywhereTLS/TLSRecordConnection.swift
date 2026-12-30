@@ -178,6 +178,8 @@ package nonisolated final class TLSRecordConnection: Sendable {
 
     private let receiveState = Mutex<ReceiveState>(ReceiveState(buffer: Data()))
 
+    package var receivedCloseNotify: Bool { receiveState.withLock { $0.receivedCloseNotify } }
+
     // MARK: Initialization
 
     package enum Direction {
@@ -382,6 +384,16 @@ package nonisolated final class TLSRecordConnection: Sendable {
     // MARK: - Cancel
 
     package func cancel() {
+        guard let closing = detach() else { return }
+        Task { await Self.deliver(closing.finalAlert, over: closing.transport) }
+    }
+
+    package func close() async {
+        guard let closing = detach() else { return }
+        await Self.deliver(closing.finalAlert, over: closing.transport)
+    }
+
+    private func detach() -> (transport: any ByteTransport, finalAlert: Data)? {
         let transport = phase.withLock { phase -> (any ByteTransport)? in
             let attached: (any ByteTransport)? = if case .attached(let transport) = phase { transport } else { nil }
             Phase.transition(&phase, to: .cancelled)
@@ -398,24 +410,28 @@ package nonisolated final class TLSRecordConnection: Sendable {
             noteFailure(undelivered)
         }
 
-        guard let transport else { return }
+        guard let transport else { return nil }
         guard !hadUnfinishedSends, let finalAlert = finalAlertRecord() else {
             transport.cancel()
-            return
+            return nil
         }
-        Task {
-            let deadline = Task {
-                do {
-                    try await Task.sleep(for: Self.finalAlertDeadline)
-                } catch {
-                    return
-                }
-                transport.cancel()
+        return (transport, finalAlert)
+    }
+
+    private static func deliver(_ finalAlert: Data, over transport: any ByteTransport) async {
+        let sending = Task { try? await transport.send(finalAlert) }
+        let deadline = Task {
+            do {
+                try await Task.sleep(for: finalAlertDeadline)
+            } catch {
+                return
             }
-            try? await transport.send(finalAlert)
-            deadline.cancel()
+            sending.cancel()
             transport.cancel()
         }
+        _ = await sending.value
+        deadline.cancel()
+        transport.cancel()
     }
 
     // MARK: - Final Alert

@@ -1016,13 +1016,19 @@ package actor MITMHTTP1Stream {
         let result = reader.consumeBuffered(&receiveBuffer, into: &bodyAccumulator)
         switch result {
         case .needMore:
-            if bodyAccumulator.count > MITMBodyCodec.maxBufferedBodyBytes {
-                logger.warning(.mitm, "Body too large for rewrite", subject: host)
-                mode = .draining
-                delegate?.http1StreamFatalClose(self)
-                return false
+            guard bodyAccumulator.count > MITMBodyCodec.maxBufferedBodyBytes else { return false }
+            logger.warning(.mitm, "Body too large for rewrite", subject: host)
+            if direction == .httpRequest {
+                logRequest(startLine: pending.startLine)
             }
-            return false
+            emitResponseHead(startLine: pending.startLine, headers: pending.headers, bodyFollows: true, into: &output)
+            let buffered = takeBodyAccumulator()
+            if !emitBridgeBody(buffered, endStream: false) {
+                reader.reframeBuffered(buffered, into: &output)
+            }
+            if phase == .torn { return false }
+            mode = .forwardingChunked(reader: reader)
+            return true
         case .complete(let originalSizes):
             let parked = applyScriptsAndEmit(
                 pending: pending,
@@ -2357,6 +2363,28 @@ nonisolated private final class ChunkedReader {
             }
         }
         return .needMore
+    }
+
+    func reframeBuffered(_ body: Data, into output: inout Data) {
+        let crlf: [UInt8] = [0x0D, 0x0A]
+        if !body.isEmpty {
+            output.append(contentsOf: String(body.count, radix: 16).utf8)
+            output.append(contentsOf: crlf)
+            output.append(body)
+        }
+        switch state {
+        case .sizeLine:
+            if !body.isEmpty { output.append(contentsOf: crlf) }
+        case .chunkData(let remaining, _):
+            if !body.isEmpty { output.append(contentsOf: crlf) }
+            output.append(contentsOf: String(remaining, radix: 16).utf8)
+            output.append(contentsOf: crlf)
+        case .dataCRLF:
+            break
+        case .trailerOrEnd:
+            if !body.isEmpty { output.append(contentsOf: crlf) }
+            output.append(contentsOf: "0\r\n".utf8)
+        }
     }
 }
 

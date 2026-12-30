@@ -429,7 +429,7 @@ package nonisolated final class MITMScriptHTTP2Connection: Multiplexer, Sendable
 
             let didOverflow: Bool = state.withLock { state in
                 guard state.phase != .closed else { return false }
-                state.receiveBuffer.append(data)
+                state.receiveBuffer.appendCompacting(data)
                 return state.receiveBuffer.count > Self.maxReceiveBufferSize
             }
             if didOverflow {

@@ -48,7 +48,7 @@ package actor MITMLegWriter {
     private var wake: CheckedContinuation<Void, Never>?
     private var loop: Task<Void, Never>?
     private var closeDeadline: BridgeDeadlineTimer?
-    private var closeCompletion: (@Sendable () -> Void)?
+    private var closeCompletion: (@Sendable (_ isDrained: Bool) -> Void)?
 
     package init(leg: any MITMByteLeg, sessionContext: SessionExecutionContext, onFailure: (@Sendable (Error) -> Void)?) {
         self.leg = leg
@@ -98,9 +98,9 @@ package actor MITMLegWriter {
         try await withCheckedThrowingContinuation { marks.append((through: through, mark: .resume($0))) }
     }
 
-    package func close(gracePeriod: Duration, then completion: @escaping @Sendable () -> Void) {
+    package func close(gracePeriod: Duration, then completion: @escaping @Sendable (_ isDrained: Bool) -> Void) {
         guard phase == .open else {
-            completion()
+            completion(false)
             return
         }
         phase = .closing
@@ -181,7 +181,7 @@ package actor MITMLegWriter {
         wakeLoop()
         let completion = closeCompletion
         closeCompletion = nil
-        completion?()
+        completion?(failure == nil && sentBytes == queuedBytes)
     }
 
     private func wakeLoop() {

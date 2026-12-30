@@ -124,6 +124,10 @@ package nonisolated final class MITMHTTP2Rewriter: Sendable {
 
     // MARK: - Script preflight + application
 
+    package func hasScriptRule(phase: MITMPhase, verdicts: MITMGateVerdictTable) -> Bool {
+        MITMScriptTransform.hasScriptRule(in: rules(phase: phase), verdicts: verdicts)
+    }
+
     package func hasStreamScriptRule(phase: MITMPhase, verdicts: MITMGateVerdictTable) -> Bool {
         MITMScriptTransform.hasStreamScriptRule(in: rules(phase: phase), verdicts: verdicts)
     }

@@ -171,6 +171,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
 
     private var innerRecord: (any MITMByteLeg)?
     private var outerRecord: (any MITMByteLeg)?
+    private var didUpstreamEndCleanly = false
 
     private let requestStream: MITMHTTP1Stream
     private let responseStream: MITMHTTP1Stream
@@ -543,6 +544,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
 
     package func cancel(error: Error? = nil) {
         guard phase != .torn else { return }
+        let endsCleanly = didUpstreamEndCleanly || responseStream.assumeIsolated { $0.isBetweenMessages }
         bridgeClient?.assumeIsolated { $0.sendGoAwayToClient(code: MITMHTTP2FrameCodec.ErrorCode.internalError) }
         transition(to: .torn)
         requestStream.assumeIsolated { $0.markTorn() }
@@ -589,10 +591,18 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         let transport = innerTransport
         if let inner, let innerWriter, error == nil {
             innerWriter.assumeIsolated {
-                $0.close(gracePeriod: .milliseconds(500)) { [weak host] in
-                    inner.cancel()
-                    transport.cancel()
-                    host?.mitmSessionDidTearDown(error: nil)
+                $0.close(gracePeriod: .milliseconds(500)) { [weak host] isDrained in
+                    guard isDrained, endsCleanly else {
+                        transport.cancel()
+                        inner.cancel()
+                        host?.mitmSessionDidTearDown(error: nil)
+                        return
+                    }
+                    Task { [weak host] in
+                        await inner.close()
+                        transport.cancel()
+                        host?.mitmSessionDidTearDown(error: nil)
+                    }
                 }
             }
         } else {
@@ -1136,6 +1146,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
                 return
             }
             guard let data, !data.isEmpty else {
+                didUpstreamEndCleanly = outer.isCleanlyEnded
                 let flushed = await responseStream.finish()
                 guard phase != .torn else { return }
                 writeThenCancel(flushed, to: inner)

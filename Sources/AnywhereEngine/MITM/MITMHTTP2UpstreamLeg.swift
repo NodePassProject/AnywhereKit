@@ -256,8 +256,7 @@ package actor MITMHTTP2UpstreamLeg {
     private var unannouncedConnCredit = 0
     private var unannouncedStreamCredit: [UInt32: Int] = [:]
 
-    private static let maxBufferedRewriteGrowthBytes = 65_535
-    private static let maxStreamingRewriteGrowthBytes = 65_535
+    private static let maxRewrittenBodyBytes = MITMBodyCodec.maxBufferedBodyBytes
 
     private static let maxUpstreamBufferedBytes = 8 * 1024 * 1024
 
@@ -858,7 +857,11 @@ package actor MITMHTTP2UpstreamLeg {
         let regular = rewritten.filter { !$0.name.hasPrefix(":") }
 
         let isHead = head.originatingRequest?.method?.uppercased() == "HEAD"
-        if head.endStream || isHead || status == 204 || status == 304 {
+        let forbidsBody = isHead || status == 204 || status == 304
+        if head.endStream || forbidsBody {
+            if rewriter.hasScriptRule(phase: .httpResponse, verdicts: verdicts) {
+                return runBodylessResponseScripts(head, headers: regular, allowsBody: !forbidsBody)
+            }
             sink?.deliverResponseHead(streamID: clientID, status: status, headers: regular, endStream: true, neverIndexed: head.neverIndexed)
             finalizeResponseHalf(clientID: clientID, originEnded: head.endStream)
             return false
@@ -1129,7 +1132,7 @@ package actor MITMHTTP2UpstreamLeg {
                         )
                     case .message(let updated):
                         var body = updated.body
-                        if body.count > plaintext.count, body.count - plaintext.count > Self.maxBufferedRewriteGrowthBytes {
+                        if body.count > max(plaintext.count, Self.maxRewrittenBodyBytes) {
                             logger.warning(.mitm, "Rewritten body too large", subject: leg.host)
                             body = plaintext
                         }
@@ -1151,6 +1154,62 @@ package actor MITMHTTP2UpstreamLeg {
                             neverIndexed: buffer.neverIndexed
                         )
                     }
+                }
+            }
+        }
+        return false
+    }
+
+    private func runBodylessResponseScripts(
+        _ head: PendingResponseHead,
+        headers: [(name: String, value: String)],
+        allowsBody: Bool
+    ) -> Bool {
+        let clientID = head.clientID
+        finalizeResponseHalf(clientID: clientID, originEnded: head.endStream)
+        let message = HTTPMessage(
+            phase: .httpResponse,
+            method: head.originatingRequest?.method,
+            url: head.originatingRequest?.url,
+            originalURL: head.originatingRequest?.originalURL,
+            status: head.status,
+            headers: headers,
+            body: Data(),
+            ruleSetID: rewriter.ruleSetID
+        )
+        let rewriter = self.rewriter
+        Task { [weak self] in
+            let outcome = await rewriter.applyScripts(message, phase: .httpResponse)
+            guard let self else { return }
+            self.sessionContext.enqueue {
+                self.assumeIsolated { leg in
+                    guard leg.phase != .torn else { return }
+                    var body = Data()
+                    if allowsBody, case .message(let updated) = outcome {
+                        if updated.body.count > Self.maxRewrittenBodyBytes {
+                            logger.warning(.mitm, "Rewritten body too large", subject: leg.host)
+                        } else {
+                            body = updated.body
+                        }
+                    }
+                    guard !body.isEmpty else {
+                        leg.sink?.deliverResponseHead(
+                            streamID: clientID,
+                            status: head.status,
+                            headers: headers,
+                            endStream: true,
+                            neverIndexed: head.neverIndexed
+                        )
+                        return
+                    }
+                    leg.deliverFinalResponse(
+                        streamID: clientID,
+                        status: head.status,
+                        headers: headers.filter { !ASCII.equalsIgnoringCase($0.name, "content-encoding") },
+                        body: body,
+                        trailers: [],
+                        neverIndexed: head.neverIndexed
+                    )
                 }
             }
         }
@@ -1189,7 +1248,7 @@ package actor MITMHTTP2UpstreamLeg {
             self.sessionContext.enqueue {
                 self.assumeIsolated { leg in
                     guard leg.phase != .torn else { return }
-                    leg.advanceStreaming(streamID, growth: result.body.count - body.count)
+                    leg.advanceStreaming(streamID, isOversized: result.body.count > max(body.count, Self.maxRewrittenBodyBytes))
                     leg.holdStreamCredit(clientID: streamID, owed: body.count, undrained: result.body.count)
                     leg.deliverStreamingFrame(streamID: streamID, body: result.body, endStream: endStream, trailers: trailers)
                     leg.resumeAfterScript()
@@ -1199,10 +1258,13 @@ package actor MITMHTTP2UpstreamLeg {
         return true
     }
 
-    private func advanceStreaming(_ streamID: UInt32, growth: Int = 0) {
+    private func advanceStreaming(_ streamID: UInt32, isOversized: Bool = false) {
         guard case .streaming(var streamingResponse)? = responseStreams[streamID] else { return }
         streamingResponse.frameIndex += 1
-        if growth > Self.maxStreamingRewriteGrowthBytes { streamingResponse.cursor.mutable.withLock { $0.isBypassed = true } }
+        if isOversized {
+            logger.warning(.mitm, "Rewritten frame too large", subject: host)
+            streamingResponse.cursor.mutable.withLock { $0.isBypassed = true }
+        }
         responseStreams[streamID] = .streaming(streamingResponse)
     }
 }
