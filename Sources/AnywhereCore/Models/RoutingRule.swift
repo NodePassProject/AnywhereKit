@@ -106,8 +106,6 @@ package nonisolated struct RoutingRule: Codable, Equatable, Identifiable {
 /// ```
 ///
 package nonisolated enum RoutingBinaryFormat {
-    package enum Version { case v1, v2 }
-
     package static let magic: [UInt8] = [0x41, 0x52, 0x42, 0x32]  // "ARB2"
     package enum Tier: UInt8 { case adBlock = 0, builtIn = 1, user = 2, neutral = 3, bypass = 4 }
     package enum Action: UInt8 {
@@ -116,22 +114,5 @@ package nonisolated enum RoutingBinaryFormat {
         case direct = 2
         case reject = 3
         case proxy = 4
-    }
-    
-    package static let legacyMagic: [UInt8] = [0x41, 0x52, 0x42, 0x31]  // "ARB1"
-    package enum LegacyTier: UInt8 {
-        case user = 0, adBlock = 1, builtIn = 2, bypass = 3
-
-        package var current: Tier {
-            switch self {
-            case .user: .user
-            case .adBlock: .adBlock
-            case .builtIn: .builtIn
-            case .bypass: .bypass
-            }
-        }
-    }
-    package enum LegacyAction: UInt8 {
-        case direct = 0, reject = 1, proxy = 2
     }
 }

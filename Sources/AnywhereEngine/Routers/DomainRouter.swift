@@ -7,6 +7,7 @@
 
 import Foundation
 import Synchronization
+import CryptoKit
 import AnywhereCore
 
 nonisolated private let logger = AnywhereLogger(category: "DomainRouter")
@@ -47,7 +48,13 @@ package nonisolated final class DomainRouter: Sendable {
         }
     }
 
+    fileprivate struct RoutingSource: Equatable, Sendable {
+        let scope: Scope
+        let digest: Data?
+    }
+
     fileprivate struct RoutingState: Sendable {
+        var source: RoutingSource?
         var matcher = TieredRouteMatcher<RulePayload>(tierCount: Tier.allCases.count)
         var processRules = [[String: RulePayload]](repeating: [:], count: Tier.allCases.count)
         var hasProcessRules = false
@@ -133,8 +140,9 @@ package nonisolated final class DomainRouter: Sendable {
     }
 
     package func loadRoutingConfiguration(scope: Scope) {
-        let newState = Self.makeRoutingState(scope: scope)
-        _ = replaceRoutingState(with: newState)
+        let payload = RoutingPayload(scope: scope)
+        guard routingState.withLock({ $0.source }) != payload.source else { return }
+        _ = replaceRoutingState(with: Self.makeRoutingState(from: payload))
     }
     
     private func replaceRoutingState(with replacement: RoutingState) -> RoutingState {
@@ -153,21 +161,31 @@ package nonisolated final class DomainRouter: Sendable {
 
     @concurrent
     package func compileRoutingConfiguration(scope: Scope) async -> CompiledRouting {
-        CompiledRouting(scope: scope, state: Self.makeRoutingState(scope: scope))
+        CompiledRouting(scope: scope, state: Self.makeRoutingState(from: RoutingPayload(scope: scope)))
     }
 
     package func install(_ compiled: CompiledRouting) {
         _ = replaceRoutingState(with: compiled.state)
     }
 
-    private static func makeRoutingState(scope: Scope) -> RoutingState {
-        var state = RoutingState()
-        guard let data = AWCore.getRoutingData() else { return state }
+    private struct RoutingPayload {
+        let data: Data?
+        let source: RoutingSource
+
+        init(scope: Scope) {
+            data = AWCore.getRoutingData()
+            source = RoutingSource(scope: scope, digest: data.map { Data(SHA256.hash(data: $0)) })
+        }
+    }
+
+    private static func makeRoutingState(from payload: RoutingPayload) -> RoutingState {
+        var state = RoutingState(source: payload.source)
+        guard let data = payload.data else { return state }
 
         do {
             let unresolvedEntries = try data.withUnsafeBytes { raw -> [Int] in
                 let base = raw.bindMemory(to: UInt8.self)
-                var reader = RoutingBinaryReader(bytes: base, data: data, scope: scope)
+                var reader = RoutingBinaryReader(bytes: base, data: data, scope: payload.source.scope)
                 try reader.run(state: &state)
                 state.matcher.finalize(base: base)
                 return reader.unresolvedEntries
@@ -178,7 +196,7 @@ package nonisolated final class DomainRouter: Sendable {
             }
         } catch {
             logger.report(.routing, error: error)
-            return RoutingState()
+            return RoutingState(source: payload.source)
         }
         
         return state
@@ -192,9 +210,7 @@ package nonisolated final class DomainRouter: Sendable {
         let scope: Scope
         private var cursor = 0
         private var count: Int { bytes.count }
-        
-        private var version: RoutingBinaryFormat.Version = .v2
-        private var legacyDefaultTargetId: UUID?
+
         package private(set) var unresolvedEntries: [Int] = []
 
         init(bytes: UnsafeBufferPointer<UInt8>, data: Data, scope: Scope) {
@@ -204,10 +220,7 @@ package nonisolated final class DomainRouter: Sendable {
         }
 
         mutating func run(state: inout RoutingState) throws(AnywhereError) {
-            version = try readMagic()
-            if version == .v1 {
-                legacyDefaultTargetId = AWCore.getSelectedChainId() ?? AWCore.getSelectedProxyId()
-            }
+            try readMagic()
 
             let proxiesLength = Int(try u32())
             let proxiesStart = cursor
@@ -220,12 +233,8 @@ package nonisolated final class DomainRouter: Sendable {
             for entryIndex in 0..<entryCount {
                 try readEntry(state: &state, entryIndex: UInt16(clamping: entryIndex))
             }
-            
-            if version == .v1 {
-                state.ruleSetNames = []
-            } else {
-                state.ruleSetNames = try readNames(expectedCount: entryCount)
-            }
+
+            state.ruleSetNames = try readNames(expectedCount: entryCount)
         }
 
         private mutating func readNames(expectedCount: UInt32) throws(AnywhereError) -> [String] {
@@ -244,7 +253,7 @@ package nonisolated final class DomainRouter: Sendable {
 
         private mutating func readEntry(state: inout RoutingState, entryIndex: UInt16) throws(AnywhereError) {
             let tier = try readTier()
-            let action = try readAction(proxies: state.proxyMap)
+            let action = try readAction()
             let isAdBlockReject = tier == .adBlock && action == .reject
             state.adBlockRejectEntries.append(isAdBlockReject)
             let isIncluded = switch scope {
@@ -281,23 +290,13 @@ package nonisolated final class DomainRouter: Sendable {
         }
 
         private mutating func readTier() throws(AnywhereError) -> RoutingBinaryFormat.Tier {
-            let raw = try u8()
-            let tier: RoutingBinaryFormat.Tier? = switch version {
-            case .v1: RoutingBinaryFormat.LegacyTier(rawValue: raw)?.current
-            case .v2: RoutingBinaryFormat.Tier(rawValue: raw)
+            guard let tier = RoutingBinaryFormat.Tier(rawValue: try u8()) else {
+                throw AnywhereError.routing(.payloadCorrupted(.malformed))
             }
-            guard let tier else { throw AnywhereError.routing(.payloadCorrupted(.malformed)) }
             return tier
         }
 
-        private mutating func readAction(proxies: [UUID: Proxy]) throws(AnywhereError) -> RouteTarget {
-            switch version {
-            case .v1: return try readLegacyAction(proxies: proxies)
-            case .v2: return try readCurrentAction()
-            }
-        }
-
-        private mutating func readCurrentAction() throws(AnywhereError) -> RouteTarget {
+        private mutating func readAction() throws(AnywhereError) -> RouteTarget {
             switch RoutingBinaryFormat.Action(rawValue: try u8()) {
             case .fallback: return .default
             case .defaultProxy: return .defaultProxy
@@ -307,37 +306,16 @@ package nonisolated final class DomainRouter: Sendable {
             case nil: throw AnywhereError.routing(.payloadCorrupted(.malformed))
             }
         }
-        
-        private mutating func readLegacyAction(proxies: [UUID: Proxy]) throws(AnywhereError) -> RouteTarget {
-            guard let action = RoutingBinaryFormat.LegacyAction(rawValue: try u8()) else {
-                throw AnywhereError.routing(.payloadCorrupted(.malformed))
-            }
-            switch action {
-            case .direct: return .direct
-            case .reject: return .reject
-            case .proxy:
-                let id = try readUUID()
-                guard proxies[id] != nil, id != legacyDefaultTargetId else { return .default }
-                return .proxy(id)
-            }
-        }
 
         // MARK: Primitives
 
-        private mutating func readMagic() throws(AnywhereError) -> RoutingBinaryFormat.Version {
+        private mutating func readMagic() throws(AnywhereError) {
             let magic = RoutingBinaryFormat.magic
             guard cursor + magic.count <= count else { throw AnywhereError.routing(.payloadCorrupted(.truncated)) }
-            let head = bytes[cursor..<cursor + magic.count]
-            let version: RoutingBinaryFormat.Version
-            if head.elementsEqual(magic) {
-                version = .v2
-            } else if head.elementsEqual(RoutingBinaryFormat.legacyMagic) {
-                version = .v1
-            } else {
+            guard bytes[cursor..<cursor + magic.count].elementsEqual(magic) else {
                 throw AnywhereError.routing(.payloadCorrupted(.badMagic))
             }
             cursor += magic.count
-            return version
         }
 
         private mutating func u8() throws(AnywhereError) -> UInt8 {
