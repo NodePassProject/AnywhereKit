@@ -144,6 +144,7 @@ package actor MITMHTTP2UpstreamLeg {
         responseHalfClosed.remove(clientID)
         pendingRequestBodies.removeValue(forKey: clientID)
         openRequestStreams.remove(clientID)
+        _ = rewriter.requestLog.popHTTP2(streamID: clientID)
         if let upstreamStreamID = upstreamStreamIDByClient.removeValue(forKey: clientID) {
             clientStreamIDByUpstream.removeValue(forKey: upstreamStreamID)
             unannouncedStreamCredit.removeValue(forKey: upstreamStreamID)
@@ -188,6 +189,7 @@ package actor MITMHTTP2UpstreamLeg {
     private func dropFromQueue(_ clientID: UInt32) {
         guard queuedRequests.removeValue(forKey: clientID) != nil else { return }
         queueOrder.removeAll { $0 == clientID }
+        _ = rewriter.requestLog.popHTTP2(streamID: clientID)
     }
 
     private func refuseAllQueued() {
@@ -195,6 +197,7 @@ package actor MITMHTTP2UpstreamLeg {
         queueOrder.removeAll()
         queuedRequests.removeAll()
         for clientID in queued {
+            _ = rewriter.requestLog.popHTTP2(streamID: clientID)
             sink?.deliverResponseReset(streamID: clientID, errorCode: Codec.ErrorCode.refusedStream)
         }
     }
@@ -343,6 +346,7 @@ package actor MITMHTTP2UpstreamLeg {
     package func sendRequestHead(_ head: MITMRequestHead, endStream: Bool) {
         guard phase != .torn else { return }
         guard phase == .idle || phase == .prefaceSent else {
+            _ = rewriter.requestLog.popHTTP2(streamID: head.clientStreamID)
             sink?.deliverResponseReset(streamID: head.clientStreamID, errorCode: Codec.ErrorCode.refusedStream)
             return
         }
@@ -350,6 +354,7 @@ package actor MITMHTTP2UpstreamLeg {
         guard upstreamStreamIDByClient.count < maxConcurrentStreams else {
             guard queueOrder.count < Self.maxQueuedRequests else {
                 logger.warning(.mitm, "Upstream stream limit reached", subject: host)
+                _ = rewriter.requestLog.popHTTP2(streamID: head.clientStreamID)
                 sink?.deliverResponseReset(streamID: head.clientStreamID, errorCode: Codec.ErrorCode.refusedStream)
                 return
             }
