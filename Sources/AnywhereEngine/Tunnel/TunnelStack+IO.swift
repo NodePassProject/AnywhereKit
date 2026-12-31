@@ -232,10 +232,8 @@ package nonisolated final class TCPIdleSweepSource: DeadlineSource, @unchecked S
 
     package func nextDeadline() -> Deadline? {
         guard let stack else { return nil }
-        var next = TimeInterval.infinity
-        for connection in stack.tcpConnections.withLock({ Array($0.connections.values) }) {
-            guard let deadline = connection.idleDeadline else { continue }
-            next = min(next, deadline)
+        let next = stack.tcpConnections.withLock { table in
+            table.connections.values.reduce(TimeInterval.infinity) { min($0, $1.idleDeadline ?? .infinity) }
         }
         stack.tcpIdleSweepArmed.store(next, ordering: .sequentiallyConsistent)
         guard next.isFinite else { return nil }
@@ -245,8 +243,10 @@ package nonisolated final class TCPIdleSweepSource: DeadlineSource, @unchecked S
     package func fire(now: MonotonicClock.Instant) {
         guard let stack else { return }
         let seconds = now.seconds
-        for connection in stack.tcpConnections.withLock({ Array($0.connections.values) }) {
-            guard let deadline = connection.idleDeadline, deadline <= seconds else { continue }
+        let expired = stack.tcpConnections.withLock { table in
+            table.connections.values.filter { ($0.idleDeadline ?? .infinity) <= seconds }
+        }
+        for connection in expired {
             connection.expireIdle()
         }
     }

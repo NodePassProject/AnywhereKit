@@ -188,7 +188,11 @@ package nonisolated enum MITMBodyCodec {
             case .failure(let reason):
                 return combined.isEmpty ? (nil, .firstMember(reason)) : (nil, .trailingMember(reason))
             case .success(let memberBytes, let consumed):
-                combined.append(memberBytes)
+                if combined.isEmpty {
+                    combined = memberBytes
+                } else {
+                    combined.append(memberBytes)
+                }
                 cursor = data.index(cursor, offsetBy: consumed)
             }
         }

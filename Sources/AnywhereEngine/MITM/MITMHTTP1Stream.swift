@@ -1723,15 +1723,18 @@ package actor MITMHTTP1Stream {
             .contains { !$0.isEmpty && $0 != "chunked" && $0 != "identity" }
     }
 
+    private static let allowedTransferEncodings: Set<String> = [
+        "chunked", "compress,chunked", "deflate,chunked", "gzip,chunked",
+        "compress", "deflate", "gzip", "identity",
+    ]
+
     package static func normalizedTransferEncoding(_ value: String) -> String? {
-        guard value.allSatisfy({ $0.isASCII }) else { return nil }
-        let normalized = value.lowercased()
-            .replacingOccurrences(of: "[\t ]*,[\t ]*", with: ",", options: .regularExpression)
-        let allowed: Set<String> = [
-            "chunked", "compress,chunked", "deflate,chunked", "gzip,chunked",
-            "compress", "deflate", "gzip", "identity",
-        ]
-        return allowed.contains(normalized) ? normalized : nil
+        guard value.utf8.allSatisfy({ $0 < 0x80 }) else { return nil }
+        var normalized = value.lowercased()
+        if normalized.utf8.contains(where: { $0 == 0x20 || $0 == 0x09 }) {
+            normalized = normalized.replacingOccurrences(of: "[\t ]*,[\t ]*", with: ",", options: .regularExpression)
+        }
+        return allowedTransferEncodings.contains(normalized) ? normalized : nil
     }
 
     package static func isHTTPVersionToken(_ token: Substring) -> Bool {

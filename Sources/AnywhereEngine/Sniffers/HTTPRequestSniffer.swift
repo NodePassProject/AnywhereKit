@@ -179,6 +179,7 @@ package nonisolated struct HTTPRequestSniffer {
     }
     
     private static func decodeLine(_ bytes: ArraySlice<UInt8>) -> String {
-        String(bytes.map { Character(UnicodeScalar($0)) })
+        if bytes.allSatisfy({ $0 < 0x80 }) { return String(decoding: bytes, as: UTF8.self) }
+        return String(bytes.map { Character(UnicodeScalar($0)) })
     }
 }

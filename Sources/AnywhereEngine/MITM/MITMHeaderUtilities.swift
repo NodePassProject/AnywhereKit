@@ -82,7 +82,9 @@ package nonisolated enum HTTPHeader {
     }
 
     package static func appendFieldBytes(_ field: String, to data: inout Data) {
-        if let latin1 = field.data(using: .isoLatin1) {
+        if field.utf8.allSatisfy({ $0 < 0x80 }) {
+            data.append(contentsOf: field.utf8)
+        } else if let latin1 = field.data(using: .isoLatin1) {
             data.append(latin1)
         } else {
             data.append(contentsOf: field.utf8)

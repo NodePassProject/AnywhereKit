@@ -804,29 +804,37 @@ package actor UDPPlane {
             }
         }
         var next: TimeInterval?
+        var expiredFlows: [(key: TunnelStack.UDPFlowKey, flow: UDPFlow)] = []
         for (key, flow) in flows {
             let deadline = max(flow.idleDeadline, socketDeadlines[ObjectIdentifier(flow)] ?? -.infinity)
             if now > deadline {
-                Task { await flow.close() }
-                flows.removeValue(forKey: key)
+                expiredFlows.append((key, flow))
             } else if next.map({ deadline < $0 }) ?? true {
                 next = deadline
             }
         }
+        for (key, flow) in expiredFlows {
+            Task { await flow.close() }
+            flows.removeValue(forKey: key)
+        }
+        var expiredBlocks: [TunnelStack.UDPFlowKey] = []
         for (key, block) in quicBlocks {
             if now > block.deadline {
-                quicBlocks.removeValue(forKey: key)
+                expiredBlocks.append(key)
             } else if next.map({ block.deadline < $0 }) ?? true {
                 next = block.deadline
             }
         }
+        for key in expiredBlocks { quicBlocks.removeValue(forKey: key) }
+        var expiredHolds: [TunnelStack.UDPFlowKey] = []
         for (key, hold) in unreachableHolds {
             if now > hold.expiry {
-                unreachableHolds.removeValue(forKey: key)
+                expiredHolds.append(key)
             } else if next.map({ hold.expiry < $0 }) ?? true {
                 next = hold.expiry
             }
         }
+        for key in expiredHolds { unreachableHolds.removeValue(forKey: key) }
         cleanupDeadline = next
         return next
     }

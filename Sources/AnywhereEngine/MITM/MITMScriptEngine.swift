@@ -853,7 +853,7 @@ package actor MITMScriptEngine {
         let hexEncode: @convention(block) (JSValue) -> String = { value in
             let context = JSContext.current()!
             let bytes = Self.bytesFromValue(value, in: context) ?? Data()
-            return bytes.map { String(format: "%02x", $0) }.joined()
+            return bytes.hexEncodedString()
         }
         let hexDecode: @convention(block) (String) -> JSValue = { string in
             let context = JSContext.current()!
