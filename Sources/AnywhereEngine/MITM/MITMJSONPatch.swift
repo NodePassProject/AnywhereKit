@@ -90,7 +90,7 @@ package nonisolated enum MITMJSONPatch {
     // MARK: - Application
 
     package static func applyAll(_ operations: [CompiledOperation], to body: Data) -> Data {
-        guard !operations.isEmpty else { return body }
+        guard !operations.isEmpty, mayApply(operations, to: body) else { return body }
         guard var root = parse(body) else { return body }
         var hasChanged = false
         for operation in operations {
@@ -116,6 +116,59 @@ package nonisolated enum MITMJSONPatch {
             return removeWhereKeyExists(root, segments: path, key: key)
         case .removeWhereFieldIn(let path, let field, let values):
             return removeWhereFieldIn(root, segments: path, field: field, values: values.map { $0.materialize() })
+        }
+    }
+
+    // MARK: - Prefilter
+
+    private static let escapedASCIIMarker = Array(#"\u00"#.utf8)
+
+    private static func mayApply(_ operations: [CompiledOperation], to body: Data) -> Bool {
+        body.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            guard bytes.count >= 2, bytes[0] != 0, bytes[1] != 0, bytes[0] < 0xFE else { return true }
+            var hasEscapedASCII: Bool?
+            for operation in operations {
+                var isRuledOut = false
+                for key in requiredKeys(operation) where isPlainKey(key) {
+                    if MITMRegexLiterals.contains(bytes, [UInt8(ascii: "\"")] + Array(key.utf8) + [UInt8(ascii: "\"")]) { continue }
+                    let escaped = hasEscapedASCII ?? MITMRegexLiterals.contains(bytes, escapedASCIIMarker)
+                    hasEscapedASCII = escaped
+                    if escaped { return true }
+                    isRuledOut = true
+                    break
+                }
+                if !isRuledOut { return true }
+            }
+            return false
+        }
+    }
+
+    private static func requiredKeys(_ operation: CompiledOperation) -> [String] {
+        switch operation {
+        case .add(let path, _):
+            return keys(in: path.dropLast())
+        case .replace(let path, _), .delete(let path):
+            return keys(in: path[...])
+        case .replaceRecursive(let key, _), .deleteRecursive(let key):
+            return [key]
+        case .removeWhereKeyExists(let path, let key):
+            return keys(in: path[...]) + [key]
+        case .removeWhereFieldIn(let path, let field, _):
+            return keys(in: path[...]) + [field]
+        }
+    }
+
+    private static func keys(in path: ArraySlice<PathSegment>) -> [String] {
+        path.compactMap { segment in
+            if case .key(let key) = segment { return key }
+            return nil
+        }
+    }
+
+    private static func isPlainKey(_ key: String) -> Bool {
+        key.utf8.allSatisfy { byte in
+            byte >= 0x20 && byte < 0x7F && byte != UInt8(ascii: "\"") && byte != UInt8(ascii: "\\") && byte != UInt8(ascii: "/")
         }
     }
 
