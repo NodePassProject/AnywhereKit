@@ -157,6 +157,13 @@ package nonisolated enum MITMBodyCodec {
         case truncatedHeaderField(String)
         case deflate(status: String)
 
+        var isNotGzipMember: Bool {
+            switch self {
+            case .tooShort, .badMagic: true
+            case .truncatedHeaderField, .deflate: false
+            }
+        }
+
         var description: String {
             switch self {
             case .tooShort:
@@ -186,7 +193,9 @@ package nonisolated enum MITMBodyCodec {
             case .capExceeded:
                 return (nil, .capExceeded)
             case .failure(let reason):
-                return combined.isEmpty ? (nil, .firstMember(reason)) : (nil, .trailingMember(reason))
+                guard cursor > data.startIndex else { return (nil, .firstMember(reason)) }
+                guard reason.isNotGzipMember else { return (nil, .trailingMember(reason)) }
+                cursor = end
             case .success(let memberBytes, let consumed):
                 if combined.isEmpty {
                     combined = memberBytes
@@ -261,7 +270,7 @@ package nonisolated enum MITMBodyCodec {
         let deflateInput = data[index..<end]
         let decoded: Data
         let deflateConsumed: Int
-        switch streamDecodeMember(deflateInput, algorithm: COMPRESSION_ZLIB, budgetUsed: producedSoFar) {
+        switch inflateMember(deflateInput, budgetUsed: producedSoFar) {
         case .success(let output, let consumed):
             decoded = output
             deflateConsumed = consumed
@@ -278,6 +287,48 @@ package nonisolated enum MITMBodyCodec {
         let nextMember = data.index(trailerStart, offsetBy: 8)
         let consumed = data.distance(from: offset, to: nextMember)
         return .success(decoded: decoded, consumed: consumed)
+    }
+
+    private static func inflateMember(_ data: Data, budgetUsed: Int) -> StreamDecodeOutcome {
+        guard !data.isEmpty else { return .success(decoded: Data(), consumed: 0) }
+        var stream = z_stream()
+        guard inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+            return .failure(status: "init-failed")
+        }
+        defer { inflateEnd(&stream) }
+
+        let bufferSize = 64 * 1024
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
+        defer { buffer.deallocate() }
+
+        return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> StreamDecodeOutcome in
+            guard let inputBase = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return .failure(status: "no-base-address")
+            }
+            let offered = uInt(clamping: raw.count)
+            stream.next_in = UnsafeMutablePointer(mutating: inputBase)
+            stream.avail_in = offered
+
+            var output = Data()
+            while true {
+                stream.next_out = buffer
+                stream.avail_out = uInt(bufferSize)
+                let status = inflate(&stream, Z_NO_FLUSH)
+                guard status == Z_OK || status == Z_STREAM_END else {
+                    return .failure(status: status == Z_BUF_ERROR ? "truncated" : "error")
+                }
+                let written = bufferSize - Int(stream.avail_out)
+                if written > 0 {
+                    if budgetUsed + output.count + written > maxBufferedBodyBytes {
+                        return .capExceeded
+                    }
+                    output.append(buffer, count: written)
+                }
+                if status == Z_STREAM_END {
+                    return .success(decoded: output, consumed: Int(offered - stream.avail_in))
+                }
+            }
+        }
     }
 
     // MARK: - deflate
