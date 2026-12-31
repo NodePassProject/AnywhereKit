@@ -19,6 +19,7 @@ package nonisolated protocol MITMBridgeClientLegDelegate: AnyObject {
     func clientLegResponseComplete(streamID: UInt32)
     func clientLegWriteToClient(_ data: Data)
     func clientLegWriteReplyToClient(_ data: Data)
+    func clientLegWriteResponseBody(_ frames: [Data], streamID: UInt32, count: Int)
     func clientLegFatalError(_ message: String)
     func clientLegResponseDrained(streamID: UInt32, byteCount: Int)
     func clientLegConnectionWindowOpened()
@@ -138,6 +139,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     private var unannouncedStreamCredit: [UInt32: Int] = [:]
 
     private var responseCapacityWaiters: [UInt32: CheckedContinuation<Void, Never>] = [:]
+    private var unwrittenResponseBytes = 0
 
     // MARK: Upload backpressure
 
@@ -200,6 +202,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         pending = nil
         let waiters = responseCapacityWaiters
         responseCapacityWaiters.removeAll()
+        unwrittenResponseBytes = 0
         continuation?.resume()
         for waiter in waiters.values { waiter.resume() }
     }
@@ -450,6 +453,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         paceStates.removeValue(forKey: id)
         pendingStreamCredit.removeValue(forKey: id)
         unannouncedStreamCredit.removeValue(forKey: id)
+        resumeResponseCapacityWaiter(id)
         releaseUpstream(id)
         if wasOpen { delegate?.clientLegAbortRequest(streamID: id) }
     }
@@ -1285,12 +1289,14 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             let bodyDrained = paceState.sawEnd && available == paceState.pending.count
             let endOnData = bodyDrained && paceState.pendingTrailers == nil
             let chunks = paceState.pending.popChunks(available)
-            for part in Codec.dataFrames(streamID: streamID, payload: chunks, endStream: endOnData) {
-                delegate?.clientLegWriteToClient(part)
-            }
+            unwrittenResponseBytes += available
+            delegate?.clientLegWriteResponseBody(
+                Codec.dataFrames(streamID: streamID, payload: chunks, endStream: endOnData),
+                streamID: streamID,
+                count: available
+            )
             paceState.streamWindow -= available
             if endOnData { paceState.isFinished = true }
-            delegate?.clientLegResponseDrained(streamID: streamID, byteCount: available)
             progressed = true
         }
         if paceState.sawEnd, paceState.pending.isEmpty, !paceState.isFinished {
@@ -1308,14 +1314,27 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             finishClientStream(streamID, notifyUpstream: true)
         } else {
             paceStates[streamID] = paceState
-            if paceState.pending.count <= Self.responseBacklogLimit { resumeResponseCapacityWaiter(streamID) }
+            if !isResponseBacklogged(streamID) { resumeResponseCapacityWaiter(streamID) }
         }
         return progressed
     }
 
+    package func creditResponseWritten(_ streamID: UInt32, _ byteCount: Int) {
+        guard phase != .torn else { return }
+        unwrittenResponseBytes = max(0, unwrittenResponseBytes - byteCount)
+        delegate?.clientLegResponseDrained(streamID: streamID, byteCount: byteCount)
+        for waiting in responseCapacityWaiters.keys.filter({ !isResponseBacklogged($0) }) {
+            resumeResponseCapacityWaiter(waiting)
+        }
+    }
+
+    private func isResponseBacklogged(_ streamID: UInt32) -> Bool {
+        guard let backlog = paceStates[streamID]?.pending.count else { return false }
+        return backlog + unwrittenResponseBytes > Self.responseBacklogLimit
+    }
+
     package func waitForResponseCapacity(_ streamID: UInt32) async {
-        guard phase != .torn, responseCapacityWaiters[streamID] == nil,
-              let backlog = paceStates[streamID]?.pending.count, backlog > Self.responseBacklogLimit else { return }
+        guard phase != .torn, responseCapacityWaiters[streamID] == nil, isResponseBacklogged(streamID) else { return }
         await withCheckedContinuation { responseCapacityWaiters[streamID] = $0 }
     }
 
@@ -1369,6 +1388,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         pendingStreamCredit.removeValue(forKey: streamID)
         unannouncedStreamCredit.removeValue(forKey: streamID)
         requestStreams.removeValue(forKey: streamID)
+        resumeResponseCapacityWaiter(streamID)
         releaseUpstream(streamID)
         if abortUpstream {
             delegate?.clientLegAbortRequest(streamID: streamID)

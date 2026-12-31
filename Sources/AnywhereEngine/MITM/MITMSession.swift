@@ -350,6 +350,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         case abortBridgeStream(streamID: UInt32, acceptResponseAborted: Bool)
         case bridgeUpstreamDrained(streamID: UInt32, count: Int, bodyCount: Int, sendError: Error?)
         case h2UploadDrained(clientID: UInt32, count: Int)
+        case h2ResponseWritten(clientID: UInt32, count: Int)
         case failBridgeStreamOnTimeout(streamID: UInt32)
     }
     private let deferredActions: AsyncStream<DeferredAction>
@@ -375,6 +376,8 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
             noteBridgeUpstreamDrained(streamID: streamID, count: count, bodyCount: bodyCount, sendError: sendError)
         case .h2UploadDrained(let clientID, let count):
             bridgeClient?.assumeIsolated { $0.creditUploadWritten(clientID, count) }
+        case .h2ResponseWritten(let clientID, let count):
+            bridgeClient?.assumeIsolated { $0.creditResponseWritten(clientID, count) }
         case .failBridgeStreamOnTimeout(let streamID):
             failBridgeStreamOnTimeout(streamID)
         }
@@ -1280,6 +1283,18 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
     private func writeToClient(_ data: Data, isReply: Bool = false) {
         guard phase != .torn, !data.isEmpty, let inner = innerRecord else { return }
         write(data, to: inner, isReply: isReply)
+    }
+
+    package nonisolated func clientLegWriteResponseBody(_ frames: [Data], streamID: UInt32, count: Int) {
+        assumeIsolated { session in
+            guard session.phase != .torn, let inner = session.innerRecord, let last = frames.last else { return }
+            session.writer(for: inner).assumeIsolated { writer in
+                for frame in frames.dropLast() { _ = writer.write(frame) }
+                writer.write(last) { [weak self] _ in
+                    self?.post(.h2ResponseWritten(clientID: streamID, count: count))
+                }
+            }
+        }
     }
 
     package nonisolated func clientLegFatalError(_ message: String) {
