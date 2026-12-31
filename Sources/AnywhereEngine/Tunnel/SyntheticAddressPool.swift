@@ -17,66 +17,57 @@ package nonisolated final class SyntheticAddressPool: Sendable {
         package var verdictVersion: UInt64 = 0
     }
 
-    private class LRUNode {
-        let offset: Int
-        var prev: LRUNode?
-        var next: LRUNode?
-        init(offset: Int) { self.offset = offset }
+    private struct Slot {
+        var entry: Entry
+        var newer: UInt32 = 0
+        var older: UInt32 = 0
     }
-    
+
     private struct State {
-        var domainToOffset: [String: Int] = [:]
-        var offsetToEntry: [Int: Entry] = [:]
+        var domainToOffset: [String: UInt32] = [:]
+        var slots: ContiguousArray<Slot> = []
+        var newest: UInt32 = 0
+        var oldest: UInt32 = 0
 
-        var lruHead: LRUNode?  // most recently used
-        var lruTail: LRUNode?  // least recently used
-        var offsetToNode: [Int: LRUNode] = [:]
+        // MARK: LRU Index List
 
-        var nextOffset = 1
-
-        // MARK: LRU Doubly-Linked List (O(1) operations)
-
-        mutating func touchLRU(_ offset: Int) {
-            guard let node = offsetToNode[offset] else { return }
-            removeNode(node)
-            insertAtHead(node)
+        mutating func touch(_ offset: UInt32) {
+            guard newest != offset else { return }
+            unlink(offset)
+            linkAsNewest(offset)
         }
 
-        mutating func appendLRU(_ offset: Int) {
-            let node = LRUNode(offset: offset)
-            offsetToNode[offset] = node
-            insertAtHead(node)
-        }
-
-        mutating func evictLRU() -> Int {
-            guard let tail = lruTail else {
-                // Unreachable (pool is full ⇒ LRU nonempty); fall back rather than crash.
-                return 1
+        mutating func store(_ entry: Entry) -> UInt32 {
+            let offset: UInt32
+            if slots.count < TunnelConstants.syntheticAddressPoolSize {
+                if slots.count == slots.capacity {
+                    slots.reserveCapacity(min(max(slots.capacity * 2, 64), TunnelConstants.syntheticAddressPoolSize))
+                }
+                slots.append(Slot(entry: entry))
+                offset = UInt32(slots.count)
+            } else {
+                offset = oldest
+                unlink(offset)
+                domainToOffset.removeValue(forKey: slots[Int(offset) - 1].entry.domain)
+                slots[Int(offset) - 1].entry = entry
             }
-            let offset = tail.offset
-            removeNode(tail)
-            offsetToNode.removeValue(forKey: offset)
-            if let entry = offsetToEntry.removeValue(forKey: offset) {
-                domainToOffset.removeValue(forKey: entry.domain)
-            }
+            domainToOffset[entry.domain] = offset
+            linkAsNewest(offset)
             return offset
         }
 
-        mutating func removeNode(_ node: LRUNode) {
-            node.prev?.next = node.next
-            node.next?.prev = node.prev
-            if node === lruHead { lruHead = node.next }
-            if node === lruTail { lruTail = node.prev }
-            node.prev = nil
-            node.next = nil
+        private mutating func unlink(_ offset: UInt32) {
+            let newer = slots[Int(offset) - 1].newer
+            let older = slots[Int(offset) - 1].older
+            if newer == 0 { newest = older } else { slots[Int(newer) - 1].older = older }
+            if older == 0 { oldest = newer } else { slots[Int(older) - 1].newer = newer }
         }
 
-        mutating func insertAtHead(_ node: LRUNode) {
-            node.next = lruHead
-            node.prev = nil
-            lruHead?.prev = node
-            lruHead = node
-            if lruTail == nil { lruTail = node }
+        private mutating func linkAsNewest(_ offset: UInt32) {
+            slots[Int(offset) - 1].newer = 0
+            slots[Int(offset) - 1].older = newest
+            if newest == 0 { oldest = offset } else { slots[Int(newest) - 1].newer = offset }
+            newest = offset
         }
     }
 
@@ -103,87 +94,66 @@ package nonisolated final class SyntheticAddressPool: Sendable {
     package func allocate(domain: String, verdict: DomainRouter.Match?, verdictVersion: UInt64) -> Int {
         state.withLock { state in
             if let offset = state.domainToOffset[domain] {
-                state.touchLRU(offset)
-                state.offsetToEntry[offset]?.verdict = verdict
-                state.offsetToEntry[offset]?.verdictVersion = verdictVersion
-                return offset
+                state.touch(offset)
+                state.slots[Int(offset) - 1].entry.verdict = verdict
+                state.slots[Int(offset) - 1].entry.verdictVersion = verdictVersion
+                return Int(offset)
             }
-
-            let offset: Int
-            if state.nextOffset <= TunnelConstants.syntheticAddressPoolSize {
-                offset = state.nextOffset
-                state.nextOffset += 1
-            } else {
-                offset = state.evictLRU()
-            }
-
-            state.domainToOffset[domain] = offset
-            state.offsetToEntry[offset] = Entry(domain: domain, verdict: verdict, verdictVersion: verdictVersion)
-            state.appendLRU(offset)
-
-            return offset
+            return Int(state.store(Entry(domain: domain, verdict: verdict, verdictVersion: verdictVersion)))
         }
     }
     
     package func cacheVerdict(domain: String, match: DomainRouter.Match?, version: UInt64) {
         state.withLock { state in
             guard let offset = state.domainToOffset[domain] else { return }
-            state.offsetToEntry[offset]?.verdict = match
-            state.offsetToEntry[offset]?.verdictVersion = version
+            state.slots[Int(offset) - 1].entry.verdict = match
+            state.slots[Int(offset) - 1].entry.verdictVersion = version
         }
     }
 
     package func cachedVerdict(domain: String) -> (match: DomainRouter.Match?, version: UInt64)? {
         state.withLock { state in
-            guard let offset = state.domainToOffset[domain],
-                  let entry = state.offsetToEntry[offset] else { return nil }
+            guard let offset = state.domainToOffset[domain] else { return nil }
+            let entry = state.slots[Int(offset) - 1].entry
             return (entry.verdict, entry.verdictVersion)
         }
     }
 
     package func lookup(ip: String) -> Entry? {
-        state.withLock { state in
-            guard let offset = ipv4ToOffset(ip) else { return nil }
-            guard let entry = state.offsetToEntry[offset] else { return nil }
-            state.touchLRU(offset)
-            return entry
+        guard let offset = ipv4ToOffset(ip) else { return nil }
+        return state.withLock { state in
+            guard offset <= state.slots.count else { return nil }
+            state.touch(UInt32(offset))
+            return state.slots[offset - 1].entry
         }
     }
 
     package func reset() {
-        state.withLock { state in
-            var node = state.lruHead
-            while let current = node {
-                node = current.next
-                current.prev = nil
-                current.next = nil
-            }
-            state = State()
-        }
+        state.withLock { $0 = State() }
     }
 
-    package var count: Int { state.withLock { $0.domainToOffset.count } }
+    package var count: Int { state.withLock { $0.slots.count } }
 
     // MARK: - Reject Marks
     
     package func markRejected(domain: String) {
         state.withLock { state in
             guard let offset = state.domainToOffset[domain] else { return }
-            state.offsetToEntry[offset]?.shouldReject = true
+            state.slots[Int(offset) - 1].entry.shouldReject = true
         }
     }
     
     package func clearRejectMarks() {
         state.withLock { state in
-            for (offset, entry) in state.offsetToEntry where entry.shouldReject {
-                state.offsetToEntry[offset]?.shouldReject = false
+            for index in state.slots.indices where state.slots[index].entry.shouldReject {
+                state.slots[index].entry.shouldReject = false
             }
         }
     }
     
     package func isRejectMarked(ipv4 ip32: UInt32) -> Bool {
         guard let offset = Self.offset(ipv4: ip32) else { return false }
-        return state.withLock { $0.offsetToEntry[offset]?.shouldReject ?? false }
+        return state.withLock { $0.slots.count >= offset && $0.slots[offset - 1].entry.shouldReject }
     }
 
     // MARK: - IP ↔ Offset Conversion
