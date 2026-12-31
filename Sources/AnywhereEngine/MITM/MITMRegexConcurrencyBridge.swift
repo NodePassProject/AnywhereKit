@@ -88,16 +88,63 @@ package nonisolated final class MITMRegexConcurrencyBridge: Sendable {
             deadlineMillis: deadlineMillis,
             hardCapSeconds: hardCapSeconds,
             hardCapMessage: { _ in hardCapMessage() }
-        ) { _ -> String? in
-            let range = NSRange(text.startIndex..., in: text)
-            let out = regex.firstMatch(in: text, options: [], range: range) == nil
-                ? nil
-                : regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
+        ) { _ -> Substitution in
+            let substitution = Self.substitute(regex, in: text, template: template, abortAfterMillis: deadlineMillis)
             onResolved?()
-            return out
+            return substitution
         }
-        guard let out = run.completed.first else { return .timedOut }
-        return .completed(out)
+        switch run.completed.first {
+        case .replaced(let out):
+            return .completed(out)
+        case .unmatched:
+            return .completed(nil)
+        case .aborted, nil:
+            return .timedOut
+        }
+    }
+
+    private enum Substitution: Sendable {
+        case replaced(String)
+        case unmatched
+        case aborted
+    }
+
+    private static let callbacksPerClockRead = 256
+
+    private static func substitute(
+        _ regex: NSRegularExpression,
+        in text: String,
+        template: String,
+        abortAfterMillis: Int
+    ) -> Substitution {
+        let source = text as NSString
+        let abortAt = MonotonicClock.nanoseconds + UInt64(max(abortAfterMillis, 1)) * 1_000_000
+        let output = NSMutableString()
+        var cursor = 0
+        var callbacks = 0
+        var isMatched = false
+        var isAborted = false
+        regex.enumerateMatches(
+            in: text,
+            options: [.reportProgress],
+            range: NSRange(location: 0, length: source.length)
+        ) { result, _, stop in
+            callbacks += 1
+            if callbacks % callbacksPerClockRead == 0, MonotonicClock.nanoseconds >= abortAt {
+                isAborted = true
+                stop.pointee = true
+                return
+            }
+            guard let result else { return }
+            isMatched = true
+            output.append(source.substring(with: NSRange(location: cursor, length: result.range.location - cursor)))
+            output.append(regex.replacementString(for: result, in: text, offset: 0, template: template))
+            cursor = result.range.location + result.range.length
+        }
+        if isAborted { return .aborted }
+        guard isMatched else { return .unmatched }
+        output.append(source.substring(from: cursor))
+        return .replaced(output as String)
     }
 
     private enum ScanResult {

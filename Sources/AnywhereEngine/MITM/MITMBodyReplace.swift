@@ -15,16 +15,27 @@ package nonisolated enum MITMBodyReplace {
     package struct CompiledOperation {
         package let search: NSRegularExpression
         package let template: String
+        package let requiredLiterals: [[UInt8]]
+
+        fileprivate func mayMatch(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+            requiredLiterals.allSatisfy { MITMRegexLiterals.contains(bytes, $0) }
+        }
     }
 
     package static func compile(search: String, replacement: String) -> CompiledOperation? {
         guard let regex = try? NSRegularExpression(pattern: search, options: []) else { return nil }
         let template = MITMCaptureTemplate(replacement).regularExpressionTemplate(captureGroupCount: regex.numberOfCaptureGroups)
-        return CompiledOperation(search: regex, template: template)
+        let requiredLiterals = (MITMRegexLiterals.required(in: search) ?? []).map { Array($0.utf8) }
+        return CompiledOperation(search: regex, template: template, requiredLiterals: requiredLiterals)
     }
 
     package static func applyAll(_ operations: [CompiledOperation], to body: Data) async -> Data {
         guard !operations.isEmpty else { return body }
+        let mayMatchAny = body.withUnsafeBytes { bytes in
+            let bytes = bytes.bindMemory(to: UInt8.self)
+            return operations.contains { $0.mayMatch(bytes) }
+        }
+        guard mayMatchAny else { return body }
         let encoding: String.Encoding
         let text: String
         if let utf8 = String(data: body, encoding: .utf8) {
@@ -39,6 +50,7 @@ package nonisolated enum MITMBodyReplace {
         var current = text
         var replacedAny = false
         for operation in operations {
+            guard current.withUTF8({ operation.mayMatch($0) }) else { continue }
             switch await boundedReplace(current, operation: operation) {
             case .failed:
                 return body

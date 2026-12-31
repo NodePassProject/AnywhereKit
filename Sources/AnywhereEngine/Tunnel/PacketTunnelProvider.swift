@@ -113,6 +113,7 @@ open nonisolated class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked 
         ControlCenter.shared.reloadControls(ofKind: "com.argsment.Anywhere.Widget.VPNToggle")
 #endif
 
+        TickScheduler.shared.resume()
         let stackStarted = await tunnelStack.start(packetFlow: packetFlow, proxy: proxy)
 
         var installed: Bool = providerState.withLock { state in

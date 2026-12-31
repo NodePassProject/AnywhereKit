@@ -14,6 +14,7 @@ nonisolated private let logger = AnywhereLogger(category: "MITMHTTP2UpstreamLeg"
 
 package nonisolated protocol MITMUpstreamLegDelegate: AnyObject {
     func upstreamLegWriteToOrigin(_ data: Data)
+    func upstreamLegWriteRequestBody(_ frames: [Data], clientID: UInt32, count: Int)
     func upstreamLegWriteReplyToOrigin(_ data: Data)
     func upstreamLegFatalError(_ message: String)
     func upstreamLegDraining()
@@ -490,9 +491,8 @@ package actor MITMHTTP2UpstreamLeg {
                 payload: chunks,
                 endStream: bodyDone && entry.pendingTrailers == nil
             )
-            for part in frames { delegate?.upstreamLegWriteToOrigin(part) }
+            delegate?.upstreamLegWriteRequestBody(frames, clientID: clientID, count: available)
             entry.streamWindow -= available
-            delegate?.upstreamLegRequestDrained(clientID: clientID, count: available)
             if bodyDone {
                 if let trailers = entry.pendingTrailers { emitRequestTrailers(upstreamStreamID: upstreamStreamID, trailers) }
                 closeRequestHalf(clientID)
@@ -569,11 +569,15 @@ package actor MITMHTTP2UpstreamLeg {
         continuation?.resume()
     }
 
+    package func announceConnectionCreditIfDue() {
+        guard phase != .torn, unannouncedConnCredit >= Self.creditAnnouncementThreshold,
+              flowController.connectionWindow > 0 else { return }
+        delegate?.upstreamLegWriteToOrigin(Codec.windowUpdate(streamID: 0, increment: unannouncedConnCredit))
+        unannouncedConnCredit = 0
+    }
+
     private func announceDueCredits() {
-        if unannouncedConnCredit >= Self.creditAnnouncementThreshold {
-            delegate?.upstreamLegWriteToOrigin(Codec.windowUpdate(streamID: 0, increment: unannouncedConnCredit))
-            unannouncedConnCredit = 0
-        }
+        announceConnectionCreditIfDue()
         var announced: [UInt32] = []
         for (upstreamStreamID, credit) in unannouncedStreamCredit where credit >= Self.creditAnnouncementThreshold {
             delegate?.upstreamLegWriteToOrigin(Codec.windowUpdate(streamID: upstreamStreamID, increment: credit))
@@ -877,10 +881,10 @@ package actor MITMHTTP2UpstreamLeg {
         }
 
         if rewriter.hasBufferedBodyRule(phase: .httpResponse, verdicts: verdicts) {
+            let codec = MITMBodyCodec.plan(for: HTTPHeader.firstValue(in: rewritten, named: "content-encoding"))
             if Self.exceedsBufferLimit(rewritten) {
                 logger.warning(.mitm, "Body too large for rewrite", subject: host)
-            } else {
-                let codec = MITMBodyCodec.plan(for: HTTPHeader.firstValue(in: rewritten, named: "content-encoding"))
+            } else if codec.isSupported {
                 responseStreams[clientID] = .buffering(BufferedResponse(
                     data: Data(), codec: codec, status: status,
                     headers: rewritten, originatingRequest: head.originatingRequest, neverIndexed: head.neverIndexed

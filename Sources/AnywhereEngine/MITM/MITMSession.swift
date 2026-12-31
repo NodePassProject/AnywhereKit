@@ -349,6 +349,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         case failPendingBridgeRequests(reason: Error)
         case abortBridgeStream(streamID: UInt32, acceptResponseAborted: Bool)
         case bridgeUpstreamDrained(streamID: UInt32, count: Int, bodyCount: Int, sendError: Error?)
+        case h2UploadDrained(clientID: UInt32, count: Int)
         case failBridgeStreamOnTimeout(streamID: UInt32)
     }
     private let deferredActions: AsyncStream<DeferredAction>
@@ -372,6 +373,8 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
             abortBridgeStream(streamID, acceptResponseAborted: acceptResponseAborted)
         case .bridgeUpstreamDrained(let streamID, let count, let bodyCount, let sendError):
             noteBridgeUpstreamDrained(streamID: streamID, count: count, bodyCount: bodyCount, sendError: sendError)
+        case .h2UploadDrained(let clientID, let count):
+            bridgeClient?.assumeIsolated { $0.creditUploadWritten(clientID, count) }
         case .failBridgeStreamOnTimeout(let streamID):
             failBridgeStreamOnTimeout(streamID)
         }
@@ -537,7 +540,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
     }
 
     package func finishClientInput() -> Bool {
-        guard phase != .torn, innerRecord != nil, bridgeClient == nil else { return false }
+        guard phase != .torn, innerRecord != nil else { return false }
         innerTransport.finishFromClient()
         return true
     }
@@ -925,6 +928,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
 
     private func outerLegFailed(_ error: Error) {
         guard phase == .live else { return }
+        if retireOuterLegKeepingHeldRequest() { return }
         guard requestLog.isHTTP1QueueEmpty, responseStream.assumeIsolated({ $0.isBetweenMessages }), let inner = innerRecord else {
             cancel(error: error)
             return
@@ -1015,6 +1019,11 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
     }
 
     private func reconnectOuterLeg(with transformed: Data, inner: any MITMByteLeg) {
+        retireOuterLeg()
+        bufferUpstreamAndDial(transformed, inner: inner)
+    }
+
+    private func retireOuterLeg() {
         let oldOuter = outerRecord
         outerRecord = nil
         if let oldOuter {
@@ -1032,7 +1041,14 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
         dialedPort = nil
         pendingUpstreamBytes = Data()
         isInboundReadPaused = false
-        bufferUpstreamAndDial(transformed, inner: inner)
+    }
+
+    private func retireOuterLegKeepingHeldRequest() -> Bool {
+        guard phase == .live, outerRecord != nil, requestLog.isHTTP1QueueEmpty,
+              responseStream.assumeIsolated({ $0.isBetweenMessages }),
+              requestStream.assumeIsolated({ $0.isHoldingUnsentMessage }) else { return false }
+        retireOuterLeg()
+        return true
     }
 
     private func armUpstreamHandshakeTimeout(_ onTimeout: @escaping @Sendable () -> Void) -> () -> Bool {
@@ -1146,6 +1162,7 @@ package actor MITMSession: MITMHTTP1StreamDelegate {
                 return
             }
             guard let data, !data.isEmpty else {
+                if retireOuterLegKeepingHeldRequest() { return }
                 didUpstreamEndCleanly = outer.isCleanlyEnded
                 let flushed = await responseStream.finish()
                 guard phase != .torn else { return }
@@ -1238,13 +1255,20 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
                 return
             }
             guard let data else {
-                cancel(error: nil)
+                finishBridgeClientInput()
                 return
             }
             if data.isEmpty { continue }
             guard let client = bridgeClient else { return }
             await client.feed(data)
         }
+    }
+
+    private func finishBridgeClientInput() {
+        guard phase == .live, let client = bridgeClient else { return }
+        client.assumeIsolated { $0.endClientInput() }
+        isClientInputFinished = true
+        closeBridgeIfDelivered()
     }
 
     package nonisolated func clientLegWriteToClient(_ data: Data) {
@@ -1268,6 +1292,14 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
 
     package nonisolated func clientLegResponseDrained(streamID: UInt32, byteCount: Int) {
         assumeIsolated { $0.h2Upstream?.assumeIsolated { $0.creditDrainedResponse(clientID: streamID, byteCount) } }
+    }
+
+    package nonisolated func clientLegConnectionWindowOpened() {
+        assumeIsolated { $0.h2Upstream?.assumeIsolated { $0.announceConnectionCreditIfDue() } }
+    }
+
+    package nonisolated func clientLegStreamReset(streamID: UInt32) {
+        assumeIsolated { $0.closeBridgeIfDelivered() }
     }
 
     // MARK: Request IR routing (client leg → upstream)
@@ -1334,19 +1366,20 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
         switch upstreamProtocol {
         case .h2:
             h2Upstream?.assumeIsolated { $0.abortRequest(streamID: streamID) }
-            closeBridgeIfDelivered()
-        case .h1: bridgeAbortStream(streamID)
+        case .h1:
+            bridgeAbortStream(streamID)
         case .undetermined:
-            guard pendingRequestStreamIDs.contains(streamID) else { return }
-            pendingRequestEvents.append(.abort(streamID: streamID))
+            if pendingRequestStreamIDs.contains(streamID) { pendingRequestEvents.append(.abort(streamID: streamID)) }
         }
+        closeBridgeIfDelivered()
     }
 
     package nonisolated func clientLegResponseComplete(streamID: UInt32) {
         assumeIsolated { $0.responseCompleteUpstream(streamID: streamID) }
     }
     private func responseCompleteUpstream(streamID: UInt32) {
-        if upstreamProtocol == .h1 { bridgeAbortStream(streamID) } else { closeBridgeIfDelivered() }
+        if upstreamProtocol == .h1 { bridgeAbortStream(streamID) }
+        closeBridgeIfDelivered()
     }
 
     // MARK: Pinned upstream failures
@@ -1583,12 +1616,12 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
             record.cancel()
         }
         let unanswered = leg.assumeIsolated { $0.close() }
+        client.assumeIsolated { $0.sendGoAwayToClient(code: MITMHTTP2FrameCodec.ErrorCode.noError) }
         guard client.assumeIsolated({ $0.hasOpenResponses(besides: unanswered) }) else {
             writeThenCancel(Data(), to: inner)
             return
         }
         client.assumeIsolated { client in
-            client.sendGoAwayToClient(code: MITMHTTP2FrameCodec.ErrorCode.noError)
             for streamID in unanswered {
                 client.abandonRequest(streamID: streamID, errorCode: MITMHTTP2FrameCodec.ErrorCode.noError)
                 client.failUnfinishedResponse(streamID: streamID)
@@ -1597,8 +1630,10 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
     }
 
     private func closeBridgeIfDelivered() {
-        guard isH2UpstreamClosed, phase == .live, let client = bridgeClient, let inner = innerRecord,
+        guard isH2UpstreamClosed || isClientInputFinished, phase == .live,
+              let client = bridgeClient, let inner = innerRecord,
               !client.assumeIsolated({ $0.hasOpenResponses() }) else { return }
+        client.assumeIsolated { $0.sendGoAwayToClient(code: MITMHTTP2FrameCodec.ErrorCode.noError) }
         writeThenCancel(Data(), to: inner)
     }
 
@@ -1606,6 +1641,19 @@ extension MITMSession: MITMBridgeClientLegDelegate, MITMUpstreamLegDelegate {
         assumeIsolated { session in
             guard session.phase != .torn, !data.isEmpty, let record = session.sharedUpstreamRecord else { return }
             session.write(data, to: record)
+        }
+    }
+
+    package nonisolated func upstreamLegWriteRequestBody(_ frames: [Data], clientID: UInt32, count: Int) {
+        assumeIsolated { session in
+            guard session.phase != .torn, let record = session.sharedUpstreamRecord, let last = frames.last else { return }
+            session.bridgeClient?.assumeIsolated { $0.noteUploadQueued(count) }
+            session.writer(for: record).assumeIsolated { writer in
+                for frame in frames.dropLast() { _ = writer.write(frame) }
+                writer.write(last) { [weak self] _ in
+                    self?.post(.h2UploadDrained(clientID: clientID, count: count))
+                }
+            }
         }
     }
 

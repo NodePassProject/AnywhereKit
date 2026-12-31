@@ -43,7 +43,7 @@ package nonisolated enum DNSPacket {
         guard offset + 2 <= data.count else { return nil }
         let qtype = UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
 
-        let domain = String(bytes: domainBytes, encoding: .ascii) ?? ""
+        guard let domain = String(bytes: domainBytes, encoding: .ascii) else { return nil }
         return (domain, qtype)
     }
     

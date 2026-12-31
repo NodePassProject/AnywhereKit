@@ -174,13 +174,6 @@ package nonisolated final class MITMGateRegex: Sendable {
         (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte)
     }
 
-    private static func contains(_ haystack: UnsafeBufferPointer<UInt8>, _ needle: [UInt8]) -> Bool {
-        guard !needle.isEmpty, needle.count <= haystack.count, let base = haystack.baseAddress else { return false }
-        return needle.withUnsafeBufferPointer { needle in
-            memmem(base, haystack.count, needle.baseAddress, needle.count) != nil
-        }
-    }
-
     private static func lowercasingHostRegion(_ pattern: String) -> String {
         guard let schemeSeparator = pattern.range(of: "://") else { return pattern }
         let authorityStart = schemeSeparator.upperBound
@@ -201,14 +194,14 @@ package nonisolated final class MITMGateRegex: Sendable {
     package func peek(_ normalizedURL: String, wantsCaptures: Bool) -> Verdict? {
         if isLiteral {
             var url = normalizedURL
-            guard url.withUTF8({ Self.contains($0, literalPatternBytes) }) else { return .noMatch }
+            guard url.withUTF8({ MITMRegexLiterals.contains($0, literalPatternBytes) }) else { return .noMatch }
             return .match(wantsCaptures ? [literalPattern] : nil)
         }
         if alwaysMatches, !wantsCaptures { return .match(nil) }
         if !requiredLiterals.isEmpty {
             var url = normalizedURL
             let missesLiteral = url.withUTF8 { haystack in
-                requiredLiterals.contains { !Self.contains(haystack, $0) }
+                requiredLiterals.contains { !MITMRegexLiterals.contains(haystack, $0) }
             }
             if missesLiteral { return .noMatch }
         }

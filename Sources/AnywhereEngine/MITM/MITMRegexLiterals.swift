@@ -89,6 +89,13 @@ package nonisolated enum MITMRegexLiterals {
         return Array(runs.sorted { $0.unicodeScalars.count > $1.unicodeScalars.count }.prefix(maximumRuns))
     }
 
+    package static func contains(_ haystack: UnsafeBufferPointer<UInt8>, _ needle: [UInt8]) -> Bool {
+        guard !needle.isEmpty, needle.count <= haystack.count, let base = haystack.baseAddress else { return false }
+        return needle.withUnsafeBufferPointer { needle in
+            memmem(base, haystack.count, needle.baseAddress, needle.count) != nil
+        }
+    }
+
     private static func skipGroup(_ scalars: [Unicode.Scalar], from start: Int) -> Int? {
         var index = start + 1
         if index < scalars.count, scalars[index] == "?" {

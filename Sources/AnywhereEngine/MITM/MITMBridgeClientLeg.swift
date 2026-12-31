@@ -21,6 +21,8 @@ package nonisolated protocol MITMBridgeClientLegDelegate: AnyObject {
     func clientLegWriteReplyToClient(_ data: Data)
     func clientLegFatalError(_ message: String)
     func clientLegResponseDrained(streamID: UInt32, byteCount: Int)
+    func clientLegConnectionWindowOpened()
+    func clientLegStreamReset(streamID: UInt32)
 }
 
 package actor MITMBridgeClientLeg: MITMResponseSink {
@@ -147,8 +149,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         fileprivate var uploadBudget: Int {
             switch self {
             case .undetermined: 4 * 1024 * 1024
-            case .h1: 8 * 1024 * 1024
-            case .h2: .max
+            case .h1, .h2: 8 * 1024 * 1024
             }
         }
     }
@@ -162,7 +163,12 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     private var upstreamBinding: UpstreamBinding = .undetermined
     private var uploads: [UInt32: Upload] = [:]
     private var undrainedUploadBytes = 0
+    private var unwrittenUploadBytes = 0
     private var withheldConnCredit = 0
+
+    private var uploadBacklog: Int {
+        upstreamBinding == .h2 ? unwrittenUploadBytes : undrainedUploadBytes
+    }
 
     package init(
         host: String,
@@ -189,6 +195,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         unannouncedStreamCredit.removeAll()
         uploads.removeAll()
         undrainedUploadBytes = 0
+        unwrittenUploadBytes = 0
         withheldConnCredit = 0
         pending = nil
         let waiters = responseCapacityWaiters
@@ -407,6 +414,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         if frame.streamID == 0 {
             flowController.creditConnection(increment)
             distributeClientConnectionWindow()
+            delegate?.clientLegConnectionWindowOpened()
         } else if paceStates[frame.streamID] != nil {
             let current = paceStates[frame.streamID]?.streamWindow ?? 0
             paceStates[frame.streamID]?.streamWindow = min(MITMHTTP2FlowController.maxWindow, current + increment)
@@ -423,8 +431,19 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     }
 
     private func handleClientRST(_ frame: Codec.RawFrame) {
-        let id = frame.streamID
-        guard id != 0 else { return }
+        guard frame.streamID != 0 else { return }
+        dropClientStream(frame.streamID)
+    }
+
+    package func endClientInput() {
+        guard phase != .torn else { return }
+        for (streamID, stream) in requestStreams {
+            if case .abandoned = stream { continue }
+            dropClientStream(streamID)
+        }
+    }
+
+    private func dropClientStream(_ id: UInt32) {
         let wasOpen = requestStreams[id] != nil || isLiveResponseStream(id)
         requestStreams.removeValue(forKey: id)
         streamMethods.removeValue(forKey: id)
@@ -925,7 +944,7 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
     }
 
     private func releaseWithheldConnCredit() {
-        guard withheldConnCredit > 0, undrainedUploadBytes <= upstreamBinding.uploadBudget else { return }
+        guard withheldConnCredit > 0, uploadBacklog <= upstreamBinding.uploadBudget else { return }
         unannouncedConnCredit += withheldConnCredit
         withheldConnCredit = 0
         announceConnCreditIfDue()
@@ -945,6 +964,18 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
             if drained > prepaid { unannouncedStreamCredit[clientStreamID, default: 0] += drained - prepaid }
             announceStreamCreditIfDue(clientStreamID)
         }
+        releaseWithheldConnCredit()
+    }
+
+    package func noteUploadQueued(_ byteCount: Int) {
+        guard phase != .torn else { return }
+        unwrittenUploadBytes += byteCount
+    }
+
+    package func creditUploadWritten(_ clientStreamID: UInt32, _ byteCount: Int) {
+        guard phase != .torn else { return }
+        unwrittenUploadBytes = max(0, unwrittenUploadBytes - byteCount)
+        creditUploadDrained(clientStreamID, byteCount)
         releaseWithheldConnCredit()
     }
 
@@ -1339,6 +1370,10 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         unannouncedStreamCredit.removeValue(forKey: streamID)
         requestStreams.removeValue(forKey: streamID)
         releaseUpstream(streamID)
-        if abortUpstream { delegate?.clientLegAbortRequest(streamID: streamID) }
+        if abortUpstream {
+            delegate?.clientLegAbortRequest(streamID: streamID)
+        } else {
+            delegate?.clientLegStreamReset(streamID: streamID)
+        }
     }
 }

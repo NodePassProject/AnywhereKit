@@ -128,7 +128,7 @@ package actor MITMHTTP1Stream {
         case draining
         case streamingChunked(streaming: StreamingState, inner: StreamingChunkedInner)
         case passthrough
-        case awaitingScript
+        case awaitingScript(isHeadEmitted: Bool)
         case awaitingGates
     }
 
@@ -232,6 +232,19 @@ package actor MITMHTTP1Stream {
             && parkedContinuation == nil
             && !forcePassthroughPending
             && pendingSynthesizedAfterCurrentResponse.isEmpty
+    }
+
+    package var isHoldingUnsentMessage: Bool {
+        switch mode {
+        case .awaitingHead:
+            return !receiveBuffer.isEmpty
+        case .awaitingGates, .rewritingLength, .rewritingChunked:
+            return true
+        case .awaitingScript(let isHeadEmitted):
+            return !isHeadEmitted
+        default:
+            return false
+        }
     }
 
     // MARK: - Public API
@@ -628,7 +641,7 @@ package actor MITMHTTP1Stream {
                     originatingRequest: originatingRequest
                 )
                 let originatingMethod = originatingRequest?.method
-                mode = .awaitingScript
+                mode = .awaitingScript(isHeadEmitted: false)
                 let rules = self.rules
                 pendingHop = Task { [weak self] in
                     let outcome = await MITMScriptTransform.apply(message, rules: rules)
@@ -1198,7 +1211,7 @@ package actor MITMHTTP1Stream {
             ruleSetID: ruleSetID
         )
         let captured = streaming
-        mode = .awaitingScript
+        mode = .awaitingScript(isHeadEmitted: true)
         let cursor = streaming.cursor
         pendingHop = Task { [weak self] in
             let result = await MITMScriptTransform.applyFrame(
@@ -1361,7 +1374,7 @@ package actor MITMHTTP1Stream {
             originatingRequest: pending.originatingRequest
         )
         let encodedOriginal = pending.codec.requiresDecompression ? (raw: rawBody, decoded: body) : nil
-        mode = .awaitingScript
+        mode = .awaitingScript(isHeadEmitted: false)
         let rules = self.rules
         pendingHop = Task { [weak self] in
             let outcome = await MITMScriptTransform.apply(message, rules: rules)

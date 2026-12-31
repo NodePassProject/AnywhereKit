@@ -25,6 +25,14 @@ struct DNSPacketTests {
         #expect(parsed?.qtype == type)
     }
 
+    @Test
+    func nameWithNonASCIIByteIsNotReadAsQuery() throws {
+        var query = try Self.query("example.com", type: DNSMessage.typeA)
+        query[13] = 0xC3
+
+        #expect(query.withUnsafeBufferPointer(DNSPacket.parseQuery) == nil)
+    }
+
     @Test(arguments: [
         (DNSMessage.typeA, [[198, 18, 0, 7]], ["198.18.0.7"]),
         (DNSMessage.typeA, [[192, 0, 2, 1], [192, 0, 2, 2]], ["192.0.2.1", "192.0.2.2"]),
