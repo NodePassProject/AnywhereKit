@@ -41,11 +41,11 @@ with the reason, when it is not found.
 
 Each suite carries one tag that says how much a failure matters:
 
-| Tag | A failure means | Suites |
-| --- | --- | --- |
-| `critical` | traffic stops or takes the wrong route | `TCPConversationTests`, `PacketIntakeTests`, `RouteMatcherTests`, `RoutingTests`, `SyntheticAddressPoolTests`, `DNSMessageTests`, `DNSPacketTests`, `TLSHandshakeTests`, `TLSStreamTests`, `QUICHandshakeTests`, `QUICStreamTests` |
-| `important` | the user's configuration is lost or misread, or one feature stops working | `LegacySettingsMigrationTests`, `RuleSetParserTests`, `ADATAExchangeTests`, `TLSSessionTests`, `QUICSessionTests` |
-| `supporting` | a self-contained building block is wrong, or the tests and the testbed no longer agree on what the testbed offers | `BLAKETests`, `YAMLTests`, `TLSContractTests`, `QUICContractTests` |
+| Tag | A failure means |
+| --- | --- |
+| `critical` | traffic stops or takes the wrong route |
+| `important` | the user's configuration is lost or misread, or one feature stops working |
+| `supporting` | a self-contained building block is wrong, or the tests and the testbed no longer agree on what the testbed offers |
 
 The tests check behavior against something independent of the code under test: a scripted TCP peer
 with its own packet codec and checksum, a linear-scan route matcher, the system's X.509 verifier,

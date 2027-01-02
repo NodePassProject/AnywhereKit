@@ -50,6 +50,12 @@ struct RuleSetParserTests {
             name = Cleaner
             hostname = api.example.com, cdn.example.com
             0, 0, ^https://api\.example\.com/ads/(.*), 1, https://example.org/$1
+            0, 0, ^https://api\.example\.com/splash, 2
+            0, 0, ^https://api\.example\.com/config, 5, "{""ads"":[]}"
+            0, 0, ^https://api\.example\.com/track, 6
+            0, 0, ^https://api\.example\.com/popup, 7
+            0, 0, ^https://api\.example\.com/popup, 6, unexpected
+            1, 6, ^https://api\.example\.com/beacon
             1, 3, ^https://api\.example\.com/, Cache-Control, "no-store, private"
             1, 5, ^https://api\.example\.com/feed, delete, $.sponsored
             0, 1, (unclosed, X-Header, value
@@ -63,9 +69,14 @@ struct RuleSetParserTests {
 
         #expect(parsed.name == "Cleaner")
         #expect(parsed.domainSuffixes == ["api.example.com", "cdn.example.com"])
-        #expect(parsed.rules.map(\.phase) == [.httpRequest, .httpResponse, .httpResponse])
+        #expect(parsed.rules.map(\.phase) == [.httpRequest, .httpRequest, .httpRequest, .httpRequest, .httpRequest, .httpRequest, .httpResponse, .httpResponse])
         #expect(parsed.rules.map(\.operation) == [
             .rewrite(.redirect302(url: "https://example.org/$1")),
+            .rewrite(.text200(content: "")),
+            .rewrite(.json200(content: #"{"ads":[]}"#)),
+            .rewrite(.empty200),
+            .rewrite(.empty404),
+            .disconnect,
             .headerReplace(name: "Cache-Control", value: "no-store, private"),
             .bodyJSON(.delete(path: "$.sponsored")),
         ])

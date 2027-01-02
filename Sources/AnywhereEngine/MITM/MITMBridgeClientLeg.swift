@@ -618,6 +618,11 @@ package actor MITMBridgeClientLeg: MITMResponseSink {
         let requestURL = head.requestURL
         let indexing = head.indexing
 
+        if rewriter.requestDisconnects(gates: gates) {
+            rstToClient(streamID, errorCode: Codec.ErrorCode.cancel, abortUpstream: false)
+            return false
+        }
+
         if let synthesized = rewriter.requestSynthesizedResponse(gates: gates) {
             if !endStream { requestStreams[streamID] = .abandoned(errorCode: Codec.ErrorCode.noError) }
             answerWithSynthesizedResponse(streamID: streamID, response: synthesized)

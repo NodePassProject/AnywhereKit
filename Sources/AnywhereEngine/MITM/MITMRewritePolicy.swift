@@ -53,12 +53,8 @@ extension CompiledMITMRule {
                   let location = MITMRewritePolicy.resolveRedirectTemplate(template, captures: captures)
             else { return nil }
             return .redirect302(location: location)
-        case .reject200Text(let content):
-            return verdicts.matches(at: index) ? .reject200Text(content: content) : nil
-        case .reject200Gif:
-            return verdicts.matches(at: index) ? .reject200Gif : nil
-        case .reject200Data(let base64):
-            return verdicts.matches(at: index) ? .reject200Data(base64: base64) : nil
+        case .respond(let response):
+            return verdicts.matches(at: index) ? .respond(response) : nil
         }
     }
 }
@@ -78,8 +74,7 @@ package nonisolated struct MITMGateVerdictTable: Sendable {
         switch action {
         case .transparent(.templated), .redirect302(.templated):
             return true
-        case .transparent(.resolved), .redirect302(.location),
-             .reject200Text, .reject200Gif, .reject200Data:
+        case .transparent(.resolved), .redirect302(.location), .respond:
             return false
         }
     }
@@ -150,20 +145,22 @@ package nonisolated enum RedirectTarget {
     case templated(MITMCaptureTemplate)
 }
 
+package nonisolated struct StaticResponse: Sendable {
+    package let status: Int
+    package let contentType: String?
+    package let body: Data
+}
+
 package nonisolated enum CompiledRewriteAction {
     case transparent(TransparentTarget)
     case redirect302(RedirectTarget)
-    case reject200Text(content: String)
-    case reject200Gif
-    case reject200Data(base64: String)
+    case respond(StaticResponse)
 }
 
 package nonisolated enum ResolvedRewriteAction {
     case transparent(ReplacementURL)
     case redirect302(location: String)
-    case reject200Text(content: String)
-    case reject200Gif
-    case reject200Data(base64: String)
+    case respond(StaticResponse)
 }
 
 package nonisolated enum CompiledMITMOperation {
@@ -175,6 +172,7 @@ package nonisolated enum CompiledMITMOperation {
     case bodyJSON(MITMJSONPatch.CompiledOperation)
     case script(source: String)
     case streamScript(source: String)
+    case disconnect
 }
 
 package nonisolated struct CompiledMITMRuleSet {
@@ -355,6 +353,8 @@ package nonisolated final class MITMRewritePolicy: Sendable {
                 return nil
             }
             return .bodyJSON(compiled)
+        case .disconnect:
+            return .disconnect
         }
     }
 
@@ -420,16 +420,22 @@ package nonisolated final class MITMRewritePolicy: Sendable {
                 return nil
             }
             return .redirect302(.location(trimmed))
-        case .reject200Text(let content):
-            return .reject200Text(content: content)
-        case .reject200Gif:
-            return .reject200Gif
-        case .reject200Data(let base64):
-            if !base64.isEmpty, Data(base64Encoded: base64) == nil {
-                logger.warning(.mitm, "rewrite reject-data", cause: "invalid base64", subject: ruleSet)
+        case .text200(let content):
+            return .respond(MITMRespondBuilder.text(content))
+        case .gif200:
+            return .respond(MITMRespondBuilder.gif)
+        case .data200(let base64):
+            guard let response = MITMRespondBuilder.data(base64: base64) else {
+                logger.warning(.mitm, "rewrite 200 data", cause: "invalid base64", subject: ruleSet)
                 return nil
             }
-            return .reject200Data(base64: base64)
+            return .respond(response)
+        case .json200(let content):
+            return .respond(MITMRespondBuilder.json(content))
+        case .empty200:
+            return .respond(MITMRespondBuilder.empty(status: 200))
+        case .empty404:
+            return .respond(MITMRespondBuilder.empty(status: 404))
         }
     }
 
@@ -591,6 +597,7 @@ package nonisolated enum MITMBinaryReader {
             case .streamScript:  return .streamScript(scriptBase64: try readString32())
             case .bodyReplace:   return .bodyReplace(search: try readString32(), replacement: try readString32())
             case .bodyJSON:      return .bodyJSON(try readJSON())
+            case .disconnect:    return .disconnect
             }
         }
 
@@ -599,9 +606,12 @@ package nonisolated enum MITMBinaryReader {
             switch kind {
             case .transparent:   return .transparent(url: try readString32())
             case .redirect302:   return .redirect302(url: try readString32())
-            case .reject200Text: return .reject200Text(content: try readString32())
-            case .reject200Gif:  return .reject200Gif
-            case .reject200Data: return .reject200Data(base64: try readString32())
+            case .text200:       return .text200(content: try readString32())
+            case .gif200:        return .gif200
+            case .data200:       return .data200(base64: try readString32())
+            case .json200:       return .json200(content: try readString32())
+            case .empty200:      return .empty200
+            case .empty404:      return .empty404
             }
         }
 

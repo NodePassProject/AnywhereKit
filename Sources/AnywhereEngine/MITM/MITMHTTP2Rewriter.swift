@@ -109,6 +109,13 @@ package nonisolated final class MITMHTTP2Rewriter: Sendable {
         HTTPHeader.firstValue(in: headers, named: ":path")
     }
 
+    package func requestDisconnects(gates: RequestHeadGates) -> Bool {
+        requestRules.enumerated().contains { index, rule in
+            guard case .disconnect = rule.operation else { return false }
+            return gates.pre.matches(at: index)
+        }
+    }
+
     package func requestSynthesizedResponse(gates: RequestHeadGates) -> MITMScriptEngine.SynthesizedResponse? {
         for (index, rule) in requestRules.enumerated() {
             guard case .rewrite(let action) = rule.operation else { continue }
@@ -228,7 +235,7 @@ package nonisolated final class MITMHTTP2Rewriter: Sendable {
                 current = current.map { entry in
                     ASCII.equalsIgnoringCase(entry.name, name) ? (name: name, value: value) : entry
                 }
-            case .script, .streamScript, .bodyReplace, .bodyJSON:
+            case .script, .streamScript, .bodyReplace, .bodyJSON, .disconnect:
                 continue
             }
         }
@@ -256,7 +263,7 @@ package nonisolated final class MITMHTTP2Rewriter: Sendable {
                 current = current.map { entry in
                     ASCII.equalsIgnoringCase(entry.name, name) ? (name: name, value: value) : entry
                 }
-            case .rewrite, .script, .streamScript, .bodyReplace, .bodyJSON:
+            case .rewrite, .script, .streamScript, .bodyReplace, .bodyJSON, .disconnect:
                 continue
             }
         }

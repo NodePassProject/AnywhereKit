@@ -19,7 +19,7 @@ package nonisolated enum MITMScriptTransform {
             entry.rules.contains { rule in
                 switch rule.operation {
                 case .script, .streamScript: return true
-                case .rewrite, .headerAdd, .headerDelete, .headerReplace, .bodyReplace, .bodyJSON: return false
+                case .rewrite, .headerAdd, .headerDelete, .headerReplace, .bodyReplace, .bodyJSON, .disconnect: return false
                 }
             }
         }
@@ -119,7 +119,7 @@ package nonisolated enum MITMScriptTransform {
         let bodyRules = rules.filter { rule in
             switch rule.operation {
             case .script, .bodyReplace, .bodyJSON: return true
-            case .rewrite, .headerAdd, .headerDelete, .headerReplace, .streamScript: return false
+            case .rewrite, .headerAdd, .headerDelete, .headerReplace, .streamScript, .disconnect: return false
             }
         }
         let verdicts = await MITMGateVerdictTable.resolve(rules: bodyRules, url: message.url)

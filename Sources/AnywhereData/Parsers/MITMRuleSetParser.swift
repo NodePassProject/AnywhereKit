@@ -125,13 +125,22 @@ package enum MITMRuleSetParser {
             return .redirect302(url: url)
         case "2":
             guard fields.count <= 1 else { return nil }
-            return .reject200Text(content: fields.first ?? "")
+            return .text200(content: fields.first ?? "")
         case "3":
             guard fields.isEmpty else { return nil }
-            return .reject200Gif
+            return .gif200
         case "4":
             guard fields.count <= 1 else { return nil }
-            return .reject200Data(base64: fields.first ?? "")
+            return .data200(base64: fields.first ?? "")
+        case "5":
+            guard fields.count <= 1 else { return nil }
+            return .json200(content: fields.first ?? "")
+        case "6":
+            guard fields.isEmpty else { return nil }
+            return .empty200
+        case "7":
+            guard fields.isEmpty else { return nil }
+            return .empty404
         default:
             return nil
         }
@@ -198,6 +207,12 @@ package enum MITMRuleSetParser {
             guard !urlPattern.isEmpty, isValidRegex(urlPattern) else { return nil }
             guard let operation = parseJSONOperation(action: arguments[1], fields: Array(arguments.dropFirst(2))) else { return nil }
             return MITMRule(phase: phase, urlPattern: urlPattern, operation: .bodyJSON(operation))
+
+        case 6:
+            guard arguments.count == 1 else { return nil }
+            let urlPattern = arguments[0]
+            guard !urlPattern.isEmpty, isValidRegex(urlPattern) else { return nil }
+            return MITMRule(phase: .httpRequest, urlPattern: urlPattern, operation: .disconnect)
 
         case 100:
             guard arguments.count == 2 else { return nil }

@@ -150,6 +150,7 @@ package actor MITMHTTP1Stream {
         case none
         case transparent(line: String, replacement: ReplacementURL)
         case synthesize(MITMScriptEngine.SynthesizedResponse)
+        case disconnect
     }
 
     private struct PendingGateTables {
@@ -526,6 +527,11 @@ package actor MITMHTTP1Stream {
                 requestHeaders: parsed.headers,
                 into: &output
             )
+        case .disconnect:
+            receiveBuffer.removeAll(keepingCapacity: false)
+            mode = .draining
+            delegate?.http1StreamFatalClose(self)
+            return false
         }
 
         if direction == .httpRequest {
@@ -721,7 +727,7 @@ package actor MITMHTTP1Stream {
             postURL = rewriteURL
         case .transparent(let line, _):
             postURL = requestURLForGating(startLine: line, originatingRequest: nil)
-        case .synthesize:
+        case .synthesize, .disconnect:
             return HeadGates(rewriteSelection: selection, ruleTable: .empty, responseGateTable: .empty)
         }
         let ruleTable: MITMGateVerdictTable
@@ -1970,6 +1976,9 @@ package actor MITMHTTP1Stream {
 
     private func selectRewrite(_ startLine: String, verdicts: MITMGateVerdictTable) -> RewriteSelection {
         guard direction == .httpRequest else { return .none }
+        for (index, rule) in rules.enumerated() {
+            if case .disconnect = rule.operation, verdicts.matches(at: index) { return .disconnect }
+        }
         guard hasRewriteRule else { return .none }
 
         let parts = startLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
@@ -1991,7 +2000,7 @@ package actor MITMHTTP1Stream {
                 }
                 return .transparent(line: "\(method) \(replacement.requestTarget) \(version)",
                                     replacement: replacement)
-            case .redirect302, .reject200Text, .reject200Gif, .reject200Data:
+            case .redirect302, .respond:
                 guard let response = MITMRespondBuilder.response(for: resolved) else { continue }
                 return .synthesize(response)
             }
@@ -2031,7 +2040,7 @@ package actor MITMHTTP1Stream {
                 current = current.map { entry in
                     ASCII.equalsIgnoringCase(entry.name, name) ? (name: name, value: value) : entry
                 }
-            case .rewrite, .script, .streamScript, .bodyReplace, .bodyJSON:
+            case .rewrite, .script, .streamScript, .bodyReplace, .bodyJSON, .disconnect:
                 continue
             }
         }

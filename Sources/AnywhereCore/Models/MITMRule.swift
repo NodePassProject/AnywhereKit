@@ -162,6 +162,7 @@ package nonisolated enum MITMOperation: Equatable {
     case streamScript(scriptBase64: String)
     case bodyReplace(search: String, replacement: String)
     case bodyJSON(MITMJSONOperation)
+    case disconnect
 }
 
 extension MITMOperation: CustomStringConvertible {
@@ -183,6 +184,8 @@ extension MITMOperation: CustomStringConvertible {
             String(localized: "Body Replace", bundle: .module)
         case .bodyJSON:
             String(localized: "Body JSON", bundle: .module)
+        case .disconnect:
+            String(localized: "Disconnect", bundle: .module)
         }
     }
 }
@@ -197,6 +200,7 @@ extension MITMOperation: Codable {
         case streamScript
         case bodyReplace
         case bodyJSON
+        case disconnect
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -239,6 +243,8 @@ extension MITMOperation: Codable {
             )
         case .bodyJSON:
             self = .bodyJSON(try container.decode(MITMJSONOperation.self, forKey: .json))
+        case .disconnect:
+            self = .disconnect
         }
     }
 
@@ -272,6 +278,8 @@ extension MITMOperation: Codable {
         case .bodyJSON(let operation):
             try container.encode(Kind.bodyJSON, forKey: .kind)
             try container.encode(operation, forKey: .json)
+        case .disconnect:
+            try container.encode(Kind.disconnect, forKey: .kind)
         }
     }
 }
@@ -327,12 +335,18 @@ extension MITMRule {
             switch action {
             case .transparent(let url), .redirect302(let url):
                 return url
-            case .reject200Text:
-                return String(localized: "Reject Text", bundle: .module)
-            case .reject200Gif:
-                return String(localized: "Reject GIF", bundle: .module)
-            case .reject200Data:
-                return String(localized: "Reject Data", bundle: .module)
+            case .text200:
+                return String(localized: "200 Text", bundle: .module)
+            case .gif200:
+                return String(localized: "200 GIF", bundle: .module)
+            case .data200:
+                return String(localized: "200 Data", bundle: .module)
+            case .json200:
+                return String(localized: "200 JSON", bundle: .module)
+            case .empty200:
+                return String(localized: "200 Empty", bundle: .module)
+            case .empty404:
+                return String(localized: "404 Empty", bundle: .module)
             }
         case .headerAdd(let name, _):
             return name
@@ -348,6 +362,8 @@ extension MITMRule {
             return search
         case .bodyJSON(let operation):
             return operation.description
+        case .disconnect:
+            return urlPattern
         }
     }
 }
@@ -355,18 +371,24 @@ extension MITMRule {
 package nonisolated enum MITMRewriteAction: Equatable {
     case transparent(url: String)
     case redirect302(url: String)
-    case reject200Text(content: String)
-    case reject200Gif
-    case reject200Data(base64: String)
+    case text200(content: String)
+    case gif200
+    case data200(base64: String)
+    case json200(content: String)
+    case empty200
+    case empty404
 }
 
 extension MITMRewriteAction: Codable {
     private enum Kind: String, Codable {
         case transparent
         case redirect302
-        case reject200Text
-        case reject200Gif
-        case reject200Data
+        case text200
+        case gif200
+        case data200
+        case json200
+        case empty200
+        case empty404
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -378,17 +400,27 @@ extension MITMRewriteAction: Codable {
 
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        switch try container.decode(Kind.self, forKey: .kind) {
+        let rawKind = try container.decode(String.self, forKey: .kind)
+        guard let kind = Kind(rawValue: rawKind) ?? LegacyKind(rawValue: rawKind)?.current else {
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "Unknown rewrite kind \(rawKind)")
+        }
+        switch kind {
         case .transparent:
             self = .transparent(url: try container.decode(String.self, forKey: .url))
         case .redirect302:
             self = .redirect302(url: try container.decode(String.self, forKey: .url))
-        case .reject200Text:
-            self = .reject200Text(content: try container.decode(String.self, forKey: .content))
-        case .reject200Gif:
-            self = .reject200Gif
-        case .reject200Data:
-            self = .reject200Data(base64: try container.decode(String.self, forKey: .base64))
+        case .text200:
+            self = .text200(content: try container.decode(String.self, forKey: .content))
+        case .gif200:
+            self = .gif200
+        case .data200:
+            self = .data200(base64: try container.decode(String.self, forKey: .base64))
+        case .json200:
+            self = .json200(content: try container.decode(String.self, forKey: .content))
+        case .empty200:
+            self = .empty200
+        case .empty404:
+            self = .empty404
         }
     }
 
@@ -401,15 +433,68 @@ extension MITMRewriteAction: Codable {
         case .redirect302(let url):
             try container.encode(Kind.redirect302, forKey: .kind)
             try container.encode(url, forKey: .url)
-        case .reject200Text(let content):
-            try container.encode(Kind.reject200Text, forKey: .kind)
+        case .text200(let content):
+            try container.encode(Self.storedKind(.text200), forKey: .kind)
             try container.encode(content, forKey: .content)
-        case .reject200Gif:
-            try container.encode(Kind.reject200Gif, forKey: .kind)
-        case .reject200Data(let base64):
-            try container.encode(Kind.reject200Data, forKey: .kind)
+        case .gif200:
+            try container.encode(Self.storedKind(.gif200), forKey: .kind)
+        case .data200(let base64):
+            try container.encode(Self.storedKind(.data200), forKey: .kind)
             try container.encode(base64, forKey: .base64)
+        case .json200(let content):
+            try container.encode(Kind.json200, forKey: .kind)
+            try container.encode(content, forKey: .content)
+        case .empty200:
+            try container.encode(Kind.empty200, forKey: .kind)
+        case .empty404:
+            try container.encode(Kind.empty404, forKey: .kind)
         }
+    }
+}
+
+// MARK: - Legacy rewrite kinds
+
+// Migration (2027-01): the three response kinds were stored as "reject200Text",
+// "reject200Gif" and "reject200Data" until this change and are named "text200",
+// "gif200" and "data200" from here on. Everything that still knows the old names
+// is in this extension, so dropping them later is deleting it and its uses in the
+// Codable conformance above.
+//
+// Step 1 (now): read both names, keep writing the old ones. A build that predates
+// this change skips a rule whose kind it cannot decode, and a set is re-encoded
+// whole on every edit and synced to the user's other devices, so writing the new
+// names now would make these rules disappear there.
+// Step 2 (once no supported build predates step 1): set writesLegacyKinds to false.
+// Step 3 (once no stored data can hold the old names): delete this extension.
+extension MITMRewriteAction {
+    private static let writesLegacyKinds = true
+
+    private enum LegacyKind: String {
+        case reject200Text
+        case reject200Gif
+        case reject200Data
+
+        var current: Kind {
+            switch self {
+            case .reject200Text: .text200
+            case .reject200Gif: .gif200
+            case .reject200Data: .data200
+            }
+        }
+
+        init?(_ kind: Kind) {
+            switch kind {
+            case .text200: self = .reject200Text
+            case .gif200: self = .reject200Gif
+            case .data200: self = .reject200Data
+            default: return nil
+            }
+        }
+    }
+
+    private static func storedKind(_ kind: Kind) -> String {
+        guard writesLegacyKinds, let legacy = LegacyKind(kind) else { return kind.rawValue }
+        return legacy.rawValue
     }
 }
 
@@ -647,10 +732,12 @@ package nonisolated enum MITMBinaryFormat {
     package enum OperationKind: UInt8 {
         case rewrite = 0, headerAdd = 1, headerDelete = 2, headerReplace = 3
         case script = 4, streamScript = 5, bodyReplace = 6, bodyJSON = 7
+        case disconnect = 8
     }
 
     package enum RewriteKind: UInt8 {
-        case transparent = 0, redirect302 = 1, reject200Text = 2, reject200Gif = 3, reject200Data = 4
+        case transparent = 0, redirect302 = 1, text200 = 2, gif200 = 3, data200 = 4
+        case json200 = 5, empty200 = 6, empty404 = 7
     }
 
     package enum JSONAction: UInt8 {
@@ -732,6 +819,8 @@ package nonisolated struct MITMBinaryWriter {
         case .bodyJSON(let json):
             bytes.append(MITMBinaryFormat.OperationKind.bodyJSON.rawValue)
             encodeJSON(json)
+        case .disconnect:
+            bytes.append(MITMBinaryFormat.OperationKind.disconnect.rawValue)
         }
     }
 
@@ -743,14 +832,21 @@ package nonisolated struct MITMBinaryWriter {
         case .redirect302(let url):
             bytes.append(MITMBinaryFormat.RewriteKind.redirect302.rawValue)
             appendString32(url)
-        case .reject200Text(let content):
-            bytes.append(MITMBinaryFormat.RewriteKind.reject200Text.rawValue)
+        case .text200(let content):
+            bytes.append(MITMBinaryFormat.RewriteKind.text200.rawValue)
             appendString32(content)
-        case .reject200Gif:
-            bytes.append(MITMBinaryFormat.RewriteKind.reject200Gif.rawValue)
-        case .reject200Data(let base64):
-            bytes.append(MITMBinaryFormat.RewriteKind.reject200Data.rawValue)
+        case .gif200:
+            bytes.append(MITMBinaryFormat.RewriteKind.gif200.rawValue)
+        case .data200(let base64):
+            bytes.append(MITMBinaryFormat.RewriteKind.data200.rawValue)
             appendString32(base64)
+        case .json200(let content):
+            bytes.append(MITMBinaryFormat.RewriteKind.json200.rawValue)
+            appendString32(content)
+        case .empty200:
+            bytes.append(MITMBinaryFormat.RewriteKind.empty200.rawValue)
+        case .empty404:
+            bytes.append(MITMBinaryFormat.RewriteKind.empty404.rawValue)
         }
     }
 
