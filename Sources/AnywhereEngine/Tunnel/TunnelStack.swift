@@ -28,14 +28,6 @@ package nonisolated struct TrafficByteCounts {
     package var totalBytesIn: Int64 { routes.values.reduce(0) { $0 + $1.bytesIn } }
     package var totalBytesOut: Int64 { routes.values.reduce(0) { $0 + $1.bytesOut } }
 
-    package mutating func add(bytesIn byteCount: Int64, target: RouteTarget) {
-        routes[target, default: ByteCounts()].bytesIn += byteCount
-    }
-
-    package mutating func add(bytesOut byteCount: Int64, target: RouteTarget) {
-        routes[target, default: ByteCounts()].bytesOut += byteCount
-    }
-
     package mutating func add(_ counts: ByteCounts, target: RouteTarget) {
         guard counts.bytesIn != 0 || counts.bytesOut != 0 else { return }
         routes[target, default: ByteCounts()].bytesIn += counts.bytesIn
@@ -96,14 +88,6 @@ package nonisolated final class TrafficLedger: Sendable {
         let cell = TrafficMeter.Cell(target: target)
         state.withLock { $0.live[ObjectIdentifier(cell)] = cell }
         return TrafficMeter(cell: cell, ledger: self)
-    }
-
-    package func add(bytesIn byteCount: Int64, target: RouteTarget) {
-        state.withLock { $0.settled.add(bytesIn: byteCount, target: target) }
-    }
-
-    package func add(bytesOut byteCount: Int64, target: RouteTarget) {
-        state.withLock { $0.settled.add(bytesOut: byteCount, target: target) }
     }
 
     fileprivate func settle(_ cell: TrafficMeter.Cell) {
@@ -306,12 +290,6 @@ package actor TunnelStack {
     package nonisolated let trafficLedger = TrafficLedger()
     package nonisolated func openTrafficMeter(target: RouteTarget, policy: SourcePolicy) -> TrafficMeter {
         trafficLedger.open(target: target.resolved(against: policy.defaultRouteTarget))
-    }
-    package nonisolated func addBytesIn(_ n: Int64, target: RouteTarget, policy: SourcePolicy) {
-        trafficLedger.add(bytesIn: n, target: target.resolved(against: policy.defaultRouteTarget))
-    }
-    package nonisolated func addBytesOut(_ n: Int64, target: RouteTarget, policy: SourcePolicy) {
-        trafficLedger.add(bytesOut: n, target: target.resolved(against: policy.defaultRouteTarget))
     }
     package nonisolated func byteCountsSnapshot() -> TrafficByteCounts {
         trafficLedger.snapshot()

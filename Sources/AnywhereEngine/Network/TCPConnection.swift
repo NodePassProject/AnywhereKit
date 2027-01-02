@@ -40,7 +40,10 @@ package actor TCPConnection: MITMSessionHost {
 
     private var rootTask: Task<Void, Never>?
 
-    private var routeTarget: RouteTarget
+    private var routeTarget: RouteTarget {
+        didSet { if routeTarget != oldValue { trafficMeter = nil } }
+    }
+    private var trafficMeter: TrafficMeter?
     private var ruleSetName: String?
 
     private var ruleMatched: Bool
@@ -101,6 +104,7 @@ package actor TCPConnection: MITMSessionHost {
             return false
         }
         pressurePhase.store(new, ordering: .relaxed)
+        if old == .establishing { handshakeDeadline.store(.infinity, ordering: .sequentiallyConsistent) }
         if new == .relaying { requestRecord.establish() }
         if new == .closed { requestRecord.close() }
         return true
@@ -130,8 +134,9 @@ package actor TCPConnection: MITMSessionHost {
     private nonisolated let uploadInbox = AsyncInbox<ReceivedChunk>()
     private nonisolated let pressurePhase = Atomic<Phase>(.establishing)
 
-    // MARK: - Idle timer
+    // MARK: - Timers
 
+    private nonisolated let handshakeDeadline = Atomic<TimeInterval>(.infinity)
     private nonisolated let idleTimeout = Atomic<TimeInterval>(0)
     private nonisolated let lastActivityTick = Atomic<TimeInterval>(0)
 
@@ -211,6 +216,7 @@ package actor TCPConnection: MITMSessionHost {
 
     package func start() {
         guard connection.isAttached else { finish(.stackError); return }
+        armHandshakeDeadline()
         rootTask = Task { await self.run() }
     }
 
@@ -232,8 +238,7 @@ package actor TCPConnection: MITMSessionHost {
     // MARK: - Lifecycle flow
 
     private func runLifecycle() async {
-        let outcome = await withHandshakeDeadline { await self.establishAndDial() }
-        switch outcome {
+        switch await establishAndDial() {
         case .relay(let connection, let stream):
             await runRelayAndClose(connection, stream: stream)
         case .mitm, .done:
@@ -247,24 +252,10 @@ package actor TCPConnection: MITMSessionHost {
         case done
     }
 
-    private func withHandshakeDeadline(_ operation: @escaping @Sendable () async -> Establishment) async -> Establishment {
-        await withTaskGroup(of: Establishment?.self) { group in
-            group.addTask { Optional(await operation()) }
-            group.addTask {
-                try? await Task.sleep(seconds: TunnelConstants.handshakeTimeout, precision: .relaxed)
-                return nil
-            }
-            defer { group.cancelAll() }
-            while let next = await group.next() {
-                if let established = next {
-                    return established
-                }
-                guard phase == .establishing else { continue }
-                handshakeTimedOutDuringEstablishment()
-                return .done
-            }
-            return .done
-        }
+    private func armHandshakeDeadline() {
+        let deadline = MonotonicClock.now + TunnelConstants.handshakeTimeout
+        handshakeDeadline.store(deadline, ordering: .sequentiallyConsistent)
+        stack?.scheduleTCPIdleSweep(at: deadline)
     }
 
     private func handshakeTimedOutDuringEstablishment() {
@@ -632,8 +623,16 @@ package actor TCPConnection: MITMSessionHost {
     // MARK: - Relay
 
     private func runRelayAndClose(_ connection: ProxyConnection, stream: AnywhereIP.Stream) async {
-        let context = RelayContext(meter: policy.flatMap { stack?.openTrafficMeter(target: routeTarget, policy: $0) })
+        let context = RelayContext(meter: currentTrafficMeter())
         await runRelay(connection, stream: stream, context: context)
+    }
+
+    private func currentTrafficMeter() -> TrafficMeter? {
+        if let trafficMeter { return trafficMeter }
+        guard let stack else { return nil }
+        let meter = stack.openTrafficMeter(target: routeTarget, policy: stack.policy(for: source))
+        trafficMeter = meter
+        return meter
     }
 
     private struct RelayContext: Sendable {
@@ -817,18 +816,14 @@ package actor TCPConnection: MITMSessionHost {
 
     private func acknowledgeReceivedBytes(_ byteCount: Int) {
         guard byteCount > 0 else { return }
-        if let policy {
-            stack?.addBytesOut(Int64(byteCount), target: routeTarget, policy: policy)
-        }
+        currentTrafficMeter()?.addBytesOut(byteCount)
         requestRecord.addBytesOut(byteCount)
         connection.didConsume(byteCount)
     }
 
     private func recordSentBytes(_ byteCount: Int) {
         markActivity()
-        if let policy {
-            stack?.addBytesIn(Int64(byteCount), target: routeTarget, policy: policy)
-        }
+        currentTrafficMeter()?.addBytesIn(byteCount)
         requestRecord.addBytesIn(byteCount)
     }
 
@@ -1015,16 +1010,27 @@ package actor TCPConnection: MITMSessionHost {
         armIdleTimeout(timeout)
     }
 
-    package nonisolated var idleDeadline: TimeInterval? {
+    package nonisolated var sweepDeadline: TimeInterval? {
+        let handshake = handshakeDeadline.load(ordering: .sequentiallyConsistent)
+        if handshake.isFinite { return handshake }
         let timeout = idleTimeout.load(ordering: .sequentiallyConsistent)
         guard timeout > 0 else { return nil }
         return lastActivityTick.load(ordering: .relaxed) + timeout
     }
 
-    package nonisolated func expireIdle() {
+    package nonisolated func expireSweepDeadline() {
         sessionContext.enqueue {
-            self.assumeIsolated { $0.fireIdleTimeout() }
+            self.assumeIsolated { $0.fireSweepDeadline() }
         }
+    }
+
+    private func fireSweepDeadline() {
+        if phase == .establishing {
+            guard MonotonicClock.now >= handshakeDeadline.load(ordering: .relaxed) else { return }
+            handshakeTimedOutDuringEstablishment()
+            return
+        }
+        fireIdleTimeout()
     }
 
     private func fireIdleTimeout() {

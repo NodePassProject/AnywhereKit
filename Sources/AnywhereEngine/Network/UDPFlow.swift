@@ -273,12 +273,16 @@ package actor UDPFlow {
         activity.withLock { $0.lastActivity = now }
         lastDatagram = last
 
+        let byteCount = datagrams.reduce(0) { $0 + $1.payload.count }
+        trafficMeter.addBytesOut(byteCount)
+        requestRecord.addBytesOut(byteCount)
+
+        let reserved = datagrams.count > 1 && ledger.reserve(flow: flowID, handle: flowKey, bytes: byteCount)
+        var surplus = 0
         for datagram in datagrams {
-            let payload = datagram.payload
-            trafficMeter.addBytesOut(payload.count)
-            requestRecord.addBytesOut(payload.count)
-            enqueue(payload, now: now)
+            surplus += enqueue(datagram.payload, now: now, reserved: reserved)
         }
+        if surplus > 0 { ledger.release(flow: flowID, bytes: surplus) }
 
         switch phase {
         case .idle:
@@ -291,39 +295,34 @@ package actor UDPFlow {
         }
     }
 
-    private func enqueue(_ payload: Data, now: TimeInterval) {
+    private func enqueue(_ payload: Data, now: TimeInterval, reserved: Bool) -> Int {
         let size = payload.count
+        var freed = 0
         if phase == .established {
-            let freed = uplink.discardExpired(before: now - TunnelConstants.udpFlowQueueMaxAge)
+            freed = uplink.discardExpired(before: now - TunnelConstants.udpFlowQueueMaxAge)
                 + uplink.discardOldest(
                     toFit: size,
                     maxBytes: TunnelConstants.udpFlowQueueMaxBytes,
                     maxCount: TunnelConstants.udpFlowQueueMaxDatagrams
                 )
-            if freed > 0 {
-                ledger.release(flow: flowID, bytes: freed)
-                noteUplinkDrop()
-            }
+            if freed > 0 { noteUplinkDrop() }
         } else if uplink.bytes + size > TunnelConstants.udpDialingQueueMaxBytes {
             noteUplinkDrop()
-            return
+            return reserved ? size : 0
         }
 
-        guard ledger.reserve(flow: flowID, handle: flowKey, bytes: size) else {
-            noteUplinkDrop()
-            return
+        if !reserved {
+            if freed > 0 {
+                ledger.release(flow: flowID, bytes: freed)
+                freed = 0
+            }
+            guard ledger.reserve(flow: flowID, handle: flowKey, bytes: size) else {
+                noteUplinkDrop()
+                return 0
+            }
         }
         uplink.append(payload, at: now)
-    }
-
-    private func dequeue() -> Data? {
-        let cutoff = MonotonicClock.now - TunnelConstants.udpFlowQueueMaxAge
-        while let entry = uplink.popFirst() {
-            ledger.release(flow: flowID, bytes: entry.payload.count)
-            if entry.enqueuedAt >= cutoff { return entry.payload }
-            noteUplinkDrop()
-        }
-        return nil
+        return freed
     }
 
     private func noteUplinkDrop() {
@@ -342,14 +341,22 @@ package actor UDPFlow {
     }
 
     private func dequeueBatch() -> [Data] {
+        let cutoff = MonotonicClock.now - TunnelConstants.udpFlowQueueMaxAge
         var batch: [Data] = []
         var bytes = 0
+        var released = 0
         while batch.count < TunnelConstants.udpSendBatchMaxDatagrams,
               bytes < TunnelConstants.udpSendBatchMaxBytes,
-              let payload = dequeue() {
-            batch.append(payload)
-            bytes += payload.count
+              let entry = uplink.popFirst() {
+            released += entry.payload.count
+            guard entry.enqueuedAt >= cutoff else {
+                noteUplinkDrop()
+                continue
+            }
+            batch.append(entry.payload)
+            bytes += entry.payload.count
         }
+        if released > 0 { ledger.release(flow: flowID, bytes: released) }
         return batch
     }
 
