@@ -107,6 +107,12 @@ package final class AppContainer {
         tunnel.start()
     }
     
+    package func syncedSettingsDidImport(_ changed: Set<SyncedSettings.Setting>) {
+        settingsSync.synchronize()
+        guard !changed.isEmpty else { return }
+        syncedSettingsDidChange(changed)
+    }
+
     private func syncedSettingsDidChange(_ changed: Set<SyncedSettings.Setting>) {
         if changed.contains(.hostMappings) {
             DNSHosts.shared.invalidate()

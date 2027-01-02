@@ -285,6 +285,34 @@ package nonisolated final class SyncedSettings: Sendable {
         }
     }
 
+    // MARK: - Single items
+
+    package func item(id: String) -> SyncedSettingItem? {
+        guard let (setting, entry) = Self.parse(id) else { return nil }
+        let stamp = stamps()[id] ?? Self.untimed
+        if let entry {
+            guard setting.kind == .stringMap else { return nil }
+            let value = stringMap(setting)[entry].map(SettingValue.string) ?? .null
+            return SyncedSettingItem(id: id, value: value, updatedAt: stamp)
+        }
+        guard setting.kind != .stringMap else { return nil }
+        return SyncedSettingItem(id: id, value: value(of: setting), updatedAt: stamp)
+    }
+
+    package static func canonicalValue(_ value: SettingValue, for id: String) -> SettingValue? {
+        guard let (setting, entry) = parse(id) else { return nil }
+        if entry != nil {
+            guard setting.kind == .stringMap else { return nil }
+            switch value {
+            case .string, .null: return value
+            default: return nil
+            }
+        }
+        guard setting.kind != .stringMap else { return nil }
+        if value == .null { return setting.defaultValue }
+        return propertyList(for: value, as: setting.kind) == nil ? nil : value
+    }
+
     // MARK: - Reading
 
     private func stamps() -> [String: Date] {
@@ -302,7 +330,7 @@ package nonisolated final class SyncedSettings: Sendable {
 
     // MARK: - Conversion
 
-    private static func id(_ setting: Setting, entry: String) -> String {
+    package static func id(_ setting: Setting, entry: String) -> String {
         "\(setting.rawValue)\(entrySeparator)\(entry)"
     }
 

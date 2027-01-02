@@ -457,6 +457,64 @@
         }
       }
     },
+    "Invalid Anywhere Data File: %@" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ملف بيانات Anywhere غير صالح: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalid Anywhere Data File: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivo de datos de Anywhere no válido: %@"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فایل داده Anywhere نامعتبر است: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Недействительный файл данных Anywhere: %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geçersiz Anywhere Veri Dosyası: %@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp dữ liệu Anywhere không hợp lệ: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无效 Anywhere 数据文件：%@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anywhere 資料檔案無效：%@"
+          }
+        }
+      }
+    },
     "Module contains no rule sets." : {
       "localizations" : {
         "ar" : {
@@ -859,6 +917,64 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "規則集已被移除。"
+          }
+        }
+      }
+    },
+    "This file was made by a newer version of Anywhere. Update Anywhere to import it." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أُنشئ هذا الملف بإصدار أحدث من Anywhere. حدِّث Anywhere لاستيراده."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This file was made by a newer version of Anywhere. Update Anywhere to import it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este archivo se creó con una versión más reciente de Anywhere. Actualiza Anywhere para importarlo."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "این فایل با نسخه جدیدتری از Anywhere ساخته شده است. برای وارد کردن آن، Anywhere را به‌روز کنید."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот файл создан более новой версией Anywhere. Обновите Anywhere, чтобы импортировать его."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosya Anywhere'in daha yeni bir sürümüyle oluşturulmuş. İçe aktarmak için Anywhere'i güncelleyin."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp này được tạo bởi phiên bản Anywhere mới hơn. Hãy cập nhật Anywhere để nhập tệp."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件由更新版本的 Anywhere 创建。请更新 Anywhere 后再导入。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此檔案由較新版本的 Anywhere 製作。請更新 Anywhere 後再匯入。"
           }
         }
       }

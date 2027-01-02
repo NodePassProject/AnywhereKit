@@ -81,6 +81,14 @@ package final class Operations {
         )
     }
     
+    package var adata: ADATAOperations {
+        ADATAOperations(
+            exchange: ADATAExchange(syncStore: container.syncStore, settings: AWCore.syncedSettings),
+            container: container,
+            operations: self
+        )
+    }
+
     package func reload(_ keys: Set<SyncStore.Key>) async {
         if keys.contains(.settings) {
             container.settingsSync.synchronize()
